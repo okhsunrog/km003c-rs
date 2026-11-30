@@ -22,11 +22,11 @@ use km003c_lib::uom::si::time::{millisecond, second};
 use km003c_lib::{
     AppearanceTheme, DeviceState, GraphSampleRate, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric,
     OfflineExport, OfflineExportEvent, OfflineRecordingView, PdConnectionTracker, PdContract, PdLogCategory, PdLogger,
-    PdTraceCategory, PdTraceEntry, PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent,
-    RecordingFormat, RecordingMetadata, RecordingSummary, Session, SessionEvent,
+    PdTraceEntry, PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent, RecordingFormat,
+    RecordingMetadata, RecordingSummary, Session, SessionEvent,
     pd::{PdEventData, PdStatus},
 };
-use pd_timeline::PdLogRow;
+use pd_timeline::{PdLogRow, TimelineFilter, TimelineView};
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -94,49 +94,6 @@ enum AppTab {
     Pd,
     Recordings,
     Firmware,
-}
-
-enum PdTimelineEntry<'a> {
-    Protocol(&'a PdLogRow),
-    FirmwareTrace(&'a PdTraceEntry),
-}
-
-impl PdTimelineEntry<'_> {
-    fn timestamp_seconds(&self) -> f64 {
-        match self {
-            Self::Protocol(entry) => entry.timestamp_seconds,
-            Self::FirmwareTrace(entry) => entry.timestamp_seconds,
-        }
-    }
-}
-
-/// Which entries the PD timeline shows.
-#[derive(Debug, Clone, Copy)]
-struct TimelineFilter {
-    protocol: bool,
-    good_crc: bool,
-    trace: bool,
-}
-
-fn pd_timeline_entries<'a>(
-    protocol_log: &'a VecDeque<PdLogRow>,
-    trace_log: &'a VecDeque<PdTraceEntry>,
-    filter: TimelineFilter,
-) -> Vec<PdTimelineEntry<'a>> {
-    let mut timeline = Vec::with_capacity(protocol_log.len() + trace_log.len());
-    if filter.protocol {
-        timeline.extend(
-            protocol_log
-                .iter()
-                .filter(|entry| filter.good_crc || !entry.is_good_crc())
-                .map(PdTimelineEntry::Protocol),
-        );
-    }
-    if filter.trace {
-        timeline.extend(trace_log.iter().map(PdTimelineEntry::FirmwareTrace));
-    }
-    timeline.sort_by(|left, right| left.timestamp_seconds().total_cmp(&right.timestamp_seconds()));
-    timeline
 }
 
 /// Sample rate options for the UI
@@ -326,6 +283,7 @@ struct PowerMonitorApp {
     pd_hide_good_crc: bool,
     /// Auto-scroll PD log
     pd_auto_scroll: bool,
+    pd_timeline: TimelineView,
     /// Show decoded wire-protocol events in the shared timeline
     pd_protocol_visible: bool,
     /// Whether the USB task should drain the firmware PD trace queues
@@ -441,6 +399,7 @@ impl PowerMonitorApp {
             pd_contract: PdContract::default(),
             pd_hide_good_crc: preferences.pd_hide_good_crc,
             pd_auto_scroll: true,
+            pd_timeline: TimelineView::default(),
             pd_protocol_visible: true,
             pd_trace_enabled: preferences.pd_trace_enabled,
             pd_trace_log: VecDeque::new(),
@@ -683,6 +642,7 @@ impl PowerMonitorApp {
                     self.measurement_accumulator.reset_continuity();
                 }
                 SessionEvent::PdEvents(events) => {
+                    self.pd_timeline.invalidate_live();
                     for event in &events {
                         match &event.data {
                             PdEventData::Connect => {
@@ -708,6 +668,7 @@ impl PowerMonitorApp {
                     self.pd_status = Some(status);
                 }
                 SessionEvent::PdTrace(trace) => {
+                    self.pd_timeline.invalidate_live();
                     for entry in trace.entries() {
                         self.pd_trace_log.push_back(entry);
                         while self.pd_trace_log.len() > self.max_pd_trace_entries {
@@ -833,6 +794,7 @@ impl PowerMonitorApp {
         self.pd_log.clear();
         self.pd_wire_messages = 0;
         self.pd_trace_log.clear();
+        self.pd_timeline.resume(false);
         info!("PD timeline cleared");
     }
 
@@ -1281,29 +1243,82 @@ impl PowerMonitorApp {
         });
     }
 
-    fn pd_timeline_controls_section(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal_wrapped(|ui| {
-            ui.menu_button("Filters", |ui| {
-                ui.checkbox(&mut self.pd_protocol_visible, "Protocol messages");
-                ui.add_enabled(
-                    self.pd_protocol_visible,
-                    egui::Checkbox::new(&mut self.pd_hide_good_crc, "Hide GoodCRC"),
-                );
-                ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
-                if ui.checkbox(&mut self.pd_trace_enabled, "Firmware trace").changed() && self.device_state.is_some() {
-                    let _ = self.session.set_pd_trace_enabled(self.pd_trace_enabled);
+    fn pd_timeline_filter(&self) -> TimelineFilter {
+        TimelineFilter {
+            protocol: self.pd_protocol_visible,
+            good_crc: !self.pd_hide_good_crc,
+            diagnostics: self.pd_show_diagnostics,
+            trace: self.pd_trace_enabled,
+        }
+    }
+
+    fn pd_timeline_controls_section(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
+        let filter = self.pd_timeline_filter();
+        let has_text = !self
+            .pd_timeline
+            .document(ui, &self.pd_log, &self.pd_trace_log, filter)
+            .text
+            .is_empty();
+        let copy_all = ui
+            .horizontal_wrapped(|ui| {
+                let paused = self.pd_timeline.is_paused();
+                if ui
+                    .add_enabled(
+                        paused || has_text,
+                        egui::Button::new(if paused { "Resume" } else { "Pause" }),
+                    )
+                    .on_hover_text(if paused {
+                        "Show the current USB PD log"
+                    } else {
+                        "Freeze the USB PD timeline while capture continues"
+                    })
+                    .clicked()
+                {
+                    if paused {
+                        self.pd_timeline.resume(self.pd_auto_scroll);
+                    } else {
+                        self.pd_timeline.pause(&self.pd_log, &self.pd_trace_log);
+                    }
                 }
-            });
-            ui.checkbox(&mut self.pd_auto_scroll, "Follow latest");
-            if ui.button("Clear").clicked() {
-                self.clear_pd_log();
-            }
-            ui.small(format!(
-                "{} protocol · {} trace",
-                self.pd_log.len(),
-                self.pd_trace_log.len()
-            ));
-        });
+
+                let copy_all = ui
+                    .add_enabled(has_text, egui::Button::new("Copy all"))
+                    .on_hover_text("Copy all timeline entries shown by the current filters")
+                    .clicked();
+
+                if ui.checkbox(&mut self.pd_auto_scroll, "Follow latest").changed() && self.pd_auto_scroll && !paused {
+                    self.pd_timeline.scroll_to_latest();
+                }
+
+                ui.menu_button(if compact { "Connection & filters" } else { "Filters" }, |ui| {
+                    if compact {
+                        ui.set_max_width((ui.ctx().content_rect().width() - 16.0).clamp(120.0, 360.0));
+                        self.pd_status_section(ui);
+                    }
+                    ui.checkbox(&mut self.pd_protocol_visible, "Protocol messages");
+                    ui.add_enabled(
+                        self.pd_protocol_visible,
+                        egui::Checkbox::new(&mut self.pd_hide_good_crc, "Hide GoodCRC"),
+                    );
+                    ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
+                    if ui.checkbox(&mut self.pd_trace_enabled, "Firmware trace").changed()
+                        && self.device_state.is_some()
+                    {
+                        let _ = self.session.set_pd_trace_enabled(self.pd_trace_enabled);
+                    }
+                });
+                if ui.button("Clear").clicked() {
+                    self.clear_pd_log();
+                }
+                let (protocol, trace) = self.pd_timeline.counts(&self.pd_log, &self.pd_trace_log);
+                ui.small(format!("{protocol} protocol · {trace} trace"));
+                copy_all
+            })
+            .inner;
+        if filter != self.pd_timeline_filter() {
+            self.pd_timeline.filters_changed();
+        }
+        copy_all
     }
 
     fn recording_busy(&self) -> bool {
@@ -1571,87 +1586,22 @@ impl PowerMonitorApp {
         });
     }
 
-    fn pd_timeline_panel(&mut self, ui: &mut egui::Ui) {
-        {
-            {
-                {
-                    ui.strong("USB PD timeline");
-                    if self.pd_trace_enabled {
-                        ui.small(
-                            "[FW] timestamps have one-second resolution; same-second ordering relative to [WIRE] events is approximate.",
-                        );
-                    }
-                    ui.separator();
-
-                    let text_style = egui::TextStyle::Monospace;
-                    let row_height = ui.text_style_height(&text_style);
-                    let timeline = pd_timeline_entries(
-                        &self.pd_log,
-                        &self.pd_trace_log,
-                        TimelineFilter {
-                            protocol: self.pd_protocol_visible,
-                            good_crc: !self.pd_hide_good_crc,
-                            trace: self.pd_trace_enabled,
-                        },
-                    );
-
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false; 2])
-                        .stick_to_bottom(self.pd_auto_scroll)
-                        .show(ui, |ui| {
-                            for timeline_entry in timeline {
-                                match timeline_entry {
-                                    PdTimelineEntry::Protocol(entry) => {
-                                        if entry.category == PdLogCategory::Diagnostic && !self.pd_show_diagnostics {
-                                            continue;
-                                        }
-                                        let color = match entry.category {
-                                            PdLogCategory::Connect => readable_color(ui, egui::Color32::GREEN),
-                                            PdLogCategory::Disconnect => readable_color(ui, egui::Color32::RED),
-                                            PdLogCategory::SourceCaps => egui::Color32::from_rgb(100, 149, 237),
-                                            PdLogCategory::Request => readable_color(ui, egui::Color32::YELLOW),
-                                            PdLogCategory::Diagnostic => egui::Color32::GRAY,
-                                            PdLogCategory::Control => egui::Color32::GRAY,
-                                            PdLogCategory::Extended => egui::Color32::from_rgb(255, 165, 0),
-                                            PdLogCategory::Error => egui::Color32::from_rgb(255, 80, 80),
-                                        };
-
-                                        ui.colored_label(
-                                            readable_color(ui, color),
-                                            egui::RichText::new(format!("[WIRE] {}", entry.summary()))
-                                                .monospace()
-                                                .size(row_height),
-                                        );
-                                        for detail in entry.details.iter().chain(entry.latest_raw.iter()) {
-                                            ui.colored_label(
-                                                readable_color(ui, color),
-                                                egui::RichText::new(format!("       {detail}"))
-                                                    .monospace()
-                                                    .size(row_height),
-                                            );
-                                        }
-                                    }
-                                    PdTimelineEntry::FirmwareTrace(entry) => {
-                                        let color = match entry.category {
-                                            PdTraceCategory::TypeCState => egui::Color32::from_rgb(100, 200, 255),
-                                            PdTraceCategory::ProtocolEvent => {
-                                                readable_color(ui, egui::Color32::LIGHT_GREEN)
-                                            }
-                                            _ => readable_color(ui, egui::Color32::YELLOW),
-                                        };
-                                        ui.colored_label(
-                                            readable_color(ui, color),
-                                            egui::RichText::new(format!("[FW]   {}", entry.summary()))
-                                                .monospace()
-                                                .size(row_height),
-                                        );
-                                    }
-                                }
-                            }
-                        });
-                }
-            }
+    fn pd_timeline_panel(&mut self, ui: &mut egui::Ui, copy_all: bool) {
+        ui.strong("USB PD timeline");
+        if self.pd_trace_enabled {
+            ui.small("[FW] timestamps have one-second resolution; same-second ordering relative to [WIRE] events is approximate.");
         }
+        ui.separator();
+
+        let filter = self.pd_timeline_filter();
+        self.pd_timeline.show(
+            ui,
+            &self.pd_log,
+            &self.pd_trace_log,
+            filter,
+            self.pd_auto_scroll,
+            copy_all,
+        );
     }
 }
 
@@ -1692,17 +1642,10 @@ impl PowerMonitorApp {
             AppTab::Charts => self.plots_panel(ui),
             AppTab::Pd => {
                 let compact = ui.available_height() < 240.0;
-                if compact {
-                    let menu_width = (ui.available_width() - 16.0).min(360.0);
-                    ui.menu_button("Connection & filters", |ui| {
-                        ui.set_max_width(menu_width);
-                        self.pd_status_section(ui);
-                        self.pd_timeline_controls_section(ui);
-                    });
-                } else {
+                if !compact {
                     self.pd_status_section(ui);
-                    self.pd_timeline_controls_section(ui);
                 }
+                let copy_all = self.pd_timeline_controls_section(ui, compact);
                 if self.pd_wire_messages == 0 {
                     ui.small(if compact {
                         "No PD messages yet."
@@ -1711,7 +1654,7 @@ impl PowerMonitorApp {
                     })
                     .on_hover_text("Reconnect the sink to observe negotiation.");
                 }
-                self.pd_timeline_panel(ui);
+                self.pd_timeline_panel(ui, copy_all);
             }
             AppTab::Recordings => {
                 ui.add_enabled_ui(!self.firmware.usb_busy, |ui| {
@@ -1775,7 +1718,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use eframe::egui;
-    use km003c_lib::{OfflineLog, PdLogEntry, read_recording};
+    use km003c_lib::{OfflineLog, read_recording};
 
     /// An app whose session has no device task behind it. It saves no
     /// preferences and journals into a directory of its own.
@@ -1824,50 +1767,6 @@ mod tests {
             &bytes,
         )
         .unwrap()
-    }
-
-    #[test]
-    fn pd_timeline_filters_and_orders_both_sources() {
-        let wire = |title: &str| PdLogEntry {
-            timestamp_seconds: 12.25,
-            category: PdLogCategory::Control,
-            sop: Some(0),
-            title: title.to_string(),
-            header: None,
-            details: Vec::new(),
-        };
-        let protocol_log = VecDeque::from([wire("Accept").into(), wire("GoodCRC").into()]);
-        let trace = km003c_lib::PdTrace {
-            state_events: vec![km003c_lib::PdTraceStateEvent {
-                state: km003c_lib::PdTypeCState::AttachedSink,
-                timestamp: km003c_lib::uom::si::f64::Time::new::<second>(11.0),
-            }],
-            protocol_events: Vec::new(),
-        };
-        let trace_log = VecDeque::from(trace.entries());
-        let all = TimelineFilter {
-            protocol: true,
-            good_crc: true,
-            trace: true,
-        };
-
-        let combined = pd_timeline_entries(&protocol_log, &trace_log, all);
-        assert_eq!(combined.len(), 3);
-        assert!(matches!(combined[0], PdTimelineEntry::FirmwareTrace(_)));
-        assert!(matches!(combined[1], PdTimelineEntry::Protocol(_)));
-
-        let protocol_only = pd_timeline_entries(&protocol_log, &trace_log, TimelineFilter { trace: false, ..all });
-        assert_eq!(protocol_only.len(), 2);
-        assert!(matches!(protocol_only[0], PdTimelineEntry::Protocol(_)));
-
-        let without_good_crc =
-            pd_timeline_entries(&protocol_log, &trace_log, TimelineFilter { good_crc: false, ..all });
-        assert_eq!(without_good_crc.len(), 2);
-        assert!(
-            without_good_crc
-                .iter()
-                .all(|entry| !matches!(entry, PdTimelineEntry::Protocol(entry) if entry.is_good_crc()))
-        );
     }
 
     fn test_negotiation() -> Vec<km003c_lib::PdEvent> {
