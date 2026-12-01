@@ -10,6 +10,7 @@ use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::millivolt;
 use uom::si::power::microwatt;
 use uom::si::time::second;
+use usbpd::PowerRole;
 use usbpd::protocol_layer::message::Payload;
 use usbpd::protocol_layer::message::data::source_capabilities::{Augmented, PowerDataObject, SourceCapabilities};
 use usbpd::protocol_layer::message::data::{self, Data};
@@ -186,7 +187,7 @@ impl PdLogger {
             category,
             sop: Some(decoded.sop),
             title: message_type_name(message.header.message_type()).to_string(),
-            header: Some(format_header(&message.header)),
+            header: Some(format_header(decoded.sop, &message.header)),
             details,
         }
     }
@@ -207,13 +208,27 @@ fn connection_entry(timestamp_seconds: f64, connected: bool) -> PdLogEntry {
     }
 }
 
-fn format_header(header: &Header) -> String {
-    format!(
-        "ID={}, {:?}/{:?}",
-        header.message_id(),
-        header.port_power_role(),
-        header.port_data_role()
-    )
+/// The message ID and who sent the message, as `ID=0, Source/Dfp`.
+///
+/// On SOP' and SOP'' (`sop` 1 and 2) bit 8 of the header tells whether a port
+/// or a cable plug sent the message and bit 5 is reserved, so the power and
+/// data roles only apply on SOP (PD 3.2 Table 6.1).
+pub fn format_header(sop: u8, header: &Header) -> String {
+    if sop == 0 {
+        format!(
+            "ID={}, {:?}/{:?}",
+            header.message_id(),
+            header.port_power_role(),
+            header.port_data_role()
+        )
+    } else {
+        // `port_power_role` reads bit 8, the Cable Plug bit here.
+        let from = match header.port_power_role() {
+            PowerRole::Source => "from cable plug",
+            PowerRole::Sink => "from port",
+        };
+        format!("ID={}, {from}", header.message_id())
+    }
 }
 
 fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
@@ -609,6 +624,7 @@ mod tests {
 
         assert_eq!(entry.title, "Vendor_Defined");
         assert_eq!(entry.sop, Some(1));
+        assert_eq!(entry.header.as_deref(), Some("ID=0, from cable plug"));
         assert_eq!(
             entry.details,
             [
@@ -623,6 +639,7 @@ mod tests {
     #[test]
     fn a_discover_identity_request_is_described() {
         let entry = PdLogger::new().log_event(&on_sop_prime(message(2_990.0, DISCOVER_IDENTITY_REQUEST)));
+        assert_eq!(entry.header.as_deref(), Some("ID=0, from port"));
         assert_eq!(entry.details, ["Discover Identity REQ, PD SID, SVDM 2.0"]);
     }
 
