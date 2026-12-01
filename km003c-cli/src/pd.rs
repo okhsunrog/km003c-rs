@@ -6,7 +6,9 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use km003c_lib::packet::{Attribute, AttributeSet};
 use km003c_lib::pd::PdEventData;
-use km003c_lib::pd_log::{format_header, message_type_name};
+use km003c_lib::pd_log::{
+    describe_get_manufacturer_info, describe_manufacturer_info, format_header, message_type_name,
+};
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::power::watt;
@@ -332,6 +334,12 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
                 control.data()
             ),
         },
+        Some(Payload::Extended(Extended::GetManufacturerInfo(request))) => {
+            println!("             {}", describe_get_manufacturer_info(request));
+        }
+        Some(Payload::Extended(Extended::ManufacturerInfo(info))) => {
+            println!("             {}", describe_manufacturer_info(info));
+        }
         Some(Payload::Extended(extended)) => println!("             Extended: {extended:?}"),
         None => {}
     }

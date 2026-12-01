@@ -15,6 +15,9 @@ use usbpd::protocol_layer::message::Payload;
 use usbpd::protocol_layer::message::data::source_capabilities::{Augmented, PowerDataObject, SourceCapabilities};
 use usbpd::protocol_layer::message::data::{self, Data};
 use usbpd::protocol_layer::message::extended::Extended;
+use usbpd::protocol_layer::message::extended::manufacturer_info::{
+    GetManufacturerInfo, ManufacturerInfo, ManufacturerInfoTarget,
+};
 use usbpd::protocol_layer::message::header::{
     ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType,
 };
@@ -178,6 +181,12 @@ impl PdLogger {
                     ),
                 }],
             ),
+            Some(Payload::Extended(Extended::GetManufacturerInfo(request))) => {
+                (PdLogCategory::Extended, vec![describe_get_manufacturer_info(request)])
+            }
+            Some(Payload::Extended(Extended::ManufacturerInfo(info))) => {
+                (PdLogCategory::Extended, vec![describe_manufacturer_info(info)])
+            }
             Some(Payload::Extended(extended)) => (PdLogCategory::Extended, vec![format!("Extended: {extended:?}")]),
             None => (PdLogCategory::Control, Vec::new()),
         };
@@ -265,6 +274,32 @@ fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
         header: None,
         details: vec![format!("Hex: {:02X?}", failure.wire_data)],
     }
+}
+
+/// One line for a Get_Manufacturer_Info request.
+pub fn describe_get_manufacturer_info(request: &GetManufacturerInfo) -> String {
+    match request.target {
+        ManufacturerInfoTarget::PortOrCablePlug => "Manufacturer info of the port or cable plug".to_string(),
+        ManufacturerInfoTarget::Battery(battery) => format!("Manufacturer info of battery {battery}"),
+        ManufacturerInfoTarget::Reserved { target, reference } => {
+            format!("Manufacturer info of reserved target {target} (ref {reference})")
+        }
+    }
+}
+
+/// One line for a Manufacturer_Info answer.
+pub fn describe_manufacturer_info(info: &ManufacturerInfo) -> String {
+    let string = if info.is_not_supported() {
+        " (not supported)".to_string()
+    } else if info.string_bytes().is_empty() {
+        String::new()
+    } else {
+        match info.string() {
+            Some(string) => format!(", \"{}\"", string.escape_debug()),
+            None => format!(", bytes {:02X?}", info.string_bytes()),
+        }
+    };
+    format!("VID 0x{:04X}, PID 0x{:04X}{string}", info.vid, info.pid)
 }
 
 /// The message name as the USB PD specification spells it.
@@ -651,5 +686,27 @@ mod tests {
             entry.details,
             ["Attention REQ, SVID 0xFF01, SVDM 2.0, object 1", "VDOs: 0x0000009A"]
         );
+    }
+
+    // The eMarker module asks the cable plug about battery 1, then about itself
+    // (firmware 2.0.7).
+    #[test]
+    fn manufacturer_info_is_described() {
+        let mut logger = PdLogger::new();
+        let entries = [
+            "86940280_0101",
+            "87d51280_ffff0000_4e6f7420537570706f7274656400",
+            "86960280_0000",
+            "87a70580_0f0600_0000",
+        ]
+        .map(|wire| logger.log_event(&on_sop_prime(message(0.0, &wire.replace('_', "")))));
+
+        assert_eq!(entries[0].title, "Get_Manufacturer_Info");
+        assert_eq!(entries[0].details, ["Manufacturer info of battery 1"]);
+        assert_eq!(entries[1].title, "Manufacturer_Info");
+        assert_eq!(entries[1].details, ["VID 0xFFFF, PID 0x0000 (not supported)"]);
+        assert_eq!(entries[2].details, ["Manufacturer info of the port or cable plug"]);
+        assert_eq!(entries[3].details, ["VID 0x060F, PID 0x0000"]);
+        assert_eq!(entries[3].header.as_deref(), Some("ID=3, from cable plug"));
     }
 }

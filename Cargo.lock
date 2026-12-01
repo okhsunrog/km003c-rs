@@ -6159,7 +6159,7 @@ dependencies = [
 [[package]]
 name = "usbpd"
 version = "3.1.0"
-source = "git+https://github.com/okhsunrog/usbpd?branch=feat%2Fdiscover-identity#28f0dd8783987bcee9033d93720d76fc565ddbe5"
+source = "git+https://github.com/okhsunrog/usbpd?branch=feat%2Fdiscover-identity#f45ee4d06e09c2803943973be665e9eb8a7c00c2"
 dependencies = [
  "byteorder",
  "embassy-futures",
@@ -6173,7 +6173,7 @@ dependencies = [
 [[package]]
 name = "usbpd-traits"
 version = "2.1.0"
-source = "git+https://github.com/okhsunrog/usbpd?branch=feat%2Fdiscover-identity#28f0dd8783987bcee9033d93720d76fc565ddbe5"
+source = "git+https://github.com/okhsunrog/usbpd?branch=feat%2Fdiscover-identity#f45ee4d06e09c2803943973be665e9eb8a7c00c2"
 dependencies = [
  "thiserror 2.0.21",
 ]

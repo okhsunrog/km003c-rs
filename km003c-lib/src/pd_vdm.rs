@@ -12,8 +12,8 @@ use usbpd::protocol_layer::message::data::vendor_defined::{
     ActiveCableTermination, ActiveCableVdo1, ActiveCableVdo2, ActiveElement, CableAssembly, CableLatency,
     CablePlugProductType, DfpProductType, DfpVdo, DiscoverIdentityAck, IdentityResponder, MaxVbusVoltage, PD_SID,
     PassiveCableTermination, PassiveCableVdo, PhysicalConnection, ProductTypeVdos, SbuType, U3CldPower, UfpProductType,
-    UfpVdo, UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader, VdmVersionMajor,
-    VdmVersionMinor, VpdVdo,
+    UfpVdo, UnsupportedLayout, UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader,
+    VdmVersionMajor, VdmVersionMinor, VpdVdo,
 };
 use usbpd::protocol_layer::message::{Message, Payload};
 
@@ -119,11 +119,21 @@ pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {
         ProductTypeVdos::PassiveCable(cable) => lines.push(describe_passive_cable(cable)),
         ProductTypeVdos::ActiveCable { vdo1, vdo2 } => {
             lines.push(describe_active_cable(vdo1));
-            if let Some(vdo2) = vdo2 {
-                lines.push(describe_active_cable_vdo2(vdo2));
-            }
+            lines.push(describe_active_cable_vdo2(vdo2));
         }
         ProductTypeVdos::Vpd(vpd) => lines.push(describe_vpd(vpd)),
+        ProductTypeVdos::Unsupported { layout, vdos } => {
+            let reason = match layout {
+                UnsupportedLayout::StructuredVdmVersion { major, minor } => {
+                    format!("SVDM {} uses another layout", version_name(major, minor))
+                }
+                UnsupportedLayout::VdoVersion(version) => format!("VDO version {version} is not a known layout"),
+            };
+            lines.push(format!(
+                "Product type VDOs not decoded ({reason}): {}",
+                hex_words(vdos.as_slice())
+            ));
+        }
     }
     lines
 }
@@ -147,7 +157,11 @@ pub fn describe_passive_cable(cable: PassiveCableVdo) -> String {
     format!(
         "Passive cable: {}, {}, {}, latency {}, {}, {}, EPR {}, HW {} FW {}",
         usb_speed_name(cable.usb_highest_speed()),
-        current_name(cable.vbus_current()),
+        match cable.vbus_current() {
+            // Every USB Type-C cable carries 3 A.
+            VbusCurrentHandling::Reserved(code) => format!("reserved current {code} (3 A assumed)"),
+            current => current_name(current),
+        },
         voltage_name(cable.max_vbus_voltage()),
         latency_name(cable.cable_latency()),
         cable_assembly_name(cable.cable_assembly()),
@@ -520,8 +534,9 @@ mod tests {
 
     #[test]
     fn spec_example_active_cable_is_described() {
-        // PD 3.2 Appendix C.1.2.
-        let vdo1 = 0b010 << 21 | 0b10 << 18 | 1 << 13 | 0b11 << 11 | 0b01 << 5 | 1 << 4 | 1 << 3;
+        // PD 3.2 Appendix C.1.2, with the VDO version 1.3 real PD 3.x
+        // cables send instead of the example's 1.2.
+        let vdo1 = 0b011 << 21 | 0b10 << 18 | 1 << 13 | 0b11 << 11 | 0b01 << 5 | 1 << 4 | 1 << 3;
         let vdo2 = 70 << 24 | 80 << 16 | 0b010 << 12 | 2 << 6 | 1 << 3 | 1;
         let lines = describe_vdm(
             1,
@@ -578,5 +593,28 @@ mod tests {
         assert!(discover_identity_from_wire(1, &[0x41, 0x02]).is_none());
         // A deprecated voltage code says what it counts as.
         assert_eq!(voltage_name(MaxVbusVoltage::V30), "20 V (deprecated 30 V code)");
+    }
+
+    #[test]
+    fn unsupported_layouts_keep_their_vdos() {
+        let svdm_1_0 = VdmHeader::Structured(
+            VdmHeaderStructured::default()
+                .with_standard_or_vid(PD_SID)
+                .with_command_type(VdmCommandType::ResponderACK)
+                .with_command(VdmCommand::DiscoverIdentity),
+        );
+        let lines = describe_vdm(1, svdm_1_0, &[0b011 << 27 | 0x05AC, 0, 0, 0x0000_0640]);
+        assert_eq!(lines[0], "Discover Identity ACK, PD SID, SVDM 1.0");
+        assert_eq!(
+            lines[2],
+            "Product type VDOs not decoded (SVDM 1.0 uses another layout): 0x00000640"
+        );
+        let lines = describe_vdm(1, ack_header(), &[0b011 << 27, 0, 0, 1 << 21]);
+        assert_eq!(
+            lines[2],
+            "Product type VDOs not decoded (VDO version 1 is not a known layout): 0x00200000"
+        );
+        // A reserved current code falls back to the Type-C default.
+        assert!(describe_passive_cable(PassiveCableVdo(0)).contains("reserved current 0 (3 A assumed)"));
     }
 }

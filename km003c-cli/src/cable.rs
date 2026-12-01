@@ -111,6 +111,11 @@ fn identity_json(identity: &CableIdentity) -> Value {
         ProductTypeVdos::PassiveCable(cable) => passive_cable_json(cable),
         ProductTypeVdos::ActiveCable { vdo1, vdo2 } => active_cable_json(vdo1, vdo2),
         ProductTypeVdos::Vpd(vpd) => vpd_json(vpd),
+        ProductTypeVdos::Unsupported { vdos, .. } => json!({
+            "kind": "unsupported_layout",
+            "description": pd_vdm::describe_identity(ack).last(),
+            "raw": vdos.as_slice().iter().map(|vdo| format!("0x{vdo:08X}")).collect::<Vec<_>>(),
+        }),
         _ => Value::Null,
     };
     json!({
@@ -131,7 +136,8 @@ fn passive_cable_json(cable: PassiveCableVdo) -> Value {
         "kind": "passive",
         "raw": format!("0x{:08X}", cable.0),
         "usb_highest_speed": pd_vdm::usb_speed_name(cable.usb_highest_speed()),
-        "max_vbus_current_a": cable.max_vbus_current().map(|current| current.get::<ampere>()),
+        "max_vbus_current_a": cable.assumed_max_vbus_current().get::<ampere>(),
+        "max_vbus_current_code": u8::from(cable.vbus_current()),
         "max_vbus_voltage_v": cable.effective_max_vbus_voltage().get::<volt>(),
         "max_vbus_voltage_code": u8::from(cable.max_vbus_voltage()),
         "latency": pd_vdm::latency_name(cable.cable_latency()),
@@ -145,7 +151,7 @@ fn passive_cable_json(cable: PassiveCableVdo) -> Value {
     })
 }
 
-fn active_cable_json(cable: ActiveCableVdo1, vdo2: Option<ActiveCableVdo2>) -> Value {
+fn active_cable_json(cable: ActiveCableVdo1, vdo2: ActiveCableVdo2) -> Value {
     json!({
         "kind": "active",
         "raw": format!("0x{:08X}", cable.0),
@@ -162,7 +168,7 @@ fn active_cable_json(cable: ActiveCableVdo1, vdo2: Option<ActiveCableVdo2>) -> V
         "vdo_version": cable.vdo_version(),
         "hardware_version": cable.hw_version(),
         "firmware_version": cable.fw_version(),
-        "vdo2": vdo2.map(|vdo2| json!({
+        "vdo2": json!({
             "raw": format!("0x{:08X}", vdo2.0),
             "description": pd_vdm::describe_active_cable_vdo2(vdo2),
             "max_operating_temperature_c": vdo2.max_operating_temperature_celsius(),
@@ -172,7 +178,7 @@ fn active_cable_json(cable: ActiveCableVdo1, vdo2: Option<ActiveCableVdo2>) -> V
             "usb2_supported": !vdo2.usb2_not_supported(),
             "two_lanes": vdo2.two_lanes(),
             "gen2_or_higher": vdo2.gen2_or_higher(),
-        })),
+        }),
     })
 }
 

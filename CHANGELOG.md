@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header, and for Discover Identity ACKs the port partner's UFP/DFP VDOs or the
   cable plug's passive, active (VDO 1 and 2) or VPD VDO. `PdLogger`, the GUIs'
   PD log and `pd capture` show these lines instead of raw `Data` debug output.
+  Product type VDOs in a layout usbpd does not decode, such as the SVDM 1.0
+  answers the eMarker module also asks for, are listed raw with the reason.
+- The PD log and `pd capture` describe Get_Manufacturer_Info and
+  Manufacturer_Info, which the eMarker module sends to the cable plug.
 
 - Simultaneous PD and ADC capture in `km003c pd capture --adc`, with selectable
   sample rates, console decimation and optional CSV output containing every
