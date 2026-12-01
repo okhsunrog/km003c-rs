@@ -397,7 +397,7 @@ mod tests {
             trace: false,
         };
 
-        let _ = egui::Context::default().run_ui(Default::default(), |ui| {
+        let output = egui::Context::default().run_ui(Default::default(), |ui| {
             let original = view.document(ui, &protocol, &trace, filter).text.clone();
             assert!(original.contains("\n       original payload"));
             view.pause(&protocol, &trace);
@@ -419,6 +419,8 @@ mod tests {
                     .contains("\n       new payload")
             );
         });
+        // The frame's font atlas update has nowhere to go in a test.
+        output.drop_without_applying_deltas();
     }
     #[test]
     fn errors_only_group_when_the_original_payload_matches() {
