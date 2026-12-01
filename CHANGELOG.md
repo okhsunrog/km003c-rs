@@ -22,7 +22,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Product type VDOs in a layout usbpd does not decode, such as the SVDM 1.0
   answers the eMarker module also asks for, are listed raw with the reason.
 - The PD log and `pd capture` describe Get_Manufacturer_Info and
-  Manufacturer_Info, which the eMarker module sends to the cable plug.
+  Manufacturer_Info, which the eMarker module sends to the cable plug, the
+  SVIDs of a Discover SVIDs ACK, and the modes of a Discover Modes ACK, with
+  Thunderbolt 3 cable and device modes in words.
 
 - Simultaneous PD and ADC capture in `km003c pd capture --adc`, with selectable
   sample rates, console decimation and optional CSV output containing every

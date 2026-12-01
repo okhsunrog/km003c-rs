@@ -10,10 +10,12 @@
 use usbpd::protocol_layer::message::data::Data;
 use usbpd::protocol_layer::message::data::vendor_defined::{
     ActiveCableTermination, ActiveCableVdo1, ActiveCableVdo2, ActiveElement, CableAssembly, CableLatency,
-    CablePlugProductType, DfpProductType, DfpVdo, DiscoverIdentityAck, IdentityResponder, MaxVbusVoltage, PD_SID,
-    PassiveCableTermination, PassiveCableVdo, PhysicalConnection, ProductTypeVdos, SbuType, U3CldPower, UfpProductType,
-    UfpVdo, UnsupportedLayout, UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader,
-    VdmVersionMajor, VdmVersionMinor, VpdVdo,
+    CablePlugProductType, DPTC_SID, DfpProductType, DfpVdo, DiscoverIdentityAck, DiscoverModesAck, DiscoverSvidsAck,
+    IdentityResponder, MaxVbusVoltage, PD_SID, PassiveCableTermination, PassiveCableVdo, PhysicalConnection,
+    ProductTypeVdos, SbuType, TBT_MODE, TBT_SVID, ThunderboltCableModeVdo, ThunderboltCableSpeed,
+    ThunderboltDeviceModeVdo, ThunderboltRoundedSupport, U3CldPower, UfpProductType, UfpVdo, UnsupportedLayout,
+    UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader, VdmVersionMajor, VdmVersionMinor,
+    VpdVdo,
 };
 use usbpd::protocol_layer::message::{Message, Payload};
 
@@ -48,12 +50,114 @@ pub fn discover_identity_from_wire(sop: u8, wire_data: &[u8]) -> Option<Discover
 /// then the identity for a Discover Identity ACK or the raw VDOs otherwise.
 pub fn describe_vdm(sop: u8, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
     let mut lines = vec![describe_header(header)];
-    match discover_identity(sop, header, vdos) {
-        Some(ack) => lines.extend(describe_identity(&ack)),
-        None if !vdos.is_empty() => lines.push(format!("VDOs: {}", hex_words(vdos))),
-        None => {}
+    if let Some(ack) = discover_identity(sop, header, vdos) {
+        lines.extend(describe_identity(&ack));
+    } else if let Ok(ack) = DiscoverSvidsAck::parse(header, vdos) {
+        lines.push(describe_svids(&ack));
+    } else if let Ok(ack) = DiscoverModesAck::parse(header, vdos) {
+        lines.extend(describe_modes(sop, &ack));
+    } else if !vdos.is_empty() {
+        lines.push(format!("VDOs: {}", hex_words(vdos)));
     }
     lines
+}
+
+/// The name of a well-known SVID.
+pub fn svid_name(svid: u16) -> Option<&'static str> {
+    match svid {
+        PD_SID => Some("PD SID"),
+        DPTC_SID => Some("DisplayPort"),
+        TBT_SVID => Some("Thunderbolt"),
+        _ => None,
+    }
+}
+
+fn svid_label(svid: u16) -> String {
+    match svid_name(svid) {
+        Some(name) => format!("0x{svid:04X} ({name})"),
+        None => format!("0x{svid:04X}"),
+    }
+}
+
+/// One line for a Discover SVIDs ACK, such as `SVIDs: 0x8087 (Thunderbolt), 0x1E4E`.
+pub fn describe_svids(ack: &DiscoverSvidsAck) -> String {
+    let svids = if ack.svids().is_empty() {
+        "none".to_string()
+    } else {
+        ack.svids()
+            .iter()
+            .map(|&svid| svid_label(svid))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let more = if ack.complete { "" } else { " (more follow)" };
+    format!("SVIDs: {svids}{more}")
+}
+
+/// One line per mode of a Discover Modes ACK seen on `sop`.
+pub fn describe_modes(sop: u8, ack: &DiscoverModesAck) -> Vec<String> {
+    ack.modes()
+        .iter()
+        .enumerate()
+        .map(|(index, &mode)| {
+            let description = match (ack.svid(), sop) {
+                (TBT_SVID, 0) => describe_thunderbolt_device_mode(ThunderboltDeviceModeVdo(mode)),
+                (TBT_SVID, _) => describe_thunderbolt_cable_mode(ThunderboltCableModeVdo(mode)),
+                _ => format!("0x{mode:08X}"),
+            };
+            format!("Mode {} of {}: {description}", index + 1, svid_label(ack.svid()))
+        })
+        .collect()
+}
+
+/// A Thunderbolt 3 cable mode VDO in words.
+pub fn describe_thunderbolt_cable_mode(mode: ThunderboltCableModeVdo) -> String {
+    let speed = match mode.cable_speed() {
+        ThunderboltCableSpeed::Usb32Gen1 => "USB 3.2 Gen 1 cable".to_string(),
+        ThunderboltCableSpeed::Usb32Gen2Passive => "10 Gb/s".to_string(),
+        ThunderboltCableSpeed::Gbps10And20 => "10 and 20 Gb/s".to_string(),
+        ThunderboltCableSpeed::Reserved(code) => format!("reserved speed {code}"),
+    };
+    let rounded = match mode.rounded_support() {
+        ThunderboltRoundedSupport::Gen3NonRounded => "Gen 3 non-rounded".to_string(),
+        ThunderboltRoundedSupport::Gen3Gen4RoundedAndNonRounded => "Gen 3/Gen 4 rounded and non-rounded".to_string(),
+        ThunderboltRoundedSupport::Reserved(code) => format!("reserved rounding {code}"),
+    };
+    let mut line = format!(
+        "Thunderbolt cable, {speed}, {rounded}, {}",
+        if mode.active() { "active" } else { "passive" }
+    );
+    if mode.active() {
+        line.push_str(if mode.retimer() { ", re-timer" } else { ", re-driver" });
+        line.push_str(if mode.unidirectional_link_training() {
+            ", unidirectional link training"
+        } else {
+            ", bidirectional link training"
+        });
+    }
+    if mode.optical() {
+        line.push_str(", optical");
+    }
+    if mode.tbt_mode() != TBT_MODE {
+        line.push_str(&format!(", mode field 0x{:04X}", mode.tbt_mode()));
+    }
+    line
+}
+
+/// A Thunderbolt 3 device mode VDO in words.
+pub fn describe_thunderbolt_device_mode(mode: ThunderboltDeviceModeVdo) -> String {
+    let mut line = format!(
+        "Thunderbolt device, {} adapter",
+        if mode.tbt3_adapter() {
+            "Thunderbolt 3"
+        } else {
+            "legacy Thunderbolt"
+        }
+    );
+    if mode.tbt_mode() != TBT_MODE {
+        line.push_str(&format!(", mode field 0x{:04X}", mode.tbt_mode()));
+    }
+    line
 }
 
 /// One line for a VDM header, such as `Discover Identity ACK, PD SID, SVDM 2.1`.
@@ -616,5 +720,42 @@ mod tests {
         );
         // A reserved current code falls back to the Type-C default.
         assert!(describe_passive_cable(PassiveCableVdo(0)).contains("reserved current 0 (3 A assumed)"));
+    }
+
+    #[test]
+    fn svids_and_thunderbolt_modes_are_described() {
+        // Discover SVIDs ACK of a USB4 Gen 3 passive cable.
+        let header = VdmHeader::from(0xFF00_A042);
+        assert_eq!(
+            describe_vdm(1, header, &[0x8087_1E4E, 0]),
+            [
+                "Discover SVIDs ACK, PD SID, SVDM 2.0",
+                "SVIDs: 0x8087 (Thunderbolt), 0x1E4E"
+            ]
+        );
+        assert_eq!(
+            describe_vdm(1, header, &[0x0001_0002; 6])[1],
+            "SVIDs: 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002 \
+             (more follow)"
+        );
+
+        let modes = VdmHeader::from(0x8087_A043);
+        let cable = u32::from(TBT_MODE) | 0b011 << 16 | 0b01 << 19 | 1 << 22 | 1 << 25;
+        assert_eq!(
+            describe_vdm(1, modes, &[cable]),
+            [
+                "Discover Modes ACK, SVID 0x8087, SVDM 2.0",
+                "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt cable, 10 and 20 Gb/s, Gen 3/Gen 4 rounded and \
+                 non-rounded, active, re-timer, bidirectional link training",
+            ]
+        );
+        assert_eq!(
+            describe_vdm(0, modes, &[u32::from(TBT_MODE) | 1 << 16])[1],
+            "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt device, Thunderbolt 3 adapter"
+        );
+        assert_eq!(
+            describe_vdm(0, VdmHeader::from(0xFF01_A043), &[0x0000_0C05])[1],
+            "Mode 1 of 0xFF01 (DisplayPort): 0x00000C05"
+        );
     }
 }
