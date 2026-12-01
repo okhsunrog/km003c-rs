@@ -17,7 +17,7 @@ env:
 
 jobs:
   quality:
-    name: Format, test, lint, docs, package
+    name: Format, test, lint, docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -41,7 +41,9 @@ jobs:
       - run: cargo doc --workspace --all-features --no-deps --locked
         env:
           RUSTDOCFLAGS: -D warnings
-      - run: cargo package -p km003c-lib --locked
+      # `cargo package -p km003c-lib --locked` is off while usbpd comes from a
+      # git branch: crates.io rejects git-only dependencies. Restore it once the
+      # Discover Identity work is in a usbpd release.
 
   msrv:
     name: Rust 1.99.1 compatibility
