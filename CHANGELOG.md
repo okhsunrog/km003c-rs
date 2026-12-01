@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `km003c cable` waits for the seated cable's Discover Identity answer and
+  prints its vendor, product, USB speed, VBUS current and voltage rating,
+  latency, termination and EPR capability, as text or `--json`. The meter sends
+  the request on SOP' itself while its *USB-C eMarker* module runs (observed
+  with firmware 1.9.5); the host only listens. Based on the decoder proposed in
+  #67.
+- `pd_vdm` describes vendor defined messages for display: the structured VDM
+  header, and for Discover Identity ACKs the port partner's UFP/DFP VDOs or the
+  cable plug's passive, active (VDO 1 and 2) or VPD VDO. `PdLogger`, the GUIs'
+  PD log and `pd capture` show these lines instead of raw `Data` debug output.
+
 - Simultaneous PD and ADC capture in `km003c pd capture --adc`, with selectable
   sample rates, console decimation and optional CSV output containing every
   accepted ADC sample, device timing, auxiliary voltages and gap counts.
@@ -68,6 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Metric` implements serde's traits with the `serde` feature.
 
 ### Changed
+
+- `usbpd` comes from the `feat/discover-identity` branch of
+  `okhsunrog/usbpd` (3.1 plus Discover Identity decoding), and `uom` is now
+  `uom-ng` 0.40, the units crate `usbpd` 3 uses. `km003c_lib::uom` re-exports
+  it, so quantities from the library and from `usbpd` are the same types.
 
 - Firmware listing and downloads use the public mirror without authorization.
   The official OSS backend and encrypted credentials remain in the library,

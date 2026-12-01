@@ -156,6 +156,10 @@ impl PdLogger {
                 format_request(request, self.session.source_capabilities()),
             ),
             Some(Payload::Data(Data::EprMode(mode))) => (PdLogCategory::Extended, vec![format!("EPR Mode: {mode:?}")]),
+            Some(Payload::Data(Data::VendorDefined((header, vdos)))) => (
+                PdLogCategory::Control,
+                crate::pd_vdm::describe_vdm(decoded.sop, *header, vdos),
+            ),
             Some(Payload::Data(Data::Unknown)) => (PdLogCategory::Control, vec!["Unknown Data Message".to_string()]),
             Some(Payload::Data(data)) => (PdLogCategory::Control, vec![format!("Data: {data:?}")]),
             Some(Payload::Extended(Extended::EprSourceCapabilities(pdos))) => (
@@ -164,11 +168,14 @@ impl PdLogger {
             ),
             Some(Payload::Extended(Extended::ExtendedControl(control))) => (
                 PdLogCategory::Extended,
-                vec![format!(
-                    "Extended Control: {:?} (data=0x{:02X})",
-                    control.message_type(),
-                    control.data()
-                )],
+                vec![match control.try_message_type() {
+                    Ok(message_type) => format!("Extended Control: {message_type:?} (data=0x{:02X})", control.data()),
+                    Err(_) => format!(
+                        "Extended Control: reserved type 0x{:02X} (data=0x{:02X})",
+                        control.0 & 0xFF,
+                        control.data()
+                    ),
+                }],
             ),
             Some(Payload::Extended(extended)) => (PdLogCategory::Extended, vec![format!("Extended: {extended:?}")]),
             None => (PdLogCategory::Control, Vec::new()),
@@ -582,5 +589,50 @@ mod tests {
     fn good_crc_is_recognised() {
         let entry = PdLogger::new().log_event(&message(0.0, "4102"));
         assert!(entry.is_good_crc());
+    }
+
+    fn on_sop_prime(mut event: PdEvent) -> PdEvent {
+        if let PdEventData::PdMessage { sop, .. } = &mut event.data {
+            *sop = 1;
+        }
+        event
+    }
+
+    // The meter's Discover Identity request on SOP' and a cable's answer,
+    // captured from a KM003C (firmware 1.9.5) running its USB-C eMarker module.
+    const DISCOVER_IDENTITY_REQUEST: &str = "8f1001a000ff";
+    const CABLE_IDENTITY_ACK: &str = "8f5141a000ff3e16001800010000b602e90c41480800";
+
+    #[test]
+    fn a_cable_identity_ack_is_described() {
+        let entry = PdLogger::new().log_event(&on_sop_prime(message(3_000.0, CABLE_IDENTITY_ACK)));
+
+        assert_eq!(entry.title, "Vendor_Defined");
+        assert_eq!(entry.sop, Some(1));
+        assert_eq!(
+            entry.details,
+            [
+                "Discover Identity ACK, PD SID, SVDM 2.0",
+                "Passive cable, VID 0x163E, PID 0x0CE9, bcdDevice 0x02B6, XID 0x00000100",
+                "Passive cable: USB 3.2 Gen 1, 5 A, 20 V, latency 10-20 ns (~2 m), Type-C to Type-C, VCONN required, \
+                 EPR no, HW 0 FW 0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_discover_identity_request_is_described() {
+        let entry = PdLogger::new().log_event(&on_sop_prime(message(2_990.0, DISCOVER_IDENTITY_REQUEST)));
+        assert_eq!(entry.details, ["Discover Identity REQ, PD SID, SVDM 2.0"]);
+    }
+
+    #[test]
+    fn other_vdms_list_their_vdos() {
+        // An Attention from a DisplayPort partner on SOP carrying a status VDO.
+        let entry = PdLogger::new().log_event(&message(0.0, "4f2406a101ff9a000000"));
+        assert_eq!(
+            entry.details,
+            ["Attention REQ, SVID 0xFF01, SVDM 2.0, object 1", "VDOs: 0x0000009A"]
+        );
     }
 }

@@ -311,16 +311,27 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
         }
         Some(Payload::Data(Data::Request(request))) => print_request(request, source_caps),
         Some(Payload::Data(Data::EprMode(mode))) => println!("             EPR Mode: {mode:?}"),
+        Some(Payload::Data(Data::VendorDefined((header, vdos)))) => {
+            for line in km003c_lib::pd_vdm::describe_vdm(decoded.sop, *header, vdos) {
+                println!("             {line}");
+            }
+        }
         Some(Payload::Data(Data::Unknown)) => println!("             Unknown Data Message"),
         Some(Payload::Data(data)) => println!("             Data: {data:?}"),
         Some(Payload::Extended(Extended::EprSourceCapabilities(pdos))) => {
             print_capabilities(pdos.as_slice(), "EPR Source Capabilities");
         }
-        Some(Payload::Extended(Extended::ExtendedControl(control))) => println!(
-            "             Extended Control: {:?} (data=0x{:02X})",
-            control.message_type(),
-            control.data()
-        ),
+        Some(Payload::Extended(Extended::ExtendedControl(control))) => match control.try_message_type() {
+            Ok(message_type) => println!(
+                "             Extended Control: {message_type:?} (data=0x{:02X})",
+                control.data()
+            ),
+            Err(_) => println!(
+                "             Extended Control: reserved type 0x{:02X} (data=0x{:02X})",
+                control.0 & 0xFF,
+                control.data()
+            ),
+        },
         Some(Payload::Extended(extended)) => println!("             Extended: {extended:?}"),
         None => {}
     }

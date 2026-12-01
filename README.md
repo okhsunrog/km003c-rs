@@ -41,6 +41,9 @@ values in the Rust API are type-safe [`uom`](https://docs.rs/uom) quantities.
 - Full PD message parsing using the `usbpd` crate
 - Support for SPR and EPR source capabilities
 - Chunked message reassembly for EPR
+- Vendor defined messages described in the PD log, including a cable
+  e-marker's Discover Identity answer on SOP' (vendor, product, speed, current
+  and voltage rating, latency, EPR)
 - Typed firmware Type-C and protocol-engine state traces
 
 ### Device Information
@@ -60,7 +63,8 @@ Core library providing:
 - Offline recording catalog and encrypted log downloads
 - USB PD event parsing
 - Optional stateful USB PD semantic decoding through the `usbpd` feature,
-  with the PD message log and the negotiated power contract
+  with the PD message log, the negotiated power contract and descriptions of
+  vendor defined messages and Discover Identity answers (`pd_vdm`)
 - Typed firmware PD state-trace parsing and display entries
 - The long-running device session, measurement stream and offline recording
   view the GUIs are built on
@@ -77,6 +81,8 @@ One `km003c` executable with clap subcommands:
 - `adc read` / `adc stream` - Single-shot measurements or AdcQueue streaming
 - `logs list` / `logs download` - Offline recording catalog and CSV/Parquet/JSON export
 - `pd capture` / `pd trace` - USB PD messages or internal firmware events
+- `cable` - The seated cable's e-marker identity, as text or `--json`, while the
+  meter's own *Application > Modules > USB-C eMarker* module queries it
 - `debug memory read` / `debug memory scan` - Memory inspection for protocol research
 - `firmware list` / `firmware download` - Mirrored releases and release notes
 - `firmware inspect` / `firmware check` / `firmware update` - Package validation,

@@ -1,0 +1,582 @@
+//! Vendor defined messages described for display, above all the Discover
+//! Identity answer of a port partner or a cable's e-marker.
+//!
+//! The KM003C sends Discover Identity on SOP' itself while its on-screen
+//! *Application > Modules > USB-C eMarker* module runs with a cable seated in
+//! the socket (observed with firmware 1.9.5), so the cable's answer appears in
+//! the PD stream. The decoding is [`DiscoverIdentityAck`] from `usbpd`; this
+//! module only words it.
+
+use usbpd::protocol_layer::message::data::Data;
+use usbpd::protocol_layer::message::data::vendor_defined::{
+    ActiveCableTermination, ActiveCableVdo1, ActiveCableVdo2, ActiveElement, CableAssembly, CableLatency,
+    CablePlugProductType, DfpProductType, DfpVdo, DiscoverIdentityAck, IdentityResponder, MaxVbusVoltage, PD_SID,
+    PassiveCableTermination, PassiveCableVdo, PhysicalConnection, ProductTypeVdos, SbuType, U3CldPower, UfpProductType,
+    UfpVdo, UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader, VdmVersionMajor,
+    VdmVersionMinor, VpdVdo,
+};
+use usbpd::protocol_layer::message::{Message, Payload};
+
+/// Who answers Discover Identity on a KM003C SOP number: the port partner on
+/// SOP (0), a cable plug or VPD on SOP' (1) and SOP'' (2).
+pub fn identity_responder(sop: u8) -> IdentityResponder {
+    if sop == 0 {
+        IdentityResponder::PortPartner
+    } else {
+        IdentityResponder::CablePlug
+    }
+}
+
+/// Decode a Discover Identity ACK seen on `sop`, or `None` for any other VDM.
+pub fn discover_identity(sop: u8, header: VdmHeader, vdos: &[u32]) -> Option<DiscoverIdentityAck> {
+    DiscoverIdentityAck::parse(identity_responder(sop), header, vdos).ok()
+}
+
+/// Decode a Discover Identity ACK from a captured wire message (message
+/// header first) seen on `sop`, or `None` for any other message.
+pub fn discover_identity_from_wire(sop: u8, wire_data: &[u8]) -> Option<DiscoverIdentityAck> {
+    if wire_data.len() < 2 {
+        return None;
+    }
+    match Message::from_bytes(wire_data).ok()?.payload? {
+        Payload::Data(Data::VendorDefined((header, vdos))) => discover_identity(sop, header, &vdos),
+        _ => None,
+    }
+}
+
+/// Detail lines for a vendor defined message seen on `sop`: the VDM header,
+/// then the identity for a Discover Identity ACK or the raw VDOs otherwise.
+pub fn describe_vdm(sop: u8, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
+    let mut lines = vec![describe_header(header)];
+    match discover_identity(sop, header, vdos) {
+        Some(ack) => lines.extend(describe_identity(&ack)),
+        None if !vdos.is_empty() => lines.push(format!("VDOs: {}", hex_words(vdos))),
+        None => {}
+    }
+    lines
+}
+
+/// One line for a VDM header, such as `Discover Identity ACK, PD SID, SVDM 2.1`.
+pub fn describe_header(header: VdmHeader) -> String {
+    match header {
+        VdmHeader::Unstructured(header) => format!(
+            "Unstructured VDM, VID 0x{:04X}, data 0x{:04X}",
+            header.standard_or_vid(),
+            header.data()
+        ),
+        VdmHeader::Structured(header) => {
+            let svid = match header.standard_or_vid() {
+                PD_SID => "PD SID".to_string(),
+                svid => format!("SVID 0x{svid:04X}"),
+            };
+            let position = match header.object_position() {
+                0 => String::new(),
+                position => format!(", object {position}"),
+            };
+            format!(
+                "{} {}, {svid}, SVDM {}{position}",
+                command_name(header.command()),
+                command_type_name(header.command_type()),
+                version_name(header.vdm_version_major(), header.vdm_version_minor()),
+            )
+        }
+    }
+}
+
+/// Detail lines for a Discover Identity ACK: who answered, then one line per
+/// product type VDO.
+pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {
+    let mut lines = vec![format!(
+        "{}, VID 0x{:04X}, PID 0x{:04X}, bcdDevice 0x{:04X}, XID 0x{:08X}",
+        product_type_name(ack),
+        ack.id_header.usb_vendor_id(),
+        ack.product.usb_product_id(),
+        ack.product.bcd_device(),
+        ack.cert_stat.xid(),
+    )];
+    let mut flags = Vec::new();
+    if ack.id_header.usb_host_capable() {
+        flags.push("USB host");
+    }
+    if ack.id_header.usb_device_capable() {
+        flags.push("USB device");
+    }
+    if ack.id_header.modal_operation_supported() {
+        flags.push("alternate modes");
+    }
+    if !flags.is_empty() {
+        lines.push(format!("Capable of: {}", flags.join(", ")));
+    }
+
+    match ack.product_type_vdos {
+        ProductTypeVdos::None => {}
+        ProductTypeVdos::Ufp(ufp) => lines.push(describe_ufp(ufp)),
+        ProductTypeVdos::Dfp(dfp) => lines.push(describe_dfp(dfp)),
+        ProductTypeVdos::Drd { ufp, dfp } => {
+            lines.push(describe_ufp(ufp));
+            lines.push(describe_dfp(dfp));
+        }
+        ProductTypeVdos::PassiveCable(cable) => lines.push(describe_passive_cable(cable)),
+        ProductTypeVdos::ActiveCable { vdo1, vdo2 } => {
+            lines.push(describe_active_cable(vdo1));
+            if let Some(vdo2) = vdo2 {
+                lines.push(describe_active_cable_vdo2(vdo2));
+            }
+        }
+        ProductTypeVdos::Vpd(vpd) => lines.push(describe_vpd(vpd)),
+    }
+    lines
+}
+
+/// What answered: the cable plug product type, or the port partner's UFP and DFP types.
+pub fn product_type_name(ack: &DiscoverIdentityAck) -> String {
+    let id_header = ack.id_header;
+    match ack.responder {
+        IdentityResponder::CablePlug => cable_plug_product_type_name(id_header.product_type_cable_plug()),
+        IdentityResponder::PortPartner => match (id_header.product_type_ufp(), id_header.product_type_dfp()) {
+            (UfpProductType::NotUfp, DfpProductType::NotDfp) => "Undefined product".to_string(),
+            (ufp, DfpProductType::NotDfp) => ufp_product_type_name(ufp),
+            (UfpProductType::NotUfp, dfp) => dfp_product_type_name(dfp),
+            (ufp, dfp) => format!("{} / {}", ufp_product_type_name(ufp), dfp_product_type_name(dfp)),
+        },
+    }
+}
+
+/// One line for a Passive Cable VDO.
+pub fn describe_passive_cable(cable: PassiveCableVdo) -> String {
+    format!(
+        "Passive cable: {}, {}, {}, latency {}, {}, {}, EPR {}, HW {} FW {}",
+        usb_speed_name(cable.usb_highest_speed()),
+        current_name(cable.vbus_current()),
+        voltage_name(cable.max_vbus_voltage()),
+        latency_name(cable.cable_latency()),
+        cable_assembly_name(cable.cable_assembly()),
+        passive_termination_name(cable.termination()),
+        yes_no(cable.epr_capable()),
+        cable.hw_version(),
+        cable.fw_version(),
+    )
+}
+
+/// One line for an Active Cable VDO 1.
+pub fn describe_active_cable(cable: ActiveCableVdo1) -> String {
+    let vbus = if cable.vbus_through_cable() {
+        format!(
+            "{}, {}",
+            current_name(cable.vbus_current()),
+            voltage_name(cable.max_vbus_voltage())
+        )
+    } else {
+        "no VBUS wire".to_string()
+    };
+    let sbu = if cable.sbu_not_supported() {
+        "no SBU"
+    } else {
+        match cable.sbu_type() {
+            SbuType::Passive => "passive SBU",
+            SbuType::Active => "active SBU",
+        }
+    };
+    format!(
+        "Active cable: {}, {vbus}, latency {}, {}, {}, {sbu}, SOP'' {}, EPR {}, HW {} FW {}",
+        usb_speed_name(cable.usb_highest_speed()),
+        latency_name(cable.cable_latency()),
+        cable_assembly_name(cable.cable_assembly()),
+        active_termination_name(cable.termination()),
+        if cable.sop_double_prime_controller_present() {
+            "present"
+        } else {
+            "absent"
+        },
+        yes_no(cable.epr_capable()),
+        cable.hw_version(),
+        cable.fw_version(),
+    )
+}
+
+/// One line for an Active Cable VDO 2.
+pub fn describe_active_cable_vdo2(cable: ActiveCableVdo2) -> String {
+    let mut supports = Vec::new();
+    if !cable.usb4_not_supported() {
+        supports.push(if cable.usb4_asymmetric_mode() {
+            "USB4 (asymmetric)".to_string()
+        } else {
+            "USB4".to_string()
+        });
+    }
+    if !cable.usb32_not_supported() {
+        supports.push("USB 3.2".to_string());
+    }
+    if !cable.usb2_not_supported() {
+        supports.push(format!("USB 2.0 ({} hub hops)", cable.usb2_hub_hops_consumed()));
+    }
+    let supports = if supports.is_empty() {
+        "no USB data".to_string()
+    } else {
+        supports.join(", ")
+    };
+    format!(
+        "Active cable VDO 2: {} {}{}, {} lane{}, {}, {supports}, U3/CLd {}, U3 to U0 {}, max {} °C, shutdown {} °C",
+        match cable.physical_connection() {
+            PhysicalConnection::Copper => "copper",
+            PhysicalConnection::Optical => "optical",
+        },
+        match cable.active_element() {
+            ActiveElement::Redriver => "re-driver",
+            ActiveElement::Retimer => "re-timer",
+        },
+        if cable.optically_isolated() {
+            ", optically isolated"
+        } else {
+            ""
+        },
+        if cable.two_lanes() { "two" } else { "one" },
+        if cable.two_lanes() { "s" } else { "" },
+        if cable.gen2_or_higher() {
+            "Gen 2 or higher"
+        } else {
+            "Gen 1"
+        },
+        u3_cld_power_name(cable.u3_cld_power()),
+        if cable.u3_to_u0_through_u3s() {
+            "through U3S"
+        } else {
+            "direct"
+        },
+        cable.max_operating_temperature_celsius(),
+        cable.shutdown_temperature_celsius(),
+    )
+}
+
+/// One line for a VCONN Powered USB Device VDO.
+pub fn describe_vpd(vpd: VpdVdo) -> String {
+    let charge_through = match vpd.charge_through_current() {
+        Some(current) => format!(
+            "charge-through {} A, VBUS {} mΩ, ground {} mΩ",
+            current.get::<uom::si::electric_current::ampere>(),
+            vpd.vbus_impedance_milliohms().unwrap_or_default(),
+            vpd.ground_impedance_milliohms().unwrap_or_default(),
+        ),
+        None => "no charge-through".to_string(),
+    };
+    format!("VPD: {charge_through}, HW {} FW {}", vpd.hw_version(), vpd.fw_version())
+}
+
+/// One line for a UFP VDO.
+pub fn describe_ufp(ufp: UfpVdo) -> String {
+    let mut devices = Vec::new();
+    if ufp.usb4_device_capable() {
+        devices.push("USB4");
+    }
+    if ufp.usb32_device_capable() {
+        devices.push("USB 3.2");
+    }
+    if ufp.usb2_device_capable() {
+        devices.push("USB 2.0");
+    }
+    if ufp.usb2_billboard_only() {
+        devices.push("USB 2.0 Billboard only");
+    }
+    let mut line = format!(
+        "UFP: {} device, {}",
+        if devices.is_empty() {
+            "no USB".to_string()
+        } else {
+            devices.join("/")
+        },
+        usb_speed_name(ufp.usb_highest_speed())
+    );
+    let mut modes = Vec::new();
+    if ufp.tbt3_alternate_mode() {
+        modes.push("TBT3");
+    }
+    if ufp.reconfiguring_alternate_modes() {
+        modes.push("reconfiguring");
+    }
+    if ufp.non_reconfiguring_alternate_modes() {
+        modes.push("non-reconfiguring");
+    }
+    if !modes.is_empty() {
+        line.push_str(&format!(", alternate modes: {}", modes.join(", ")));
+        if ufp.vconn_required() {
+            match ufp.vconn_power().power() {
+                Some(power) => line.push_str(&format!(
+                    ", needs VCONN {} W",
+                    power.get::<uom::si::power::milliwatt>() as f64 / 1000.0
+                )),
+                None => line.push_str(", needs VCONN"),
+            }
+        }
+        line.push_str(if ufp.vbus_not_required() {
+            ", works without VBUS"
+        } else {
+            ", needs VBUS"
+        });
+    }
+    line
+}
+
+/// One line for a DFP VDO.
+pub fn describe_dfp(dfp: DfpVdo) -> String {
+    let mut hosts = Vec::new();
+    if dfp.usb4_host_capable() {
+        hosts.push("USB4");
+    }
+    if dfp.usb32_host_capable() {
+        hosts.push("USB 3.2");
+    }
+    if dfp.usb2_host_capable() {
+        hosts.push("USB 2.0");
+    }
+    format!(
+        "DFP: {} host, port {}",
+        if hosts.is_empty() {
+            "no USB".to_string()
+        } else {
+            hosts.join("/")
+        },
+        dfp.port_number()
+    )
+}
+
+/// The VDM command name.
+pub fn command_name(command: VdmCommand) -> String {
+    match command {
+        VdmCommand::DiscoverIdentity => "Discover Identity".to_string(),
+        VdmCommand::DiscoverSVIDS => "Discover SVIDs".to_string(),
+        VdmCommand::DiscoverModes => "Discover Modes".to_string(),
+        VdmCommand::EnterMode => "Enter Mode".to_string(),
+        VdmCommand::ExitMode => "Exit Mode".to_string(),
+        VdmCommand::Attention => "Attention".to_string(),
+        VdmCommand::SvidSpecific(command) => format!("SVID command 0x{command:02X}"),
+        VdmCommand::Reserved(command) => format!("Reserved command {command}"),
+    }
+}
+
+fn command_type_name(command_type: VdmCommandType) -> &'static str {
+    match command_type {
+        VdmCommandType::InitiatorREQ => "REQ",
+        VdmCommandType::ResponderACK => "ACK",
+        VdmCommandType::ResponderNAK => "NAK",
+        VdmCommandType::ResponderBSY => "BUSY",
+    }
+}
+
+fn version_name(major: VdmVersionMajor, minor: VdmVersionMinor) -> String {
+    match (major, minor) {
+        (VdmVersionMajor::Version10, _) => "1.0".to_string(),
+        (VdmVersionMajor::Version2x, VdmVersionMinor::Version20) => "2.0".to_string(),
+        (VdmVersionMajor::Version2x, VdmVersionMinor::Version21) => "2.1".to_string(),
+        (VdmVersionMajor::Version2x, VdmVersionMinor::Reserved(minor)) => format!("2.{minor} (reserved)"),
+        (VdmVersionMajor::Reserved(major), _) => format!("reserved {major}"),
+    }
+}
+
+/// The cable plug product type name.
+pub fn cable_plug_product_type_name(product_type: CablePlugProductType) -> String {
+    match product_type {
+        CablePlugProductType::NotCablePlug => "Not a cable plug".to_string(),
+        CablePlugProductType::PassiveCable => "Passive cable".to_string(),
+        CablePlugProductType::ActiveCable => "Active cable".to_string(),
+        CablePlugProductType::Vpd => "VCONN-powered USB device".to_string(),
+        CablePlugProductType::Reserved(code) => format!("Reserved cable plug type {code}"),
+    }
+}
+
+fn ufp_product_type_name(product_type: UfpProductType) -> String {
+    match product_type {
+        UfpProductType::NotUfp => "Not a UFP".to_string(),
+        UfpProductType::PdUsbHub => "PDUSB hub".to_string(),
+        UfpProductType::PdUsbPeripheral => "PDUSB peripheral".to_string(),
+        UfpProductType::Psd => "Power sink device".to_string(),
+        UfpProductType::Reserved(code) => format!("Reserved UFP type {code}"),
+    }
+}
+
+fn dfp_product_type_name(product_type: DfpProductType) -> String {
+    match product_type {
+        DfpProductType::NotDfp => "Not a DFP".to_string(),
+        DfpProductType::PdUsbHub => "PDUSB hub".to_string(),
+        DfpProductType::PdUsbHost => "PDUSB host".to_string(),
+        DfpProductType::PowerBrick => "Power brick".to_string(),
+        DfpProductType::Reserved(code) => format!("Reserved DFP type {code}"),
+    }
+}
+
+/// The USB Highest Speed as the specification lists it.
+pub fn usb_speed_name(speed: UsbHighestSpeed) -> String {
+    match speed {
+        UsbHighestSpeed::Usb2Only => "USB 2.0 only".to_string(),
+        UsbHighestSpeed::Usb32Gen1 => "USB 3.2 Gen 1".to_string(),
+        UsbHighestSpeed::Usb32Usb4Gen2 => "USB 3.2/USB4 Gen 2".to_string(),
+        UsbHighestSpeed::Usb4Gen3 => "USB4 Gen 3".to_string(),
+        UsbHighestSpeed::Usb4Gen4 => "USB4 Gen 4".to_string(),
+        UsbHighestSpeed::Reserved(code) => format!("reserved speed {code}"),
+    }
+}
+
+fn current_name(current: VbusCurrentHandling) -> String {
+    match current {
+        VbusCurrentHandling::A3 => "3 A".to_string(),
+        VbusCurrentHandling::A5 => "5 A".to_string(),
+        VbusCurrentHandling::Reserved(code) => format!("reserved current {code}"),
+    }
+}
+
+/// The maximum VBUS voltage; a deprecated code shows what it counts as.
+pub fn voltage_name(voltage: MaxVbusVoltage) -> &'static str {
+    match voltage {
+        MaxVbusVoltage::V20 => "20 V",
+        MaxVbusVoltage::V30 => "20 V (deprecated 30 V code)",
+        MaxVbusVoltage::V40 => "20 V (deprecated 40 V code)",
+        MaxVbusVoltage::V50 => "50 V",
+    }
+}
+
+/// The cable latency and the length it suggests.
+pub fn latency_name(latency: CableLatency) -> String {
+    match latency {
+        CableLatency::Under10ns => "<10 ns (~1 m)".to_string(),
+        CableLatency::From10To20ns => "10-20 ns (~2 m)".to_string(),
+        CableLatency::From20To30ns => "20-30 ns (~3 m)".to_string(),
+        CableLatency::From30To40ns => "30-40 ns (~4 m)".to_string(),
+        CableLatency::From40To50ns => "40-50 ns (~5 m)".to_string(),
+        CableLatency::From50To60ns => "50-60 ns (~6 m)".to_string(),
+        CableLatency::From60To70ns => "60-70 ns (~7 m)".to_string(),
+        CableLatency::Over70ns => ">70 ns (>7 m)".to_string(),
+        CableLatency::Ns1000 => "1000 ns (~100 m)".to_string(),
+        CableLatency::Ns2000 => "2000 ns (~200 m)".to_string(),
+        CableLatency::Ns3000 => "3000 ns (~300 m)".to_string(),
+        CableLatency::Reserved(code) => format!("reserved code {code}"),
+    }
+}
+
+fn cable_assembly_name(assembly: CableAssembly) -> String {
+    match assembly {
+        CableAssembly::TypeCToTypeC => "Type-C to Type-C".to_string(),
+        CableAssembly::Captive => "captive".to_string(),
+        CableAssembly::Reserved(code) => format!("reserved plug type {code}"),
+    }
+}
+
+fn passive_termination_name(termination: PassiveCableTermination) -> String {
+    match termination {
+        PassiveCableTermination::VconnNotRequired => "VCONN not required".to_string(),
+        PassiveCableTermination::VconnRequired => "VCONN required".to_string(),
+        PassiveCableTermination::Reserved(code) => format!("reserved termination {code}"),
+    }
+}
+
+fn active_termination_name(termination: ActiveCableTermination) -> String {
+    match termination {
+        ActiveCableTermination::OneEndActive => "one end active".to_string(),
+        ActiveCableTermination::BothEndsActive => "both ends active".to_string(),
+        ActiveCableTermination::Reserved(code) => format!("reserved termination {code}"),
+    }
+}
+
+fn u3_cld_power_name(power: U3CldPower) -> String {
+    match power {
+        U3CldPower::Over10mW => ">10 mW".to_string(),
+        U3CldPower::From5To10mW => "5-10 mW".to_string(),
+        U3CldPower::From1To5mW => "1-5 mW".to_string(),
+        U3CldPower::From0_5To1mW => "0.5-1 mW".to_string(),
+        U3CldPower::From0_2To0_5mW => "0.2-0.5 mW".to_string(),
+        U3CldPower::From50To200uW => "50-200 µW".to_string(),
+        U3CldPower::Under50uW => "<50 µW".to_string(),
+        U3CldPower::Reserved(code) => format!("reserved {code}"),
+    }
+}
+
+fn yes_no(value: bool) -> &'static str {
+    if value { "yes" } else { "no" }
+}
+
+/// Words as `0x0000ABCD`, separated by spaces.
+pub fn hex_words(words: &[u32]) -> String {
+    words
+        .iter()
+        .map(|word| format!("0x{word:08X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+mod tests {
+    use usbpd::protocol_layer::message::data::vendor_defined::{VdmHeaderStructured, VdmHeaderUnstructured, VdmType};
+
+    use super::*;
+
+    fn ack_header() -> VdmHeader {
+        VdmHeader::Structured(
+            VdmHeaderStructured::default()
+                .with_standard_or_vid(PD_SID)
+                .with_vdm_version_major(VdmVersionMajor::Version2x)
+                .with_vdm_version_minor(VdmVersionMinor::Version21)
+                .with_command_type(VdmCommandType::ResponderACK)
+                .with_command(VdmCommand::DiscoverIdentity),
+        )
+    }
+
+    #[test]
+    fn spec_example_active_cable_is_described() {
+        // PD 3.2 Appendix C.1.2.
+        let vdo1 = 0b010 << 21 | 0b10 << 18 | 1 << 13 | 0b11 << 11 | 0b01 << 5 | 1 << 4 | 1 << 3;
+        let vdo2 = 70 << 24 | 80 << 16 | 0b010 << 12 | 2 << 6 | 1 << 3 | 1;
+        let lines = describe_vdm(
+            1,
+            ack_header(),
+            &[0b100 << 27 | 1 << 26 | 0x1234, 7, 0x5678_0100, vdo1, vdo2],
+        );
+        assert_eq!(
+            lines,
+            [
+                "Discover Identity ACK, PD SID, SVDM 2.1",
+                "Active cable, VID 0x1234, PID 0x5678, bcdDevice 0x0100, XID 0x00000007",
+                "Capable of: alternate modes",
+                "Active cable: USB 2.0 only, 3 A, 20 V, latency <10 ns (~1 m), Type-C to Type-C, both ends active, \
+                 passive SBU, SOP'' present, EPR no, HW 0 FW 0",
+                "Active cable VDO 2: copper re-driver, two lanes, Gen 2 or higher, USB4, USB 3.2, USB 2.0 (2 hub \
+                 hops), U3/CLd 1-5 mW, U3 to U0 direct, max 70 °C, shutdown 80 °C",
+            ]
+        );
+    }
+
+    #[test]
+    fn port_partner_identity_is_described() {
+        let id_header = 1 << 31 | 1 << 30 | 0b010 << 27 | 0b011 << 23 | 0x1209;
+        let ufp = 0b011 << 29 | 1 << 26 | 0b010;
+        let dfp = 0b010 << 29 | 0b011 << 24 | 2;
+        let lines = describe_vdm(0, ack_header(), &[id_header, 0, 0, ufp, 0, dfp]);
+        assert_eq!(
+            lines[1],
+            "PDUSB peripheral / Power brick, VID 0x1209, PID 0x0000, bcdDevice 0x0000, XID 0x00000000"
+        );
+        assert_eq!(lines[2], "Capable of: USB host, USB device");
+        assert_eq!(lines[3], "UFP: USB 3.2 device, USB 3.2/USB4 Gen 2");
+        assert_eq!(lines[4], "DFP: USB 3.2/USB 2.0 host, port 2");
+        // On SOP' the same bits announce a passive cable, whose Cable VDO is missing here.
+        assert!(discover_identity(0, ack_header(), &[0b011 << 27, 0, 0]).is_some());
+        assert!(discover_identity(1, ack_header(), &[0b011 << 27, 0, 0]).is_none());
+    }
+
+    #[test]
+    fn unstructured_and_short_messages() {
+        let header = VdmHeader::Unstructured(
+            VdmHeaderUnstructured(0)
+                .with_standard_or_vid(0x2E8A)
+                .with_vdm_type(VdmType::Unstructured)
+                .with_data(0x42),
+        );
+        assert_eq!(
+            describe_vdm(0, header, &[1]),
+            ["Unstructured VDM, VID 0x2E8A, data 0x0042", "VDOs: 0x00000001"]
+        );
+        assert!(discover_identity_from_wire(1, &[]).is_none());
+        assert!(discover_identity_from_wire(1, &[0x8F]).is_none());
+        // A GoodCRC is not a VDM.
+        assert!(discover_identity_from_wire(1, &[0x41, 0x02]).is_none());
+        // A deprecated voltage code says what it counts as.
+        assert_eq!(voltage_name(MaxVbusVoltage::V30), "20 V (deprecated 30 V code)");
+    }
+}

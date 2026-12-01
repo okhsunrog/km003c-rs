@@ -20,5 +20,7 @@ km003c-lib = { version = "0.4.0", path = "km003c-lib" }
 tokio = { version = "1.53.0", features = ["sync", "macros", "io-util", "rt", "time"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
-uom = "0.36"
-usbpd = "2.0.0"
+# usbpd quantities are uom-ng types, so the workspace uses the same crate.
+uom = { package = "uom-ng", version = "0.40.0" }
+# Discover Identity decoding lives on this branch of the fork until it is released.
+usbpd = { git = "https://github.com/okhsunrog/usbpd", branch = "feat/discover-identity" }
