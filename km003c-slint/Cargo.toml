@@ -34,7 +34,7 @@ android = ["slint/backend-android-activity-06"]
 mcp = ["slint/mcp"]
 
 [dependencies]
-km003c-lib = { version = "0.4.0", path = "../km003c-lib", features = ["usbpd", "polars", "preferences"] }
+km003c-lib = { version = "0.4.0", path = "../km003c-lib", features = ["usbpd", "polars", "preferences", "usb-ids"] }
 slint = { workspace = true, features = ["accessibility"] }
 slint-realtime-plot = { path = "slint-realtime-plot" }
 tokio = { version = "1.53.1", features = ["rt-multi-thread", "time", "sync", "macros"] }

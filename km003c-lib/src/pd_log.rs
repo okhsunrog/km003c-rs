@@ -12,12 +12,15 @@ use uom::si::power::microwatt;
 use uom::si::time::second;
 use usbpd::PowerRole;
 use usbpd::protocol_layer::message::Payload;
+use usbpd::protocol_layer::message::data::revision::RevisionDataObject;
 use usbpd::protocol_layer::message::data::source_capabilities::{Augmented, PowerDataObject, SourceCapabilities};
 use usbpd::protocol_layer::message::data::{self, Data};
 use usbpd::protocol_layer::message::extended::Extended;
 use usbpd::protocol_layer::message::extended::manufacturer_info::{
     GetManufacturerInfo, ManufacturerInfo, ManufacturerInfoTarget,
 };
+use usbpd::protocol_layer::message::extended::source_capabilities_extended::SourceCapabilitiesExtended;
+use usbpd::protocol_layer::message::extended::status::{PpsStatus, Status, TemperatureStatus};
 use usbpd::protocol_layer::message::header::{
     ControlMessageType, DataMessageType, ExtendedMessageType, Header, MessageType,
 };
@@ -162,8 +165,11 @@ impl PdLogger {
             Some(Payload::Data(Data::EprMode(mode))) => (PdLogCategory::Extended, vec![format!("EPR Mode: {mode:?}")]),
             Some(Payload::Data(Data::VendorDefined((header, vdos)))) => (
                 PdLogCategory::Control,
-                crate::pd_vdm::describe_vdm(decoded.sop, *header, vdos),
+                crate::pd_vdm::describe_vdm(decoded.sop, crate::pd_vdm::message_revision(message), *header, vdos),
             ),
+            Some(Payload::Data(Data::Revision(revision))) => {
+                (PdLogCategory::Control, vec![describe_revision(revision)])
+            }
             Some(Payload::Data(Data::Unknown)) => (PdLogCategory::Control, vec!["Unknown Data Message".to_string()]),
             Some(Payload::Data(data)) => (PdLogCategory::Control, vec![format!("Data: {data:?}")]),
             Some(Payload::Extended(Extended::EprSourceCapabilities(pdos))) => (
@@ -181,12 +187,10 @@ impl PdLogger {
                     ),
                 }],
             ),
-            Some(Payload::Extended(Extended::GetManufacturerInfo(request))) => {
-                (PdLogCategory::Extended, vec![describe_get_manufacturer_info(request)])
-            }
-            Some(Payload::Extended(Extended::ManufacturerInfo(info))) => {
-                (PdLogCategory::Extended, vec![describe_manufacturer_info(info)])
-            }
+            Some(Payload::Extended(extended)) if describe_extended(decoded.sop, extended).is_some() => (
+                PdLogCategory::Extended,
+                describe_extended(decoded.sop, extended).unwrap_or_default(),
+            ),
             Some(Payload::Extended(extended)) => (PdLogCategory::Extended, vec![format!("Extended: {extended:?}")]),
             None => (PdLogCategory::Control, Vec::new()),
         };
@@ -274,6 +278,185 @@ fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
         header: None,
         details: vec![format!("Hex: {:02X?}", failure.wire_data)],
     }
+}
+
+/// Detail lines for the extended messages this module describes, or `None`
+/// for the others: Source_Capabilities_Extended, Status (read as a port's
+/// on SOP and a cable plug's on SOP'/SOP''), PPS_Status and the manufacturer
+/// info messages.
+pub fn describe_extended(sop: u8, extended: &Extended) -> Option<Vec<String>> {
+    Some(match extended {
+        Extended::SourceCapabilitiesExtended(caps) => describe_source_capabilities_extended(caps),
+        Extended::Status(status) => vec![describe_status(sop, status)],
+        Extended::PpsStatus(status) => vec![describe_pps_status(status)],
+        Extended::GetManufacturerInfo(request) => vec![describe_get_manufacturer_info(request)],
+        Extended::ManufacturerInfo(info) => vec![describe_manufacturer_info(info)],
+        _ => return None,
+    })
+}
+
+/// One line for a Revision message.
+pub fn describe_revision(revision: &RevisionDataObject) -> String {
+    format!(
+        "USB PD Revision {}.{}, Version {}.{}",
+        revision.revision_major(),
+        revision.revision_minor(),
+        revision.version_major(),
+        revision.version_minor()
+    )
+}
+
+fn temperature_status_name(status: TemperatureStatus) -> &'static str {
+    match status {
+        TemperatureStatus::NotSupported => "temperature status not supported",
+        TemperatureStatus::Normal => "temperature normal",
+        TemperatureStatus::Warning => "temperature warning",
+        TemperatureStatus::OverTemperature => "over temperature",
+    }
+}
+
+fn internal_temp(celsius: Option<u8>) -> String {
+    match celsius {
+        None => "internal temperature not supported".to_string(),
+        Some(1) => "internal temperature under 2 °C".to_string(),
+        Some(celsius) => format!("internal temperature {celsius} °C"),
+    }
+}
+
+/// Detail lines for Source_Capabilities_Extended.
+pub fn describe_source_capabilities_extended(caps: &SourceCapabilitiesExtended) -> Vec<String> {
+    let xid = match caps.xid() {
+        0 => "no XID".to_string(),
+        xid => format!("XID 0x{xid:08X}"),
+    };
+    let mut lines = vec![format!(
+        "VID {}, PID 0x{:04X}, {xid}, FW {} HW {}",
+        crate::pd_vdm::vid_label(caps.vid()),
+        caps.pid(),
+        caps.fw_version(),
+        caps.hw_version()
+    )];
+    let epr = match caps.epr_pdp_watts() {
+        0 => String::new(),
+        watts => format!(", EPR PDP {watts} W"),
+    };
+    lines.push(format!("SPR PDP {} W{epr}", caps.spr_pdp_watts()));
+    let load_step = match caps.load_step_ma_per_us() {
+        Some(step) => format!("{step} mA/µs load step"),
+        None => "reserved load step".to_string(),
+    };
+    let holdup = match caps.holdup_time_ms() {
+        0 => "holdup time not stated".to_string(),
+        ms => format!("holdup {ms} ms"),
+    };
+    lines.push(format!(
+        "{load_step}, {} of IoC, {holdup}",
+        if caps.ioc_90_percent() { "90 %" } else { "25 %" }
+    ));
+    for (index, peak) in caps.peak_currents().iter().enumerate() {
+        if peak.0 != 0 {
+            lines.push(format!(
+                "Peak current {}: {} % for {} ms at {} % duty{}",
+                index + 1,
+                peak.overload_percent(),
+                peak.period_ms(),
+                peak.duty_cycle_percent(),
+                if peak.vbus_droop() { ", VBUS droops" } else { "" }
+            ));
+        }
+    }
+    let mut flags = Vec::new();
+    for (set, name) in [
+        (caps.lps_compliant(), "LPS"),
+        (caps.ps1_compliant(), "PS1"),
+        (caps.ps2_compliant(), "PS2"),
+        (caps.low_touch_current(), "low touch current"),
+        (caps.ground_pin(), "ground pin"),
+        (caps.ground_pin_protective_earth(), "protective earth"),
+        (caps.external_supply(), "external supply"),
+        (caps.internal_battery(), "internal battery"),
+    ] {
+        if set {
+            flags.push(name);
+        }
+    }
+    if !flags.is_empty() {
+        lines.push(flags.join(", "));
+    }
+    lines
+}
+
+/// One line for a Status message seen on `sop`.
+pub fn describe_status(sop: u8, status: &Status) -> String {
+    if sop != 0 {
+        return match status.cable_plug() {
+            Some(plug) => format!(
+                "Cable plug: {}{}",
+                internal_temp(plug.internal_temp_celsius()),
+                if plug.thermal_shutdown() {
+                    ", thermal shutdown"
+                } else {
+                    ""
+                }
+            ),
+            None => format!("Cable plug status: {:02X?}", status.as_bytes()),
+        };
+    }
+    let Some(port) = status.port() else {
+        return format!("Status: {:02X?}", status.as_bytes());
+    };
+    let mut parts = vec![
+        internal_temp(port.internal_temp_celsius()),
+        temperature_status_name(port.temperature_status()).to_string(),
+    ];
+    if port.external_power() {
+        parts.push(
+            if port.external_power_ac() {
+                "AC power"
+            } else {
+                "DC power"
+            }
+            .to_string(),
+        );
+    }
+    if port.battery_power() {
+        parts.push("battery power".to_string());
+    }
+    for (set, name) in [
+        (port.ocp_event(), "OCP event"),
+        (port.otp_event(), "OTP event"),
+        (port.ovp_event(), "OVP event"),
+        (port.pps_current_limit(), "PPS current limit"),
+    ] {
+        if set {
+            parts.push(name.to_string());
+        }
+    }
+    if port.power_status() != 0 {
+        parts.push(format!("power limited (flags 0x{:02X})", port.power_status()));
+    }
+    format!("Status: {}", parts.join(", "))
+}
+
+/// One line for a PPS_Status message.
+pub fn describe_pps_status(status: &PpsStatus) -> String {
+    let voltage = match status.output_voltage_mv() {
+        Some(mv) => format!("{:.2} V", mv as f64 / 1000.0),
+        None => "voltage not reported".to_string(),
+    };
+    let current = match status.output_current_ma() {
+        Some(ma) => format!("{:.2} A", ma as f64 / 1000.0),
+        None => "current not reported".to_string(),
+    };
+    format!(
+        "PPS output {voltage}, {current}, {} mode, {}",
+        if status.current_limit() {
+            "current limit"
+        } else {
+            "constant voltage"
+        },
+        temperature_status_name(status.temperature_status())
+    )
 }
 
 /// One line for a Get_Manufacturer_Info request.
@@ -556,7 +739,7 @@ mod tests {
             timestamp: Time::new::<millisecond>(timestamp_ms),
             data: PdEventData::PdMessage {
                 sop: 0,
-                wire_data: hex::decode(wire_hex).unwrap(),
+                wire_data: hex::decode(wire_hex.replace('_', "")).unwrap(),
             },
         }
     }
@@ -664,7 +847,11 @@ mod tests {
             entry.details,
             [
                 "Discover Identity ACK, PD SID, SVDM 2.0",
-                "Passive cable, VID 0x163E, PID 0x0CE9, bcdDevice 0x02B6, XID 0x00000100",
+                &format!(
+                    "Passive cable, VID {}, PID 0x0CE9, bcdDevice 0x02B6, XID 0x00000100",
+                    crate::pd_vdm::vid_label(0x163E)
+                ),
+                "Connector: not stated",
                 "Passive cable: USB 3.2 Gen 1, 5 A, 20 V, latency 10-20 ns (~2 m), Type-C to Type-C, VCONN required, \
                  EPR no, HW 0 FW 0",
             ]
@@ -679,12 +866,15 @@ mod tests {
     }
 
     #[test]
-    fn other_vdms_list_their_vdos() {
+    fn a_displayport_attention_is_described() {
         // An Attention from a DisplayPort partner on SOP carrying a status VDO.
         let entry = PdLogger::new().log_event(&message(0.0, "4f2406a101ff9a000000"));
         assert_eq!(
             entry.details,
-            ["Attention REQ, SVID 0xFF01, SVDM 2.0, object 1", "VDOs: 0x0000009A"]
+            [
+                "Attention REQ, SVID 0xFF01, SVDM 2.0, object 1",
+                "DisplayPort status: UFP_D connected, HPD high, enabled, multi-function preferred"
+            ]
         );
     }
 
@@ -708,5 +898,56 @@ mod tests {
         assert_eq!(entries[2].details, ["Manufacturer info of the port or cable plug"]);
         assert_eq!(entries[3].details, ["VID 0x060F, PID 0x0000"]);
         assert_eq!(entries[3].header.as_deref(), Some("ID=3, from cable plug"));
+    }
+
+    #[test]
+    fn charger_status_messages_are_described() {
+        let mut logger = PdLogger::new();
+        let revision = logger.log_event(&message(0.0, "ac1100001132"));
+        assert_eq!(revision.title, "Revision");
+        assert_eq!(revision.details, ["USB PD Revision 3.2, Version 1.1"]);
+
+        let pps = logger.log_event(&message(0.0, "8c910480fa003c0a"));
+        assert_eq!(pps.title, "PPS_Status");
+        assert_eq!(
+            pps.details,
+            ["PPS output 5.00 V, 3.00 A, current limit mode, temperature normal"]
+        );
+
+        // Status from a port: 45 °C, AC power, an OVP event.
+        let status = logger.log_event(&message(0.0, "82910780_2d06000802000b"));
+        assert_eq!(status.title, "Status");
+        assert_eq!(
+            status.details,
+            ["Status: internal temperature 45 °C, temperature normal, AC power, OVP event"]
+        );
+        // The same message type from a cable plug carries two bytes.
+        let plug = logger.log_event(&on_sop_prime(message(0.0, "82910280_3c01")));
+        assert_eq!(
+            plug.details,
+            ["Cable plug: internal temperature 60 °C, thermal shutdown"]
+        );
+
+        // Source_Capabilities_Extended of a 100 W charger with a 10 ms holdup.
+        let mut scedb = vec![0u8; 25];
+        scedb[..4].copy_from_slice(&[0xD1, 0x2B, 0x01, 0x00]);
+        scedb[8..12].copy_from_slice(&[3, 1, 0, 10]);
+        scedb[12] = 0b011;
+        scedb[23] = 100;
+        let wire = format!("81{:02x}1980{}", 0x90 | 7, hex::encode(&scedb));
+        let caps = logger.log_event(&message(0.0, &wire));
+        assert_eq!(caps.title, "Source_Capabilities_Extended");
+        assert_eq!(
+            caps.details,
+            [
+                format!(
+                    "VID {}, PID 0x0001, no XID, FW 3 HW 1",
+                    crate::pd_vdm::vid_label(0x2BD1)
+                ),
+                "SPR PDP 100 W".to_string(),
+                "150 mA/µs load step, 25 % of IoC, holdup 10 ms".to_string(),
+                "LPS, PS1".to_string(),
+            ]
+        );
     }
 }

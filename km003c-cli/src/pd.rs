@@ -6,9 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use km003c_lib::packet::{Attribute, AttributeSet};
 use km003c_lib::pd::PdEventData;
-use km003c_lib::pd_log::{
-    describe_get_manufacturer_info, describe_manufacturer_info, format_header, message_type_name,
-};
+use km003c_lib::pd_log::{describe_extended, describe_revision, format_header, message_type_name};
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::power::watt;
@@ -314,10 +312,12 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
         Some(Payload::Data(Data::Request(request))) => print_request(request, source_caps),
         Some(Payload::Data(Data::EprMode(mode))) => println!("             EPR Mode: {mode:?}"),
         Some(Payload::Data(Data::VendorDefined((header, vdos)))) => {
-            for line in km003c_lib::pd_vdm::describe_vdm(decoded.sop, *header, vdos) {
+            let revision = km003c_lib::pd_vdm::message_revision(message);
+            for line in km003c_lib::pd_vdm::describe_vdm(decoded.sop, revision, *header, vdos) {
                 println!("             {line}");
             }
         }
+        Some(Payload::Data(Data::Revision(revision))) => println!("             {}", describe_revision(revision)),
         Some(Payload::Data(Data::Unknown)) => println!("             Unknown Data Message"),
         Some(Payload::Data(data)) => println!("             Data: {data:?}"),
         Some(Payload::Extended(Extended::EprSourceCapabilities(pdos))) => {
@@ -334,11 +334,10 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
                 control.data()
             ),
         },
-        Some(Payload::Extended(Extended::GetManufacturerInfo(request))) => {
-            println!("             {}", describe_get_manufacturer_info(request));
-        }
-        Some(Payload::Extended(Extended::ManufacturerInfo(info))) => {
-            println!("             {}", describe_manufacturer_info(info));
+        Some(Payload::Extended(extended)) if describe_extended(decoded.sop, extended).is_some() => {
+            for line in describe_extended(decoded.sop, extended).unwrap_or_default() {
+                println!("             {line}");
+            }
         }
         Some(Payload::Extended(extended)) => println!("             Extended: {extended:?}"),
         None => {}

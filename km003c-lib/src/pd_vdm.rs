@@ -7,17 +7,19 @@
 //! the PD stream. The decoding is [`DiscoverIdentityAck`] from `usbpd`; this
 //! module only words it.
 
-use usbpd::protocol_layer::message::data::Data;
+use usbpd::protocol_layer::message::Message;
 use usbpd::protocol_layer::message::data::vendor_defined::{
     ActiveCableTermination, ActiveCableVdo1, ActiveCableVdo2, ActiveElement, CableAssembly, CableLatency,
-    CablePlugProductType, DPTC_SID, DfpProductType, DfpVdo, DiscoverIdentityAck, DiscoverModesAck, DiscoverSvidsAck,
-    IdentityResponder, MaxVbusVoltage, PD_SID, PassiveCableTermination, PassiveCableVdo, PhysicalConnection,
-    ProductTypeVdos, SbuType, TBT_MODE, TBT_SVID, ThunderboltCableModeVdo, ThunderboltCableSpeed,
-    ThunderboltDeviceModeVdo, ThunderboltRoundedSupport, U3CldPower, UfpProductType, UfpVdo, UnsupportedLayout,
-    UsbHighestSpeed, VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader, VdmVersionMajor, VdmVersionMinor,
-    VpdVdo,
+    CablePlugProductType, ConnectorType, DPTC_SID, DfpProductType, DfpVdo, DiscoverIdentityAck, DiscoverModesAck,
+    DiscoverSvidsAck, DisplayPortCableType, DisplayPortCapabilities, DisplayPortCapability, DisplayPortCommand,
+    DisplayPortConfiguration, DisplayPortConfigure, DisplayPortConnection, DisplayPortStatus, IdentityResponder,
+    MaxVbusVoltage, PD_SID, PassiveCableTermination, PassiveCableVdo, PhysicalConnection, ProductTypeVdos, SbuType,
+    TBT_MODE, TBT_SVID, ThunderboltCableModeVdo, ThunderboltCableSpeed, ThunderboltDeviceModeVdo,
+    ThunderboltRoundedSupport, U3CldPower, UfpProductType, UfpVdo, UnsupportedLayout, UsbHighestSpeed,
+    VbusCurrentHandling, VdmCommand, VdmCommandType, VdmHeader, VdmVersionMajor, VdmVersionMinor, VpdVdo,
+    pin_assignments,
 };
-use usbpd::protocol_layer::message::{Message, Payload};
+use usbpd::protocol_layer::message::header::SpecificationRevision;
 
 /// Who answers Discover Identity on a KM003C SOP number: the port partner on
 /// SOP (0), a cable plug or VPD on SOP' (1) and SOP'' (2).
@@ -29,9 +31,42 @@ pub fn identity_responder(sop: u8) -> IdentityResponder {
     }
 }
 
-/// Decode a Discover Identity ACK seen on `sop`, or `None` for any other VDM.
-pub fn discover_identity(sop: u8, header: VdmHeader, vdos: &[u32]) -> Option<DiscoverIdentityAck> {
-    DiscoverIdentityAck::parse(identity_responder(sop), header, vdos).ok()
+/// Decode a Discover Identity ACK seen on `sop` in a message of `revision`,
+/// or `None` for any other VDM.
+pub fn discover_identity(
+    sop: u8,
+    revision: SpecificationRevision,
+    header: VdmHeader,
+    vdos: &[u32],
+) -> Option<DiscoverIdentityAck> {
+    DiscoverIdentityAck::parse(identity_responder(sop), revision, header, vdos).ok()
+}
+
+/// The message's Specification Revision; a reserved code reads as PD 3.x.
+pub fn message_revision(message: &Message) -> SpecificationRevision {
+    message.header.spec_revision().unwrap_or(SpecificationRevision::R3_X)
+}
+
+/// The vendor's name from the USB ID Repository, with the `usb-ids` feature.
+pub fn vendor_name(vid: u16) -> Option<&'static str> {
+    #[cfg(feature = "usb-ids")]
+    {
+        use usb_ids::FromId;
+        usb_ids::Vendor::from_id(vid).map(usb_ids::Vendor::name)
+    }
+    #[cfg(not(feature = "usb-ids"))]
+    {
+        let _ = vid;
+        None
+    }
+}
+
+/// A vendor ID with its name when known, such as `0x060F (Joinsoon Electronics Mfg. Co., Ltd)`.
+pub fn vid_label(vid: u16) -> String {
+    match vendor_name(vid) {
+        Some(name) => format!("0x{vid:04X} ({name})"),
+        None => format!("0x{vid:04X}"),
+    }
 }
 
 /// Decode a Discover Identity ACK from a captured wire message (message
@@ -40,22 +75,22 @@ pub fn discover_identity_from_wire(sop: u8, wire_data: &[u8]) -> Option<Discover
     if wire_data.len() < 2 {
         return None;
     }
-    match Message::from_bytes(wire_data).ok()?.payload? {
-        Payload::Data(Data::VendorDefined((header, vdos))) => discover_identity(sop, header, &vdos),
-        _ => None,
-    }
+    let message = Message::from_bytes(wire_data).ok()?;
+    DiscoverIdentityAck::from_message(identity_responder(sop), &message).ok()
 }
 
 /// Detail lines for a vendor defined message seen on `sop`: the VDM header,
 /// then the identity for a Discover Identity ACK or the raw VDOs otherwise.
-pub fn describe_vdm(sop: u8, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
+pub fn describe_vdm(sop: u8, revision: SpecificationRevision, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
     let mut lines = vec![describe_header(header)];
-    if let Some(ack) = discover_identity(sop, header, vdos) {
+    if let Some(ack) = discover_identity(sop, revision, header, vdos) {
         lines.extend(describe_identity(&ack));
     } else if let Ok(ack) = DiscoverSvidsAck::parse(header, vdos) {
         lines.push(describe_svids(&ack));
     } else if let Ok(ack) = DiscoverModesAck::parse(header, vdos) {
         lines.extend(describe_modes(sop, &ack));
+    } else if let Some(line) = describe_displayport_command(header, vdos) {
+        lines.push(line);
     } else if !vdos.is_empty() {
         lines.push(format!("VDOs: {}", hex_words(vdos)));
     }
@@ -103,6 +138,7 @@ pub fn describe_modes(sop: u8, ack: &DiscoverModesAck) -> Vec<String> {
             let description = match (ack.svid(), sop) {
                 (TBT_SVID, 0) => describe_thunderbolt_device_mode(ThunderboltDeviceModeVdo(mode)),
                 (TBT_SVID, _) => describe_thunderbolt_cable_mode(ThunderboltCableModeVdo(mode)),
+                (DPTC_SID, _) => describe_displayport_capabilities(DisplayPortCapabilities(mode)),
                 _ => format!("0x{mode:08X}"),
             };
             format!("Mode {} of {}: {description}", index + 1, svid_label(ack.svid()))
@@ -160,6 +196,135 @@ pub fn describe_thunderbolt_device_mode(mode: ThunderboltDeviceModeVdo) -> Strin
     line
 }
 
+/// The DisplayPort status or configuration a DisplayPort VDM carries: the
+/// status of Status Update and Attention, the configuration of Configure.
+pub fn describe_displayport_command(header: VdmHeader, vdos: &[u32]) -> Option<String> {
+    let VdmHeader::Structured(header) = header else {
+        return None;
+    };
+    if header.standard_or_vid() != DPTC_SID {
+        return None;
+    }
+    let &vdo = vdos.first()?;
+    let status_update = VdmCommand::SvidSpecific(u8::from(DisplayPortCommand::StatusUpdate));
+    let configure = VdmCommand::SvidSpecific(u8::from(DisplayPortCommand::Configure));
+    match header.command() {
+        VdmCommand::Attention => Some(describe_displayport_status(DisplayPortStatus(vdo))),
+        command if command == status_update => Some(describe_displayport_status(DisplayPortStatus(vdo))),
+        command if command == configure => Some(describe_displayport_configure(DisplayPortConfigure(vdo))),
+        _ => None,
+    }
+}
+
+fn pins(mask: u8) -> String {
+    let pins: String = pin_assignments(mask).collect();
+    if pins.is_empty() { "none".to_string() } else { pins }
+}
+
+fn displayport_signalling(rate: u8) -> String {
+    if rate == 0 {
+        "no signalling bits".to_string()
+    } else if rate == 0b0001 {
+        "DP 1.3 rates (HBR3)".to_string()
+    } else {
+        format!("signalling 0b{rate:04b}")
+    }
+}
+
+fn displayport_cable_name(cable: DisplayPortCableType) -> String {
+    match cable {
+        DisplayPortCableType::Passive => "passive cable".to_string(),
+        DisplayPortCableType::Retimer => "re-timer cable".to_string(),
+        DisplayPortCableType::Redriver => "re-driver cable".to_string(),
+        DisplayPortCableType::Optical => "optical cable".to_string(),
+        DisplayPortCableType::Reserved(code) => format!("reserved cable type {code}"),
+    }
+}
+
+/// DisplayPort Capabilities in words.
+pub fn describe_displayport_capabilities(caps: DisplayPortCapabilities) -> String {
+    let capability = match caps.capability() {
+        DisplayPortCapability::UfpD => "UFP_D (sink)".to_string(),
+        DisplayPortCapability::DfpD => "DFP_D (source)".to_string(),
+        DisplayPortCapability::UfpDAndDfpD => "UFP_D and DFP_D".to_string(),
+        DisplayPortCapability::Reserved(code) => format!("reserved capability {code}"),
+    };
+    let pin_list = match caps.capability() {
+        DisplayPortCapability::DfpD => format!("pins {}", pins(caps.effective_dfp_d_pins())),
+        DisplayPortCapability::UfpDAndDfpD => format!(
+            "pins as DFP_D {}, as UFP_D {}",
+            pins(caps.effective_dfp_d_pins()),
+            pins(caps.effective_ufp_d_pins())
+        ),
+        _ => format!("pins {}", pins(caps.effective_ufp_d_pins())),
+    };
+    let mut line = format!(
+        "DisplayPort {capability}, {}, {pin_list}, {}",
+        if caps.receptacle_indication() {
+            "receptacle"
+        } else {
+            "captive plug"
+        },
+        displayport_signalling(caps.signaling_rate()),
+    );
+    if caps.usb20_signalling_not_used() {
+        line.push_str(", no USB 2.0");
+    }
+    if caps.dpam_2_1() {
+        line.push_str(&format!(", DPAM 2.1, {}", displayport_cable_name(caps.cable_type())));
+        if caps.uhbr13_5() {
+            line.push_str(", UHBR13.5");
+        }
+    }
+    line
+}
+
+/// A DisplayPort Status VDO in words.
+pub fn describe_displayport_status(status: DisplayPortStatus) -> String {
+    let connection = match status.connection() {
+        DisplayPortConnection::Disabled => "nothing connected".to_string(),
+        DisplayPortConnection::DfpD => "DFP_D connected".to_string(),
+        DisplayPortConnection::UfpD => "UFP_D connected".to_string(),
+        DisplayPortConnection::Both => "DFP_D and UFP_D connected".to_string(),
+        DisplayPortConnection::Reserved(code) => format!("reserved connection {code}"),
+    };
+    let mut flags = vec![
+        connection,
+        format!("HPD {}", if status.hpd_high() { "high" } else { "low" }),
+    ];
+    for (set, name) in [
+        (status.irq_hpd(), "IRQ_HPD"),
+        (status.enabled(), "enabled"),
+        (status.power_low(), "low power"),
+        (status.multi_function_preferred(), "multi-function preferred"),
+        (status.usb_configuration_request(), "USB configuration requested"),
+        (status.exit_dp_mode_request(), "exit requested"),
+    ] {
+        if set {
+            flags.push(name.to_string());
+        }
+    }
+    format!("DisplayPort status: {}", flags.join(", "))
+}
+
+/// A DisplayPort Configure VDO in words.
+pub fn describe_displayport_configure(configure: DisplayPortConfigure) -> String {
+    match configure.configuration() {
+        DisplayPortConfiguration::Usb => "DisplayPort configure: USB".to_string(),
+        configuration => format!(
+            "DisplayPort configure: {}, pins {}, {}",
+            match configuration {
+                DisplayPortConfiguration::UfpUAsDfpD => "UFP_U as DFP_D".to_string(),
+                DisplayPortConfiguration::UfpUAsUfpD => "UFP_U as UFP_D".to_string(),
+                DisplayPortConfiguration::Reserved(code) => format!("reserved configuration {code}"),
+                DisplayPortConfiguration::Usb => unreachable!(),
+            },
+            pins(configure.pin_assignment()),
+            displayport_signalling(configure.signaling_rate()),
+        ),
+    }
+}
+
 /// One line for a VDM header, such as `Discover Identity ACK, PD SID, SVDM 2.1`.
 pub fn describe_header(header: VdmHeader) -> String {
     match header {
@@ -190,27 +355,38 @@ pub fn describe_header(header: VdmHeader) -> String {
 /// Detail lines for a Discover Identity ACK: who answered, then one line per
 /// product type VDO.
 pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {
+    let xid = match ack.cert_stat.xid() {
+        0 => "no XID".to_string(),
+        xid => format!("XID 0x{xid:08X}"),
+    };
     let mut lines = vec![format!(
-        "{}, VID 0x{:04X}, PID 0x{:04X}, bcdDevice 0x{:04X}, XID 0x{:08X}",
+        "{}, VID {}, PID 0x{:04X}, bcdDevice 0x{:04X}, {xid}",
         product_type_name(ack),
-        ack.id_header.usb_vendor_id(),
+        vid_label(ack.id_header.usb_vendor_id()),
         ack.product.usb_product_id(),
         ack.product.bcd_device(),
-        ack.cert_stat.xid(),
     )];
-    let mut flags = Vec::new();
+    let connector = match ack.id_header.connector_type() {
+        ConnectorType::UsbTypeCPlug => "Type-C plug",
+        ConnectorType::UsbTypeCReceptacle => "Type-C receptacle",
+        ConnectorType::Legacy => "not stated",
+        ConnectorType::Reserved => "reserved",
+    };
+    let mut capable = Vec::new();
     if ack.id_header.usb_host_capable() {
-        flags.push("USB host");
+        capable.push("USB host");
     }
     if ack.id_header.usb_device_capable() {
-        flags.push("USB device");
+        capable.push("USB device");
     }
     if ack.id_header.modal_operation_supported() {
-        flags.push("alternate modes");
+        capable.push("alternate modes");
     }
-    if !flags.is_empty() {
-        lines.push(format!("Capable of: {}", flags.join(", ")));
-    }
+    lines.push(if capable.is_empty() {
+        format!("Connector: {connector}")
+    } else {
+        format!("Connector: {connector}; capable of: {}", capable.join(", "))
+    });
 
     match ack.product_type_vdos {
         ProductTypeVdos::None => {}
@@ -232,6 +408,9 @@ pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {
                     format!("SVDM {} uses another layout", version_name(major, minor))
                 }
                 UnsupportedLayout::VdoVersion(version) => format!("VDO version {version} is not a known layout"),
+                UnsupportedLayout::SpecificationRevision(revision) => {
+                    format!("a PD {}.0 message uses another layout", revision + 1)
+                }
             };
             lines.push(format!(
                 "Product type VDOs not decoded ({reason}): {}",
@@ -625,6 +804,8 @@ mod tests {
 
     use super::*;
 
+    const R3: SpecificationRevision = SpecificationRevision::R3_X;
+
     fn ack_header() -> VdmHeader {
         VdmHeader::Structured(
             VdmHeaderStructured::default()
@@ -644,6 +825,7 @@ mod tests {
         let vdo2 = 70 << 24 | 80 << 16 | 0b010 << 12 | 2 << 6 | 1 << 3 | 1;
         let lines = describe_vdm(
             1,
+            R3,
             ack_header(),
             &[0b100 << 27 | 1 << 26 | 0x1234, 7, 0x5678_0100, vdo1, vdo2],
         );
@@ -651,8 +833,11 @@ mod tests {
             lines,
             [
                 "Discover Identity ACK, PD SID, SVDM 2.1",
-                "Active cable, VID 0x1234, PID 0x5678, bcdDevice 0x0100, XID 0x00000007",
-                "Capable of: alternate modes",
+                &format!(
+                    "Active cable, VID {}, PID 0x5678, bcdDevice 0x0100, XID 0x00000007",
+                    vid_label(0x1234)
+                ),
+                "Connector: not stated; capable of: alternate modes",
                 "Active cable: USB 2.0 only, 3 A, 20 V, latency <10 ns (~1 m), Type-C to Type-C, both ends active, \
                  passive SBU, SOP'' present, EPR no, HW 0 FW 0",
                 "Active cable VDO 2: copper re-driver, two lanes, Gen 2 or higher, USB4, USB 3.2, USB 2.0 (2 hub \
@@ -666,17 +851,20 @@ mod tests {
         let id_header = 1 << 31 | 1 << 30 | 0b010 << 27 | 0b011 << 23 | 0x1209;
         let ufp = 0b011 << 29 | 1 << 26 | 0b010;
         let dfp = 0b010 << 29 | 0b011 << 24 | 2;
-        let lines = describe_vdm(0, ack_header(), &[id_header, 0, 0, ufp, 0, dfp]);
+        let lines = describe_vdm(0, R3, ack_header(), &[id_header, 0, 0, ufp, 0, dfp]);
         assert_eq!(
             lines[1],
-            "PDUSB peripheral / Power brick, VID 0x1209, PID 0x0000, bcdDevice 0x0000, XID 0x00000000"
+            format!(
+                "PDUSB peripheral / Power brick, VID {}, PID 0x0000, bcdDevice 0x0000, no XID",
+                vid_label(0x1209)
+            )
         );
-        assert_eq!(lines[2], "Capable of: USB host, USB device");
+        assert_eq!(lines[2], "Connector: not stated; capable of: USB host, USB device");
         assert_eq!(lines[3], "UFP: USB 3.2 device, USB 3.2/USB4 Gen 2");
         assert_eq!(lines[4], "DFP: USB 3.2/USB 2.0 host, port 2");
         // On SOP' the same bits announce a passive cable, whose Cable VDO is missing here.
-        assert!(discover_identity(0, ack_header(), &[0b011 << 27, 0, 0]).is_some());
-        assert!(discover_identity(1, ack_header(), &[0b011 << 27, 0, 0]).is_none());
+        assert!(discover_identity(0, R3, ack_header(), &[0b011 << 27, 0, 0]).is_some());
+        assert!(discover_identity(1, R3, ack_header(), &[0b011 << 27, 0, 0]).is_none());
     }
 
     #[test]
@@ -688,7 +876,7 @@ mod tests {
                 .with_data(0x42),
         );
         assert_eq!(
-            describe_vdm(0, header, &[1]),
+            describe_vdm(0, R3, header, &[1]),
             ["Unstructured VDM, VID 0x2E8A, data 0x0042", "VDOs: 0x00000001"]
         );
         assert!(discover_identity_from_wire(1, &[]).is_none());
@@ -707,15 +895,18 @@ mod tests {
                 .with_command_type(VdmCommandType::ResponderACK)
                 .with_command(VdmCommand::DiscoverIdentity),
         );
-        let lines = describe_vdm(1, svdm_1_0, &[0b011 << 27 | 0x05AC, 0, 0, 0x0000_0640]);
+        let vdos = [0b011 << 27 | 0x05AC, 0, 0, 0x0000_0640];
+        let lines = describe_vdm(1, SpecificationRevision::R2_0, svdm_1_0, &vdos);
         assert_eq!(lines[0], "Discover Identity ACK, PD SID, SVDM 1.0");
         assert_eq!(
-            lines[2],
-            "Product type VDOs not decoded (SVDM 1.0 uses another layout): 0x00000640"
+            lines[3],
+            "Product type VDOs not decoded (a PD 2.0 message uses another layout): 0x00000640"
         );
-        let lines = describe_vdm(1, ack_header(), &[0b011 << 27, 0, 0, 1 << 21]);
+        // A PD 3.x cable answering in SVDM 1.0 keeps its PD 3.x VDOs.
+        assert!(describe_vdm(1, R3, svdm_1_0, &vdos)[3].starts_with("Passive cable: "));
+        let lines = describe_vdm(1, R3, ack_header(), &[0b011 << 27, 0, 0, 1 << 21]);
         assert_eq!(
-            lines[2],
+            lines[3],
             "Product type VDOs not decoded (VDO version 1 is not a known layout): 0x00200000"
         );
         // A reserved current code falls back to the Type-C default.
@@ -727,14 +918,14 @@ mod tests {
         // Discover SVIDs ACK of a USB4 Gen 3 passive cable.
         let header = VdmHeader::from(0xFF00_A042);
         assert_eq!(
-            describe_vdm(1, header, &[0x8087_1E4E, 0]),
+            describe_vdm(1, R3, header, &[0x8087_1E4E, 0]),
             [
                 "Discover SVIDs ACK, PD SID, SVDM 2.0",
                 "SVIDs: 0x8087 (Thunderbolt), 0x1E4E"
             ]
         );
         assert_eq!(
-            describe_vdm(1, header, &[0x0001_0002; 6])[1],
+            describe_vdm(1, R3, header, &[0x0001_0002; 6])[1],
             "SVIDs: 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002 \
              (more follow)"
         );
@@ -742,7 +933,7 @@ mod tests {
         let modes = VdmHeader::from(0x8087_A043);
         let cable = u32::from(TBT_MODE) | 0b011 << 16 | 0b01 << 19 | 1 << 22 | 1 << 25;
         assert_eq!(
-            describe_vdm(1, modes, &[cable]),
+            describe_vdm(1, R3, modes, &[cable]),
             [
                 "Discover Modes ACK, SVID 0x8087, SVDM 2.0",
                 "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt cable, 10 and 20 Gb/s, Gen 3/Gen 4 rounded and \
@@ -750,12 +941,12 @@ mod tests {
             ]
         );
         assert_eq!(
-            describe_vdm(0, modes, &[u32::from(TBT_MODE) | 1 << 16])[1],
+            describe_vdm(0, R3, modes, &[u32::from(TBT_MODE) | 1 << 16])[1],
             "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt device, Thunderbolt 3 adapter"
         );
         assert_eq!(
-            describe_vdm(0, VdmHeader::from(0xFF01_A043), &[0x0000_0C05])[1],
-            "Mode 1 of 0xFF01 (DisplayPort): 0x00000C05"
+            describe_vdm(0, R3, VdmHeader::from(0xFF01_A043), &[0x0000_0C05])[1],
+            "Mode 1 of 0xFF01 (DisplayPort): DisplayPort UFP_D (sink), captive plug, pins CD, DP 1.3 rates (HBR3)"
         );
     }
 }

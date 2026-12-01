@@ -56,7 +56,9 @@ pub async fn identify(device: &mut KM003C, args: CableArgs) -> Result {
 
     let Some(identity) = identity else {
         return Err(format!(
-            "no cable identity seen within {} seconds; is the USB-C eMarker module running with a cable seated?",
+            "no cable identity seen within {} seconds. Is the USB-C eMarker module running with the cable seated? \
+             If the meter keeps showing \"Please Plug-in an USB-C cable\", the cable has no e-marker: the meter \
+             only queries a cable whose plug presents one, and an unmarked cable answers nothing",
             args.timeout
         )
         .into());

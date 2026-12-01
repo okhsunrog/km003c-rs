@@ -11,10 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `km003c cable` waits for the seated cable's Discover Identity answer and
   prints its vendor, product, USB speed, VBUS current and voltage rating,
-  latency, termination and EPR capability, as text or `--json`. The meter sends
-  the request on SOP' itself while its *USB-C eMarker* module runs (observed
-  with firmware 1.9.5); the host only listens. Based on the decoder proposed in
-  #67.
+  latency, termination and EPR capability, as text or `--json`. The meter
+  sends the request on SOP' itself while its *USB-C eMarker* module runs
+  (observed with firmware 1.9.5 and 2.0.7); the host only listens. A cable
+  without an e-marker answers nothing, and the timeout message says so. Based
+  on the decoder proposed in #67.
 - `pd_vdm` describes vendor defined messages for display: the structured VDM
   header, and for Discover Identity ACKs the port partner's UFP/DFP VDOs or the
   cable plug's passive, active (VDO 1 and 2) or VPD VDO. `PdLogger`, the GUIs'
@@ -24,7 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The PD log and `pd capture` describe Get_Manufacturer_Info and
   Manufacturer_Info, which the eMarker module sends to the cable plug, the
   SVIDs of a Discover SVIDs ACK, and the modes of a Discover Modes ACK, with
-  Thunderbolt 3 cable and device modes in words.
+  Thunderbolt 3 cable and device modes and DisplayPort capabilities in words.
+  DisplayPort Status Update, Attention and Configure, Source_Capabilities_Extended,
+  Status (a port's on SOP, a cable plug's on SOP'/SOP''), PPS_Status and Revision
+  are described too. Identity answers show the connector type, `no XID` when
+  the Cert Stat VDO is zero, and SVDM 1.0 answers in PD 3.x messages are
+  decoded like SVDM 2.x ones.
+- With the new `usb-ids` feature, enabled in the CLI and the desktop GUIs,
+  vendor IDs carry their names from the USB ID Repository, such as
+  `0x060F (Joinsoon Electronics Mfg. Co., Ltd)`.
 
 - Simultaneous PD and ADC capture in `km003c pd capture --adc`, with selectable
   sample rates, console decimation and optional CSV output containing every
