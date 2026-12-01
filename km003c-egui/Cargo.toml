@@ -21,7 +21,7 @@ tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 eframe = "0.36.2"
-km003c-lib = { workspace = true, features = ["polars"] }
+km003c-lib = { workspace = true, features = ["polars", "usb-ids"] }
 rfd = "0.17.2"
 tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing-subscriber.workspace = true

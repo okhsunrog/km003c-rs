@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use clap::{Args, Subcommand};
 use km003c_lib::packet::{Attribute, AttributeSet};
 use km003c_lib::pd::PdEventData;
+use km003c_lib::pd_log::{describe_extended, describe_revision, format_header, message_type_name};
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::power::watt;
@@ -16,6 +17,7 @@ use km003c_lib::usbpd::protocol_layer::message::data::source_capabilities::{
 };
 use km003c_lib::usbpd::protocol_layer::message::data::{self, Data};
 use km003c_lib::usbpd::protocol_layer::message::extended::Extended;
+use km003c_lib::usbpd::protocol_layer::message::header::MessageType;
 use km003c_lib::{
     DecodedPdEvent, DecodedPdMessage, GraphSampleRate, KM003C, MeasurementAccumulator, MeasurementSample, Packet,
     PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder,
@@ -296,13 +298,11 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
 fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabilities>) {
     let message = &decoded.message;
     println!(
-        "[{:>8.3}s] SOP{}: {:<20} (ID={}, ROLE={:?}/{:?})",
+        "[{:>8.3}s] SOP{}: {:<20} ({})",
         decoded.timestamp.get::<millisecond>() / 1000.0,
         decoded.sop,
-        format!("{:?}", message.header.message_type()),
-        message.header.message_id(),
-        message.header.port_power_role(),
-        message.header.port_data_role(),
+        message_type_name(message.header.message_type()),
+        format_header(decoded.sop, &message.header),
     );
 
     match &message.payload {
@@ -311,16 +311,34 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
         }
         Some(Payload::Data(Data::Request(request))) => print_request(request, source_caps),
         Some(Payload::Data(Data::EprMode(mode))) => println!("             EPR Mode: {mode:?}"),
+        Some(Payload::Data(Data::VendorDefined((header, vdos)))) => {
+            let revision = km003c_lib::pd_vdm::message_revision(message);
+            for line in km003c_lib::pd_vdm::describe_vdm(decoded.sop, revision, *header, vdos) {
+                println!("             {line}");
+            }
+        }
+        Some(Payload::Data(Data::Revision(revision))) => println!("             {}", describe_revision(revision)),
         Some(Payload::Data(Data::Unknown)) => println!("             Unknown Data Message"),
         Some(Payload::Data(data)) => println!("             Data: {data:?}"),
         Some(Payload::Extended(Extended::EprSourceCapabilities(pdos))) => {
             print_capabilities(pdos.as_slice(), "EPR Source Capabilities");
         }
-        Some(Payload::Extended(Extended::ExtendedControl(control))) => println!(
-            "             Extended Control: {:?} (data=0x{:02X})",
-            control.message_type(),
-            control.data()
-        ),
+        Some(Payload::Extended(Extended::ExtendedControl(control))) => match control.try_message_type() {
+            Ok(message_type) => println!(
+                "             Extended Control: {message_type:?} (data=0x{:02X})",
+                control.data()
+            ),
+            Err(_) => println!(
+                "             Extended Control: reserved type 0x{:02X} (data=0x{:02X})",
+                control.0 & 0xFF,
+                control.data()
+            ),
+        },
+        Some(Payload::Extended(extended)) if describe_extended(decoded.sop, extended).is_some() => {
+            for line in describe_extended(decoded.sop, extended).unwrap_or_default() {
+                println!("             {line}");
+            }
+        }
         Some(Payload::Extended(extended)) => println!("             Extended: {extended:?}"),
         None => {}
     }
@@ -328,28 +346,29 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
 
 fn print_chunk_status(status: PdChunkStatus) {
     let timestamp = status.timestamp.get::<millisecond>() / 1000.0;
+    let message_type = message_type_name(MessageType::Extended(status.message_type));
     match status.state {
         PdChunkState::Request { chunk_number } => println!(
-            "[{timestamp:>8.3}s] SOP{}: Chunk Request (chunk={chunk_number}, type={:?})",
-            status.sop, status.message_type
+            "[{timestamp:>8.3}s] SOP{}: Chunk Request (chunk={chunk_number}, type={message_type})",
+            status.sop
         ),
         PdChunkState::Pending {
             received_chunk,
             next_chunk,
         } => println!(
-            "[{timestamp:>8.3}s] SOP{}: {:?} chunk {received_chunk} received, waiting for chunk {next_chunk}",
-            status.sop, status.message_type
+            "[{timestamp:>8.3}s] SOP{}: {message_type} chunk {received_chunk} received, waiting for chunk {next_chunk}",
+            status.sop
         ),
         PdChunkState::Requested { chunk_number } => println!(
-            "[{timestamp:>8.3}s] SOP{}: {:?} chunk {chunk_number} requested",
-            status.sop, status.message_type
+            "[{timestamp:>8.3}s] SOP{}: {message_type} chunk {chunk_number} requested",
+            status.sop
         ),
         PdChunkState::Unsupported {
             chunk_number,
             data_size,
         } => println!(
-            "[{timestamp:>8.3}s] SOP{}: Chunked {:?} (chunk {chunk_number}, {data_size} bytes) - not assembled",
-            status.sop, status.message_type
+            "[{timestamp:>8.3}s] SOP{}: Chunked {message_type} (chunk {chunk_number}, {data_size} bytes) - not assembled",
+            status.sop
         ),
     }
 }

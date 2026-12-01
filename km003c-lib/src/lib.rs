@@ -21,6 +21,8 @@ pub mod pd_decode;
 #[cfg(feature = "usbpd")]
 pub mod pd_log;
 pub mod pd_trace;
+#[cfg(feature = "usbpd")]
+pub mod pd_vdm;
 #[cfg(feature = "preferences")]
 pub mod preferences;
 pub mod recording;
