@@ -4,17 +4,6 @@ use km003c_lib::firmware::{
     catalog::{FirmwareCatalog, FirmwareCatalogClient, FirmwareDownload, FirmwareRelease},
 };
 
-const MAX_PACKAGE_BYTES: usize = 2 * 1024 * 1024;
-
-pub fn parse_package(bytes: &[u8]) -> Result<FirmwareImage, String> {
-    if bytes.len() > MAX_PACKAGE_BYTES {
-        return Err("Firmware package exceeds 2 MiB".into());
-    }
-    let image = FirmwareImage::parse(bytes).map_err(|e| e.to_string())?;
-    image.validate_for_update().map_err(|e| e.to_string())?;
-    Ok(image)
-}
-
 #[cfg(not(target_arch = "wasm32"))]
 pub struct BackupDestination(std::path::PathBuf);
 
@@ -36,7 +25,6 @@ pub async fn download(release: FirmwareRelease) -> Result<FirmwareDownload, Stri
 
 #[cfg(not(target_arch = "wasm32"))]
 pub async fn pick_package() -> Result<Option<FirmwareImage>, String> {
-    use std::io::Read;
     let Some(file) = rfd::AsyncFileDialog::new()
         .add_filter("Firmware package", &["mencrypt"])
         .pick_file()
@@ -44,13 +32,8 @@ pub async fn pick_package() -> Result<Option<FirmwareImage>, String> {
     else {
         return Ok(None);
     };
-    let mut bytes = Vec::new();
-    std::fs::File::open(file.path())
-        .map_err(|e| e.to_string())?
-        .take(MAX_PACKAGE_BYTES as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    parse_package(&bytes).map(Some)
+    let file = std::fs::File::open(file.path()).map_err(|e| e.to_string())?;
+    FirmwareImage::read(file).map(Some).map_err(|e| e.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,7 +115,9 @@ export async function firmwareSave(handle, bytes) {
         if value.is_null() {
             return Ok(None);
         }
-        parse_package(&js_sys::Uint8Array::new(&value).to_vec()).map(Some)
+        FirmwareImage::parse(&js_sys::Uint8Array::new(&value).to_vec())
+            .map(Some)
+            .map_err(|e| e.to_string())
     }
     pub struct BackupDestination(JsValue);
     pub async fn pick_backup(name: &str) -> Result<Option<BackupDestination>, String> {
@@ -152,26 +137,6 @@ pub use browser::{pick_backup, pick_package};
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-    #[test]
-    fn invalid_and_oversized_local_packages_are_rejected() {
-        assert!(parse_package(&[]).is_err());
-        assert!(
-            parse_package(&vec![0; MAX_PACKAGE_BYTES + 1])
-                .unwrap_err()
-                .contains("2 MiB")
-        );
-    }
-
-    #[test]
-    fn local_package_runs_the_library_update_validation() {
-        let bytes = include_bytes!("../tests/fixtures/synthetic.mencrypt");
-        let image = parse_package(bytes).unwrap();
-        assert_eq!(image.metadata().version, "1.9.7");
-        let mut corrupt = bytes.to_vec();
-        *corrupt.last_mut().unwrap() ^= 1;
-        assert!(parse_package(&corrupt).is_err());
-    }
-
     #[tokio::test]
     async fn backup_storage_never_overwrites_an_existing_file() {
         let path = std::env::temp_dir().join(format!("km003c-firmware-backup-{}.bin", std::process::id()));
