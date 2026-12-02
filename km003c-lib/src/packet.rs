@@ -482,10 +482,12 @@ impl TryFrom<Bytes> for RawPacket {
 
                     // Parse extended header
                     let ext_header_bytes = payload.split_to(4);
-                    let ext_header_array: [u8; 4] = ext_header_bytes
-                        .as_ref()
-                        .try_into()
-                        .map_err(|_| KMError::InvalidPacket("Failed to extract extended header bytes".to_string()))?;
+                    let ext_header_array: [u8; 4] =
+                        ext_header_bytes.as_ref().try_into().map_err(|_| KMError::Truncated {
+                            what: "extended header",
+                            expected: EXTENDED_HEADER_SIZE,
+                            actual: ext_header_bytes.len(),
+                        })?;
                     let ext = ExtendedHeader::from_bytes(ext_header_array);
 
                     let has_next = ext.next();
@@ -538,12 +540,6 @@ impl TryFrom<Bytes> for RawPacket {
                     if !has_next || payload.is_empty() {
                         break;
                     }
-                }
-
-                if logical_packets.is_empty() {
-                    return Err(KMError::InvalidPacket(
-                        "PutData packet must have at least one logical packet".to_string(),
-                    ));
                 }
 
                 Ok(RawPacket::Data {

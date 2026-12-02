@@ -95,8 +95,11 @@ impl LogMetadata {
             });
         }
 
-        let wire = LogMetadataWire::ref_from_bytes(bytes)
-            .map_err(|_| KMError::InvalidPacket("Failed to parse LogMetadata".to_string()))?;
+        let wire = LogMetadataWire::ref_from_bytes(bytes).map_err(|_| KMError::WrongLength {
+            what: "LogMetadata entry",
+            expected: LOG_METADATA_SIZE,
+            actual: bytes.len(),
+        })?;
 
         Ok(Self {
             filename_raw: wire.filename,
@@ -148,12 +151,9 @@ impl LogMetadata {
     }
 
     pub fn data_address(&self) -> Result<u32, KMError> {
-        OFFLINE_LOG_ADDRESS.checked_add(self.data_offset).ok_or_else(|| {
-            KMError::Protocol(format!(
-                "Offline log data offset 0x{:08X} overflows the base address",
-                self.data_offset
-            ))
-        })
+        OFFLINE_LOG_ADDRESS
+            .checked_add(self.data_offset)
+            .ok_or(KMError::MemoryRead(crate::error::MemoryReadError::AddressOverflow))
     }
 
     pub fn final_charge_raw_uah(&self) -> i32 {
@@ -344,7 +344,11 @@ impl OfflineLogSampleRaw {
     pub fn from_wire_bytes(bytes: &[u8]) -> Result<Self, KMError> {
         OfflineLogSampleWire::ref_from_bytes(bytes)
             .map(|wire| Self::from(*wire))
-            .map_err(|_| KMError::InvalidPacket("Failed to parse offline log sample".to_string()))
+            .map_err(|_| KMError::WrongLength {
+                what: "offline log sample",
+                expected: OFFLINE_LOG_SAMPLE_SIZE,
+                actual: bytes.len(),
+            })
     }
 
     pub fn decode(self) -> OfflineLogSample {
@@ -419,10 +423,11 @@ impl OfflineLog {
     pub fn from_bytes(metadata: LogMetadata, bytes: &[u8]) -> Result<Self, KMError> {
         let expected = metadata.data_size() as usize;
         if bytes.len() != expected {
-            return Err(KMError::InvalidPacket(format!(
-                "Offline log data length mismatch: metadata expects {expected} bytes, got {}",
-                bytes.len()
-            )));
+            return Err(KMError::WrongLength {
+                what: "offline log data",
+                expected,
+                actual: bytes.len(),
+            });
         }
 
         let samples = bytes
@@ -506,10 +511,9 @@ fn check_final_accumulators(metadata: &LogMetadata, samples: &[OfflineLogSample]
     let (step_charge, step_energy) = max_accumulator_step(samples);
     let (scale_charge, scale_energy) = full_scale_interval_allowance(metadata.interval);
     if charge_gap > step_charge.max(scale_charge) || energy_gap > step_energy.max(scale_energy) {
-        return Err(KMError::InvalidPacket(format!(
-            "Offline log final accumulators do not match metadata: {}",
-            accumulator_totals(sample_charge, sample_energy, metadata_charge, metadata_energy)
-        )));
+        return Err(KMError::OfflineLogMismatch {
+            detail: accumulator_totals(sample_charge, sample_energy, metadata_charge, metadata_energy),
+        });
     }
 
     warn!(
@@ -635,7 +639,7 @@ mod tests {
         metadata.sample_count = 1;
         let wrong_sample = hex::decode("81494c0021f0e2ff56ebffffb998ffff").unwrap();
         let error = OfflineLog::from_bytes(metadata, &wrong_sample).unwrap_err();
-        assert!(error.to_string().contains("final accumulators do not match"));
+        assert!(matches!(error, KMError::OfflineLogMismatch { .. }));
     }
 
     #[test]
@@ -667,12 +671,12 @@ mod tests {
         metadata.final_charge = ElectricCharge::new::<microampere_hour>(f64::from(-charge_gap));
         metadata.final_energy = Energy::new::<microwatt_hour>(0.0);
         let charge_error = OfflineLog::from_bytes(metadata.clone(), &encode_sample(0, 0, 0, 0)).unwrap_err();
-        assert!(charge_error.to_string().contains("final accumulators do not match"));
+        assert!(matches!(charge_error, KMError::OfflineLogMismatch { .. }));
 
         metadata.final_charge = ElectricCharge::new::<microampere_hour>(0.0);
         metadata.final_energy = Energy::new::<microwatt_hour>(f64::from(-energy_gap));
         let energy_error = OfflineLog::from_bytes(metadata, &encode_sample(0, 0, 0, 0)).unwrap_err();
-        assert!(energy_error.to_string().contains("final accumulators do not match"));
+        assert!(matches!(energy_error, KMError::OfflineLogMismatch { .. }));
     }
 
     #[test]
@@ -693,7 +697,7 @@ mod tests {
 
         metadata.final_charge = ElectricCharge::new::<microampere_hour>(f64::from(step * 2 + 1));
         let error = OfflineLog::from_bytes(metadata, &bytes).unwrap_err();
-        assert!(error.to_string().contains("final accumulators do not match"));
+        assert!(matches!(error, KMError::OfflineLogMismatch { .. }));
     }
 
     #[test]

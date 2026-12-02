@@ -327,8 +327,14 @@ impl Packet {
                                 });
                             }
 
-                            let adc_data_raw = AdcDataRaw::ref_from_bytes(&lp.payload[..ADC_DATA_SIZE])
-                                .map_err(|_| KMError::InvalidPacket("Failed to parse ADC data".to_string()))?;
+                            let adc_data_raw =
+                                AdcDataRaw::ref_from_bytes(&lp.payload[..ADC_DATA_SIZE]).map_err(|_| {
+                                    KMError::WrongLength {
+                                        what: "ADC payload",
+                                        expected: ADC_DATA_SIZE,
+                                        actual: lp.payload.len(),
+                                    }
+                                })?;
                             let adc_data = AdcDataSimple::decode(*adc_data_raw, context.layout());
                             PayloadData::Adc(adc_data)
                         }
@@ -346,8 +352,13 @@ impl Packet {
                             // Determine if this is PD status or PD events
                             if lp.payload.len() == PD_STATUS_SIZE {
                                 // PD Status (12 bytes)
-                                let pd_status_raw = PdStatusRaw::ref_from_bytes(lp.payload.as_ref())
-                                    .map_err(|_| KMError::InvalidPacket("Failed to parse PD status".to_string()))?;
+                                let pd_status_raw = PdStatusRaw::ref_from_bytes(lp.payload.as_ref()).map_err(|_| {
+                                    KMError::WrongLength {
+                                        what: "PD status",
+                                        expected: PD_STATUS_SIZE,
+                                        actual: lp.payload.len(),
+                                    }
+                                })?;
                                 PayloadData::PdStatus(PdStatus::from(*pd_status_raw))
                             } else {
                                 // PD Event Stream

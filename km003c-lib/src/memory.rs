@@ -5,6 +5,7 @@
 //! one encoding. Chunk boundaries stay aligned; even plaintext uses 16-byte
 //! transport padding, which is removed separately for each response.
 
+use crate::error::MemoryReadError;
 use crate::{
     error::KMError,
     packet::{PacketType, RawPacket},
@@ -28,11 +29,15 @@ pub(crate) trait MemoryReadIo {
 
 pub(crate) async fn read(io: &mut impl MemoryReadIo, address: u32, size: u32) -> Result<Vec<u8>, KMError> {
     if size > MAX_READ_BYTES {
-        return Err(KMError::Protocol("memory read exceeds firmware size limit".into()));
+        return Err(MemoryReadError::TooLarge {
+            size,
+            max: MAX_READ_BYTES,
+        }
+        .into());
     }
     let padded = memory_response_size(size) as u32;
     if address.checked_add(padded.saturating_sub(1)).is_none() {
-        return Err(KMError::Protocol("memory read address range overflows".into()));
+        return Err(MemoryReadError::AddressOverflow.into());
     }
     let mut output = Vec::with_capacity(size as usize);
     let mut offset = 0;
@@ -71,15 +76,16 @@ fn memory_response_size(requested_size: u32) -> usize {
 
 fn append_memory_chunk(buffer: &mut Vec<u8>, chunk: &[u8], expected_size: usize) -> Result<bool, KMError> {
     if chunk.is_empty() {
-        return Err(KMError::Protocol("Received an empty memory chunk".to_string()));
+        return Err(MemoryReadError::EmptyTransfer.into());
     }
 
     let remaining = expected_size.saturating_sub(buffer.len());
     if chunk.len() > remaining {
-        return Err(KMError::Protocol(format!(
-            "Memory response exceeded expected size: expected {expected_size} bytes, got at least {}",
-            buffer.len() + chunk.len()
-        )));
+        return Err(MemoryReadError::WrongSize {
+            expected: expected_size,
+            actual: buffer.len() + chunk.len(),
+        }
+        .into());
     }
 
     buffer.extend_from_slice(chunk);
@@ -89,16 +95,15 @@ fn append_memory_chunk(buffer: &mut Vec<u8>, chunk: &[u8], expected_size: usize)
 fn decode_memory_response(bytes: &[u8], requested_size: u32, encoding: MemoryEncoding) -> Result<Vec<u8>, KMError> {
     let expected_size = memory_response_size(requested_size);
     if bytes.len() != expected_size {
-        return Err(KMError::Protocol(format!(
-            "Memory response has the wrong size: expected {expected_size} bytes, got {}",
-            bytes.len()
-        )));
+        return Err(MemoryReadError::WrongSize {
+            expected: expected_size,
+            actual: bytes.len(),
+        }
+        .into());
     }
 
     if encoding == MemoryEncoding::Plaintext && requested_size >= 0x9f0 {
-        return Err(KMError::Protocol(
-            "plaintext memory response may contain encrypted blocks; use bounded reads".into(),
-        ));
+        return Err(MemoryReadError::PlaintextTooLong.into());
     }
     let mut decrypted = match encoding {
         MemoryEncoding::Aes128Ecb => crate::auth::aes_ecb_decrypt_blocks(bytes, &crate::auth::MEMORY_READ_KEY)?,
@@ -115,44 +120,41 @@ fn validate_memory_read_confirmation(
     expected_size: u32,
 ) -> Result<MemoryEncoding, KMError> {
     let RawPacket::SimpleData { header, payload } = packet else {
-        return Err(KMError::Protocol(
-            "MemoryRead confirmation has an unexpected packet layout".to_string(),
-        ));
+        return Err(MemoryReadError::NotAConfirmation.into());
     };
 
     if header.id() != expected_id || PacketType::from(header.packet_type()) != PacketType::MemoryRead {
-        return Err(KMError::Protocol(
-            "MemoryRead confirmation does not match the request".to_string(),
-        ));
+        return Err(MemoryReadError::NotAConfirmation.into());
     }
     if payload.len() != crate::auth::MEMORY_READ_CONFIRMATION_SIZE {
-        return Err(KMError::Protocol(format!(
-            "MemoryRead confirmation must contain {} bytes, got {}",
-            crate::auth::MEMORY_READ_CONFIRMATION_SIZE,
-            payload.len()
-        )));
+        return Err(KMError::WrongLength {
+            what: "MemoryRead confirmation",
+            expected: crate::auth::MEMORY_READ_CONFIRMATION_SIZE,
+            actual: payload.len(),
+        });
     }
 
-    let confirmation = crate::auth::MemoryReadConfirmation::from_bytes(payload)
-        .ok_or_else(|| KMError::Protocol("MemoryRead confirmation body is truncated".to_string()))?;
+    let confirmation =
+        crate::auth::MemoryReadConfirmation::from_bytes(payload).ok_or(MemoryReadError::NotAConfirmation)?;
 
     if confirmation.address != expected_address || confirmation.size != expected_size {
-        return Err(KMError::Protocol(format!(
-            "MemoryRead confirmation echoed address 0x{:08X} and size {}, expected 0x{expected_address:08X} and {expected_size}",
-            confirmation.address, confirmation.size
-        )));
+        return Err(MemoryReadError::EchoMismatch {
+            address: confirmation.address,
+            size: confirmation.size,
+            expected_address,
+            expected_size,
+        }
+        .into());
     }
     if confirmation.magic != u32::MAX {
-        return Err(KMError::Protocol(format!(
-            "MemoryRead confirmation has invalid magic 0x{:08X}",
-            confirmation.magic
-        )));
+        return Err(MemoryReadError::BadMagic(confirmation.magic).into());
     }
     if confirmation.checksum != confirmation.expected_checksum {
-        return Err(KMError::Protocol(format!(
-            "MemoryRead confirmation CRC mismatch: expected 0x{:08X}, got 0x{:08X}",
-            confirmation.expected_checksum, confirmation.checksum
-        )));
+        return Err(MemoryReadError::CrcMismatch {
+            expected: confirmation.expected_checksum,
+            actual: confirmation.checksum,
+        }
+        .into());
     }
 
     // Byte 2 bit 0 is outside DataHeader's object count, in its skipped flag bits.
