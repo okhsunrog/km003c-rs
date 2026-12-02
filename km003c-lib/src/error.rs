@@ -63,6 +63,15 @@ pub enum KMError {
     #[error("the response has no {attribute:?} payload")]
     MissingPayload { attribute: crate::packet::Attribute },
 
+    /// A value does not fit the header field that carries it.
+    #[error("{field} {value} does not fit its header field (maximum {max})")]
+    FieldOverflow { field: &'static str, value: u64, max: u64 },
+
+    /// Memory cannot be read while AdcQueue streaming is active: ciphertext
+    /// and stream data would interleave.
+    #[error("memory cannot be read while AdcQueue streaming is active; stop it first")]
+    StreamingActive,
+
     /// The operation needs the vendor interface and its initialization.
     #[error("{operation} requires the vendor interface (full mode)")]
     RequiresFullMode { operation: &'static str },

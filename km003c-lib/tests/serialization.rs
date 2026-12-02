@@ -323,3 +323,93 @@ fn test_rawpacket_to_bytes_large_payload() {
         "Payload should be correctly appended after header"
     );
 }
+
+#[test]
+fn oversized_payloads_fail_to_serialize_instead_of_panicking() {
+    use km003c_lib::error::KMError;
+
+    let unknown = Packet::DataResponse {
+        payloads: vec![PayloadData::Unknown {
+            attribute: Attribute::Unknown(0x80),
+            data: vec![0; 1100],
+        }],
+    };
+    assert!(matches!(
+        unknown.to_raw_packet(1),
+        Err(KMError::FieldOverflow {
+            field: "logical packet size",
+            ..
+        })
+    ));
+
+    let many = Packet::DataResponse {
+        payloads: (0..300)
+            .map(|_| PayloadData::Unknown {
+                attribute: Attribute::Unknown(0x80),
+                data: vec![0; 16],
+            })
+            .collect(),
+    };
+    assert!(matches!(
+        many.to_raw_packet(1),
+        Err(KMError::FieldOverflow {
+            field: "PutData word count",
+            ..
+        })
+    ));
+
+    let hand_built = RawPacket::Data {
+        header: DataHeader::new().with_packet_type(PacketType::PutData.into()),
+        logical_packets: vec![LogicalPacket {
+            attribute: Attribute::Unknown(0x80),
+            next: false,
+            chunk: 0,
+            size: 1100,
+            payload: vec![0; 4],
+        }],
+    };
+    assert!(matches!(
+        hand_built.to_bytes(),
+        Err(KMError::FieldOverflow { field: "size", .. })
+    ));
+}
+
+#[test]
+fn streaming_auth_responses_round_trip_as_data_packets() {
+    let mut payload = [0u8; 32];
+    payload[..8].copy_from_slice(&1234u64.to_le_bytes());
+    let response = Packet::StreamingAuthResponse(km003c_lib::StreamingAuthResult {
+        success: true,
+        attribute: 0x0203,
+        auth_level: 1,
+        decrypted_payload: payload,
+    });
+    let raw = response.clone().to_raw_packet(0).unwrap();
+    let reparsed = RawPacket::try_from(Bytes::from(raw.clone())).unwrap();
+    assert_eq!(reparsed, raw, "the raw packet survives its own encoding");
+}
+
+#[test]
+fn adc_queue_samples_serialize_with_their_count_in_chunk() {
+    let mut bytes = vec![0u8; 40];
+    bytes[0..4].copy_from_slice(&100u32.to_le_bytes());
+    bytes[20..24].copy_from_slice(&101u32.to_le_bytes());
+    let queue = km003c_lib::AdcQueueRawData::from_bytes(&bytes).unwrap();
+    let packet = Packet::DataResponse {
+        payloads: vec![
+            PayloadData::AdcQueueRaw(queue.clone()),
+            PayloadData::Unknown {
+                attribute: Attribute::Unknown(0x80),
+                data: vec![1, 2, 3, 4],
+            },
+        ],
+    };
+    let raw = packet.to_raw_packet(5).unwrap();
+    let logical = raw.logical_packets().unwrap();
+    assert_eq!((logical[0].chunk, logical[0].size), (2, 20));
+
+    // Not the last logical packet, so the parser must rely on chunk × size.
+    let reparsed = Packet::try_from(RawPacket::try_from(Bytes::from(raw)).unwrap()).unwrap();
+    assert_eq!(reparsed.get_adc_queue_raw(), Some(&queue));
+    assert!(reparsed.has_payload(Attribute::Unknown(0x80)));
+}

@@ -177,7 +177,7 @@ impl PdLogger {
                 title: format!("Unknown status record 0x{code:02X}"),
                 header: None,
                 details: vec![
-                    format!("Flags: {:02X}", raw.get(4).copied().unwrap_or(0)),
+                    format!("Flags: {:02X}", raw.first().copied().unwrap_or(0)),
                     format!("Raw: {raw:02X?}"),
                 ],
             },
@@ -879,6 +879,10 @@ mod tests {
         logger.log_event(&message(0, SOURCE_CAPS));
         let entry = logger.log_event(&stream.events[0]);
         assert_eq!(entry.category, PdLogCategory::Diagnostic);
+        assert_eq!(
+            entry.details[0], "Flags: 45",
+            "the record's first byte, not a timestamp byte"
+        );
         assert!(entry.details[1].contains("45, 34, 12, 00, 00, 02"));
         let request = logger.log_event(&message(5_000, REQUEST));
         assert!(request.details[0].contains("Fixed 9V"));

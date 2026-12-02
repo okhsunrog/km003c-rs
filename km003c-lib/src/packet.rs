@@ -624,39 +624,64 @@ impl<'py> pyo3::IntoPyObject<'py> for RawPacket {
     }
 }
 
-impl From<RawPacket> for Bytes {
-    fn from(packet: RawPacket) -> Self {
-        let (header_bytes, payload) = match packet {
-            RawPacket::Ctrl { header, payload } => (header.into_bytes(), payload),
-            RawPacket::SimpleData { header, payload } => (header.into_bytes(), payload),
+/// Store a value in a header field that is narrower than its Rust type.
+fn fit<T: Copy + Into<u64>, R, E>(
+    field: &'static str,
+    value: T,
+    max: u64,
+    set: impl FnOnce(T) -> Result<R, E>,
+) -> Result<R, KMError> {
+    set(value).map_err(|_| KMError::FieldOverflow {
+        field,
+        value: value.into(),
+        max,
+    })
+}
+
+impl RawPacket {
+    /// Encode the packet, failing when a logical packet's attribute, chunk
+    /// or size does not fit its extended-header field (15, 6 and 10 bits).
+    pub fn to_bytes(&self) -> Result<Bytes, KMError> {
+        let mut message = Vec::new();
+        match self {
+            RawPacket::Ctrl { header, payload } => {
+                message.extend_from_slice(&header.into_bytes());
+                message.extend_from_slice(payload);
+            }
+            RawPacket::SimpleData { header, payload } => {
+                message.extend_from_slice(&header.into_bytes());
+                message.extend_from_slice(payload);
+            }
             RawPacket::Data {
                 header,
                 logical_packets,
             } => {
-                // Reconstruct chained logical packets
-                let mut full_payload = Vec::new();
-
+                message.extend_from_slice(&header.into_bytes());
                 for logical_packet in logical_packets {
-                    // Build extended header
-                    let ext = ExtendedHeader::new()
-                        .with_attribute(logical_packet.attribute.into())
-                        .with_next(logical_packet.next)
-                        .with_chunk(logical_packet.chunk)
-                        .with_size(logical_packet.size);
-
-                    full_payload.extend_from_slice(&ext.into_bytes());
-                    full_payload.extend_from_slice(&logical_packet.payload);
+                    let ext = ExtendedHeader::new().with_next(logical_packet.next);
+                    let ext = fit("attribute", u16::from(logical_packet.attribute), 0x7fff, |v| {
+                        ext.with_attribute_checked(v)
+                    })?;
+                    let ext = fit("chunk", logical_packet.chunk, 0x3f, |v| ext.with_chunk_checked(v))?;
+                    let ext = fit("size", logical_packet.size, 0x3ff, |v| ext.with_size_checked(v))?;
+                    message.extend_from_slice(&ext.into_bytes());
+                    message.extend_from_slice(&logical_packet.payload);
                 }
-
-                (header.into_bytes(), full_payload)
             }
-        };
+        }
+        Ok(Bytes::from(message))
+    }
+}
 
-        // Create the full message by combining header and payload
-        let mut message = Vec::with_capacity(4 + payload.len());
-        message.extend_from_slice(&header_bytes);
-        message.extend_from_slice(payload.as_ref());
-
-        Bytes::from(message)
+impl From<RawPacket> for Bytes {
+    /// # Panics
+    ///
+    /// When a hand-built logical packet's attribute, chunk or size exceeds its
+    /// header field; [`RawPacket::to_bytes`] reports that as an error. Packets
+    /// parsed from the device or produced by `Packet::to_raw_packet` always fit.
+    fn from(packet: RawPacket) -> Self {
+        packet
+            .to_bytes()
+            .expect("logical packet field exceeds its header width; use RawPacket::to_bytes")
     }
 }

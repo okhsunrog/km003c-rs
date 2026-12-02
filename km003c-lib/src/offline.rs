@@ -456,7 +456,8 @@ fn interval_milliseconds(interval: Time) -> u64 {
     if !milliseconds.is_finite() || milliseconds <= 0.0 {
         return 0;
     }
-    u64::from(milliseconds.min(f64::from(u16::MAX)) as u16)
+    // The interval is a whole number of seconds up to 255, so this is exact.
+    milliseconds.min(f64::from(u8::MAX) * 1000.0) as u64
 }
 
 /// Charge and energy one sample interval can add at the full-scale ceiling.

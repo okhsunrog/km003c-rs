@@ -237,7 +237,7 @@ pub struct AdcQueueRawData {
 }
 
 impl AdcQueueRawData {
-    const SAMPLE_SIZE: usize = 20;
+    pub(crate) const SAMPLE_SIZE: usize = 20;
 
     /// Parse a payload losslessly without assigning units to auxiliary counts.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, crate::error::KMError> {

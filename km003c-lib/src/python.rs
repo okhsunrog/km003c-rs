@@ -371,14 +371,23 @@ pub fn parse_offline_log_samples(py: Python<'_>, data: &[u8]) -> PyResult<Vec<Py
 /// Returns:
 ///     4-byte packet ready to send over USB
 #[pyfunction]
-pub fn create_packet<'py>(py: Python<'py>, packet_type: u8, transaction_id: u8, data: u16) -> Bound<'py, PyBytes> {
+pub fn create_packet<'py>(
+    py: Python<'py>,
+    packet_type: u8,
+    transaction_id: u8,
+    data: u16,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let out_of_range = |what: &str, value: u16, max: u16| {
+        pyo3::exceptions::PyValueError::new_err(format!("{what} {value} exceeds {max}"))
+    };
     let header = CtrlHeader::new()
-        .with_packet_type(packet_type)
-        .with_reserved_flag(false)
         .with_id(transaction_id)
-        .with_attribute(data);
+        .with_packet_type_checked(packet_type)
+        .map_err(|_| out_of_range("packet_type", packet_type.into(), 0x7f))?
+        .with_attribute_checked(data)
+        .map_err(|_| out_of_range("data", data, 0x7fff))?;
 
-    PyBytes::new(py, &header.into_bytes())
+    Ok(PyBytes::new(py, &header.into_bytes()))
 }
 
 /// Python module for KM003C USB-C power analyzer protocol parsing.

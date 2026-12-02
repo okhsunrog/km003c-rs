@@ -229,6 +229,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Serializing a packet whose payload or word count exceeds its header field
+  panicked; `Packet::to_raw_packet` and the new `RawPacket::to_bytes` return
+  `KMError::FieldOverflow` (`From<RawPacket> for Bytes` documents its panic
+  for hand-built packets). AdcQueue payloads serialize with their sample count
+  in the chunk field, so they parse back when another packet follows. Python's
+  `create_packet` raises `ValueError` for out-of-range values.
+- A serialized StreamingAuth response was a control packet with a data type,
+  so it did not parse back to the same raw packet.
+- `KM003C::send` with StartGraph or StopGraph left AdcQueue undecoded, and with
+  MemoryRead it could read ciphertext into a running stream; it now tracks
+  the rate and refuses MemoryRead while streaming (`KMError::StreamingActive`).
+- The PD log's "Flags" line for an unknown status record showed a timestamp
+  byte instead of the record's flag.
+- Offline logs recorded at intervals over 65 s failed the accumulator check.
+- CSV and Parquet output could be renamed as complete after a lost final
+  flush; the writers now write the file directly.
+- A recording kept accepting samples after the writer fell behind, reusing
+  sample indexes and hiding the gap; it now stops and saves what it has.
+- A journal could be seen by recovery before it was locked; it is now locked
+  under a temporary name and renamed.
+- `get_device_info` reported success with empty fields when no block could be
+  read, and Connect retries returned their errors as text.
+- `km003c debug memory scan` counted refused and unreadable addresses as
+  errors; a device-supplied RDO position of 0 underflowed in `pd capture`.
+- The session answers offline catalog and download requests made while it is
+  not connected instead of dropping them, and no longer panics on a device
+  without state.
+- Preferences: a value written by a newer version resets only that setting,
+  and saving syncs the file before replacing the old one.
+- egui opens save dialogs without blocking its window, and the Start button
+  works again after the first connection attempt fails. Slint stops redrawing
+  while the plots do not change, and no longer panics on a texture failure or
+  a stale row index.
+
 - `Settings::mtools_device_mode` was the meter's saved AdcQueue sample rate
   (the firmware passes settings-B bits 2-3 to the rate setter at boot) and is
   now `saved_sample_rate`. New `auto_rotate` for settings-A bit 27, which makes

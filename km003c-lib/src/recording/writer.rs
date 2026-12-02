@@ -176,6 +176,9 @@ impl Recorder {
             }
         };
         self.interrupted = Some(stop_reason());
+        // Stop here: a later batch would reuse these sample indexes and hide
+        // the rows that were not written.
+        self.request_finish();
         Err(stop_reason())
     }
 
