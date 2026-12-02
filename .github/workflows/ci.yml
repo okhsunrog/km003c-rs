@@ -38,7 +38,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -65,7 +67,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -91,7 +95,9 @@ jobs:
       # No Vulkan driver: every test that needs a GPU adapter is #[ignore]d and
       # runs only in the GPU step of the job above.
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -111,7 +117,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -133,7 +141,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1

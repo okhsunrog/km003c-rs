@@ -1,0 +1,39 @@
+name: Install Linux packages
+description: >
+  apt-get install, keeping the downloaded packages in the Actions cache. Some
+  runners fetch from an Ubuntu mirror at under 100 kB/s, which made this step
+  take up to 4.5 minutes.
+inputs:
+  packages:
+    description: Space-separated package names
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: List the packages to download
+      id: apt
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      # The key covers the exact package files, so a new version is
+      # downloaded once and cached under a new key.
+      run: |
+        sudo apt-get update
+        # shellcheck disable=SC2086
+        uris=$(apt-get install --yes --print-uris $PACKAGES | grep -o "[^/']*\.deb'" | sort)
+        echo "key=apt-${{ runner.arch }}-$(sha256sum <<< "$uris" | cut -c1-16)" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v6
+      with:
+        path: ~/apt-archives
+        key: ${{ steps.apt.outputs.key }}
+    - name: Install the packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        mkdir -p ~/apt-archives/partial
+        # shellcheck disable=SC2086
+        sudo apt-get install --yes -o Dir::Cache::Archives="$HOME/apt-archives" $PACKAGES
+        # apt's lock file and partial/ are root-only; the cache needs only the packages.
+        sudo rm -rf ~/apt-archives/lock ~/apt-archives/partial
+        sudo chown -R "$USER" ~/apt-archives
