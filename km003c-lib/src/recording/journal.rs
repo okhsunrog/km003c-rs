@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use super::RecordingError;
 use super::row::{ROW_SIZE, RecordingRow};
-use super::writer::RecordingError;
 use super::{RecordingFormat, RecordingMetadata};
 
 const MAGIC: &[u8; 8] = b"KM3CJRN2";

@@ -152,6 +152,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The recording schema is one table in `recording/row.rs`. The row type, the
+  journal record, the polars frames, the offline export's empty columns and
+  the browser's Parquet schema and CSV header all come from it, where each
+  spelled out the 22 columns itself. A test pins the journal record layout.
+- `RecordingError`, `RecordingEvent` and `OfflineExportEvent` are one set of
+  types on the desktop and in the browser. The browser's errors are the
+  `MemoryLimit` and `Browser` variants rather than a `RecordingError(String)`
+  of their own.
 - Packet and PD byte fields are `bytes::Bytes` (re-exported as
   `km003c_lib::bytes`): `RawPacket` and `LogicalPacket` payloads,
   `PayloadData::Unknown::data`, `PdEventData` `wire_data` and `raw`,

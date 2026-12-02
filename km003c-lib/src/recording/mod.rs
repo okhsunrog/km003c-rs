@@ -20,18 +20,20 @@ use crate::device::DeviceState;
 mod export;
 #[cfg(feature = "polars")]
 mod journal;
-#[cfg(any(feature = "polars", feature = "browser"))]
+#[cfg(any(feature = "polars", all(feature = "browser", any(target_arch = "wasm32", test))))]
 mod row;
 #[cfg(feature = "polars")]
 mod writer;
 
 #[cfg(feature = "polars")]
-pub use export::{
-    OfflineExport, OfflineExportEvent, measurements_to_dataframe, read_recording, recording_schema,
-    write_offline_recording,
-};
+pub use export::{OfflineExport, measurements_to_dataframe, read_recording, recording_schema, write_offline_recording};
 #[cfg(feature = "polars")]
-pub use writer::{Recorder, RecordingError, RecordingEvent, RecoveryOutcome, recover_interrupted};
+pub use writer::{Recorder, RecoveryOutcome, recover_interrupted};
+
+#[cfg(any(feature = "polars", all(target_arch = "wasm32", feature = "browser")))]
+mod event;
+#[cfg(any(feature = "polars", all(target_arch = "wasm32", feature = "browser")))]
+pub use event::{OfflineExportEvent, RecordingError, RecordingEvent};
 
 /// Version of the column layout, stored in Parquet metadata.
 pub const RECORDING_SCHEMA_VERSION: &str = "2";
@@ -177,6 +179,6 @@ mod web_offline_export;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 mod web_recording;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub use web_offline_export::{OfflineExport, OfflineExportEvent};
+pub use web_offline_export::OfflineExport;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub use web_recording::{Recorder, RecordingError, RecordingEvent};
+pub use web_recording::Recorder;
