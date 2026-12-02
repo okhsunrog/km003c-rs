@@ -157,6 +157,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The largest modules are split by concern; public paths are unchanged.
+  `device` into the transport, `config`, `state` and `requests`; `auth`
+  into `crypto`, `memory_read` and `streaming`; `session` into the handle
+  and its `worker`; `pd_vdm` into `identity`, `displayport` and
+  `thunderbolt`; the firmware catalog into `official` and `client`; and the
+  egui app's `main.rs` into `events`, `saving`, `offline` and `panels`.
 - The workspace enables a set of clippy lints (inlined format arguments,
   `From` for lossless casts, `let ... else`, pass-by-value for small `Copy`
   types and by reference for unconsumed arguments, and others) and forbids
