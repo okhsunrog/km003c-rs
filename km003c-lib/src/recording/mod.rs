@@ -26,7 +26,10 @@ mod row;
 mod writer;
 
 #[cfg(feature = "polars")]
-pub use export::{OfflineExport, measurements_to_dataframe, read_recording, recording_schema, write_offline_recording};
+pub use export::{
+    OfflineExport, measurements_to_dataframe, read_recording, recording_schema, write_measurement_recording,
+    write_offline_recording,
+};
 #[cfg(feature = "polars")]
 pub use writer::{Recorder, RecoveryOutcome, recover_interrupted};
 

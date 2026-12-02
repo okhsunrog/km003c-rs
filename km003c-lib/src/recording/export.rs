@@ -61,6 +61,24 @@ pub fn read_recording(path: &Path) -> Result<DataFrame, RecordingError> {
     }
 }
 
+/// Write measurements, such as those of a capture, in one go, on their own
+/// timeline as [`measurements_to_dataframe`] lays them out. `source` names
+/// where they came from in the Parquet metadata, such as `capture`.
+pub fn write_measurement_recording(
+    path: &Path,
+    format: RecordingFormat,
+    metadata: &RecordingMetadata,
+    source: &str,
+    samples: &[MeasurementSample],
+) -> Result<(), RecordingError> {
+    let entries = parquet_metadata(metadata, source, "host_trapezoidal");
+    write_atomically(path, |partial| {
+        let mut output = OutputFile::create(partial, format, entries)?;
+        output.write(&measurements_to_dataframe(samples)?)?;
+        output.finish()
+    })
+}
+
 /// Write a downloaded offline recording in one go.
 pub fn write_offline_recording(
     path: &Path,

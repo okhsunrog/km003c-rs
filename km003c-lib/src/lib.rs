@@ -1,6 +1,8 @@
 pub mod adc;
 pub mod adcqueue;
 pub mod auth;
+#[cfg(feature = "capture")]
+pub mod capture;
 pub mod constants;
 pub mod device;
 pub mod device_time;
@@ -76,7 +78,8 @@ pub use recording::{OfflineExport, OfflineExportEvent, Recorder, RecordingError,
 #[cfg(feature = "polars")]
 pub use recording::{
     OfflineExport, OfflineExportEvent, Recorder, RecordingError, RecordingEvent, RecoveryOutcome,
-    measurements_to_dataframe, read_recording, recording_schema, recover_interrupted, write_offline_recording,
+    measurements_to_dataframe, read_recording, recording_schema, recover_interrupted, write_measurement_recording,
+    write_offline_recording,
 };
 pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 pub use session::{Session, SessionClosed, SessionCommand, SessionEvent};
