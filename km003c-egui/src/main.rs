@@ -21,10 +21,9 @@ use km003c_lib::uom::si::energy::milliwatt_hour;
 use km003c_lib::uom::si::time::{millisecond, second};
 use km003c_lib::{
     AppearanceTheme, DeviceState, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric, OfflineExport,
-    OfflineExportEvent, OfflineRecordingView, PdConnectionTracker, PdContract, PdLogCategory, PdLogger, PdTraceEntry,
-    PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent, RecordingFormat, RecordingMetadata,
-    RecordingSummary, SampleRate, Session, SessionEvent,
-    pd::{PdEventData, PdStatus},
+    OfflineExportEvent, OfflineRecordingView, PdLogKind, PdMonitor, PdTraceEntry, PlotScaleMode, PlotScaleSettings,
+    Preferences, Recorder, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary, SampleRate, Session,
+    SessionEvent, pd::PdStatus,
 };
 use pd_timeline::{PdLogRow, TimelineFilter, TimelineView};
 use std::cell::RefCell;
@@ -275,8 +274,8 @@ struct PowerMonitorApp {
     offline_export: Option<OfflineExport>,
     /// Data source currently rendered by the three plots
     plot_source: PlotSource,
-    /// PD protocol decoder
-    pd_decoder: PdLogger,
+    /// Decoder, sink detection and power contract
+    pd: PdMonitor,
     /// Decoded PD log entries
     pd_log: VecDeque<PdLogRow>,
     pd_wire_messages: u64,
@@ -285,10 +284,6 @@ struct PowerMonitorApp {
     max_pd_entries: usize,
     /// Current PD status
     pd_status: Option<PdStatus>,
-    /// Debounced phone connection state
-    pd_connection: PdConnectionTracker,
-    /// Power contract from the negotiation messages
-    pd_contract: PdContract,
     /// Leave GoodCRC acknowledgements out of the timeline
     pd_hide_good_crc: bool,
     /// Auto-scroll PD log
@@ -399,14 +394,12 @@ impl PowerMonitorApp {
             offline_status: "Catalog not loaded".to_string(),
             offline_export: None,
             plot_source: PlotSource::Live,
-            pd_decoder: PdLogger::new(),
+            pd: PdMonitor::new(),
             pd_log: VecDeque::new(),
             pd_wire_messages: 0,
             pd_show_diagnostics: false,
             max_pd_entries: 1000,
             pd_status: None,
-            pd_connection: PdConnectionTracker::default(),
-            pd_contract: PdContract::default(),
             pd_hide_good_crc: preferences.pd_hide_good_crc,
             pd_auto_scroll: true,
             pd_timeline: TimelineView::default(),
@@ -584,10 +577,8 @@ impl PowerMonitorApp {
                     self.offline_catalog.clear();
                     self.offline_selected = None;
                     self.offline_status = "Catalog not loaded".to_string();
-                    self.pd_connection = PdConnectionTracker::default();
-                    self.pd_decoder = PdLogger::new();
-                    // Keep the contract; messages sent in between were missed.
-                    self.pd_contract.device_reconnected();
+                    // Keeps the contract; messages sent in between were missed.
+                    self.pd.device_connected();
                     if self.pd_trace_enabled {
                         let _ = self.session.set_pd_trace_enabled(true);
                     }
@@ -653,30 +644,17 @@ impl PowerMonitorApp {
                 }
                 SessionEvent::PdEvents(events) => {
                     self.pd_timeline.invalidate_live();
+                    let now = Instant::now();
                     for event in &events {
-                        match &event.data {
-                            PdEventData::Connect { .. } => {
-                                self.pd_connection.observe_event(true, Instant::now());
-                            }
-                            PdEventData::Disconnect { .. } => {
-                                self.pd_connection.observe_event(false, Instant::now());
-                            }
-                            PdEventData::PdMessage { .. }
-                            | PdEventData::Link(_)
-                            | PdEventData::UnknownStatus { .. } => {}
-                        }
-
-                        let entry = self.pd_decoder.log_event(event);
-                        self.pd_contract.observe(&entry);
-                        if matches!(event.data, PdEventData::PdMessage { .. }) && entry.category != PdLogCategory::Error
-                        {
+                        let entry = self.pd.observe_event(event, now);
+                        if matches!(entry.kind, PdLogKind::Message(_) | PdLogKind::Chunk(_)) {
                             self.pd_wire_messages += 1;
                         }
                         pd_timeline::push(&mut self.pd_log, entry, self.max_pd_entries);
                     }
                 }
                 SessionEvent::PdStatusUpdate(status) => {
-                    self.pd_connection.observe_status(&status, Instant::now());
+                    self.pd.observe_status(&status, Instant::now());
                     self.pd_status = Some(status);
                 }
                 SessionEvent::PdTrace(trace) => {
@@ -740,8 +718,7 @@ impl PowerMonitorApp {
                     self.streaming = false;
                     self.device_state = None;
                     self.pd_status = None;
-                    self.pd_connection = PdConnectionTracker::default();
-                    self.pd_decoder = PdLogger::new();
+                    self.pd.device_disconnected();
                     self.offline_busy = false;
                     self.stop_recording();
                 }
@@ -750,8 +727,7 @@ impl PowerMonitorApp {
         }
 
         self.retry_connection_if_due(Instant::now());
-        self.pd_connection.update(Instant::now());
-        self.pd_contract.observe_sink(self.pd_connection.connected());
+        self.pd.update(Instant::now());
         self.poll_save_dialog();
         self.poll_recording();
         self.poll_offline_export();
@@ -779,7 +755,7 @@ impl PowerMonitorApp {
             self.stop_recording();
             self.clear_data();
             self.clear_pd_log();
-            self.pd_contract = PdContract::default();
+            self.pd.clear();
             self.current_voltage = 0.0;
             self.current_current = 0.0;
             self.current_power = 0.0;
@@ -1302,7 +1278,7 @@ impl PowerMonitorApp {
         egui::Frame::group(ui.style()).show(ui, |ui| {
             if let Some(pd) = &self.pd_status {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(match self.pd_connection.connected() {
+                    ui.strong(match self.pd.sink_attached() {
                         Some(true) => "Type-C sink attached",
                         Some(false) => "No Type-C sink",
                         None => "Detecting Type-C sink…",
@@ -1313,7 +1289,7 @@ impl PowerMonitorApp {
                         pd.cc2.get::<volt>()
                     ));
                 });
-                contract_label(ui, &format!("Contract: {}", self.pd_contract));
+                contract_label(ui, &format!("Contract: {}", self.pd.contract()));
             } else {
                 ui.label("Connect a meter to inspect its USB PD negotiation.");
             }
@@ -1800,6 +1776,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 mod tests {
     use super::*;
     use eframe::egui;
+    use km003c_lib::pd::PdEventData;
     use km003c_lib::{OfflineLog, read_recording};
 
     /// An app whose session has no device task behind it. It saves no
@@ -1877,7 +1854,7 @@ mod tests {
         let (mut app, usb_tx) = test_app();
         usb_tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
         app.process_messages();
-        assert_eq!(app.pd_contract.to_string(), "PDO#2 (Fixed 9V @ 3.0A (27W)) @ 2.2A");
+        assert_eq!(app.pd.contract().to_string(), "PDO#2 (Fixed 9V @ 3.0A (27W)) @ 2.2A");
 
         usb_tx
             .send(SessionEvent::Disconnected {
@@ -1886,7 +1863,7 @@ mod tests {
             .unwrap();
         app.process_messages();
 
-        assert_eq!(app.pd_contract.stage(), km003c_lib::PdContractStage::Active);
+        assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
     }
 
     fn test_device(serial: &str, hardware: u8, version: &str, date: &str) -> Arc<DeviceState> {
@@ -1939,7 +1916,7 @@ mod tests {
             tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
             app.process_messages();
             assert!(app.data_points.back().unwrap().energy_uwh > 0.0);
-            assert_eq!(app.pd_contract.stage(), km003c_lib::PdContractStage::Active);
+            assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
             app.toggle_view_pause();
             tx.send(SessionEvent::Disconnected {
                 retry_when_present: false,
@@ -1952,7 +1929,7 @@ mod tests {
             assert!(app.paused_view.is_none());
             assert_eq!(app.total_samples, 0);
             assert_eq!(app.current_voltage, 0.0);
-            assert_eq!(app.pd_contract.stage(), km003c_lib::PdContractStage::None);
+            assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::None);
             assert!(app.pd_log.is_empty());
             tx.send(SessionEvent::Samples(vec![test_measurement(500)])).unwrap();
             app.process_messages();
@@ -1991,8 +1968,8 @@ mod tests {
         tx.send(SessionEvent::Samples(vec![test_measurement(500)])).unwrap();
         app.process_messages();
         assert_eq!(app.data_points.len(), 3);
-        assert_eq!(app.pd_contract.stage(), km003c_lib::PdContractStage::Active);
-        assert!(app.pd_contract.is_carried_over());
+        assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
+        assert!(app.pd.contract().is_carried_over());
         let resumed = app.data_points.back().unwrap();
         assert_eq!(resumed.elapsed_us, last.elapsed_us);
         assert_eq!(resumed.energy_uwh, last.energy_uwh);

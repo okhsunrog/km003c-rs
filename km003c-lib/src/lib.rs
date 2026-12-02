@@ -22,6 +22,8 @@ pub mod pd_contract;
 pub mod pd_decode;
 #[cfg(feature = "usbpd")]
 pub mod pd_log;
+#[cfg(feature = "usbpd")]
+pub mod pd_monitor;
 pub mod pd_trace;
 #[cfg(feature = "usbpd")]
 pub mod pd_vdm;
@@ -57,7 +59,9 @@ pub use pd_decode::{
     DecodedPdEvent, DecodedPdMessage, PdChunkState, PdChunkStatus, PdDecodeError, PdDecodeFailure, PdSessionDecoder,
 };
 #[cfg(feature = "usbpd")]
-pub use pd_log::{PdLogCategory, PdLogEntry, PdLogKind, PdLogger};
+pub use pd_log::{PdLogCategory, PdLogEntry, PdLogKind, PdLogger, PdRequest};
+#[cfg(feature = "usbpd")]
+pub use pd_monitor::PdMonitor;
 pub use pd_trace::{
     PdProtocolTraceEventKind, PdTrace, PdTraceCategory, PdTraceEntry, PdTraceProtocolEvent, PdTraceStateEvent,
     PdTypeCState,

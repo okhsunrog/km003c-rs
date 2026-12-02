@@ -22,8 +22,8 @@ struct PendingState {
     since: Instant,
 }
 
-/// Stable phone connection state derived from PD events or, until the first
-/// connection event arrives, debounced CC voltage measurements.
+/// Whether a sink is attached, from PD Connect and Disconnect events or,
+/// until the first of them arrives, debounced CC voltage measurements.
 #[derive(Debug, Default)]
 pub struct PdConnectionTracker {
     connected: Option<bool>,

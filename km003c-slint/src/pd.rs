@@ -3,12 +3,10 @@
 
 use std::time::Instant;
 
-use km003c_lib::pd::{PdEvent, PdEventData, PdStatus};
+use km003c_lib::pd::{PdEvent, PdStatus};
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
-use km003c_lib::{
-    PdConnectionTracker, PdContract, PdLogCategory, PdLogEntry, PdLogger, PdTrace, PdTraceCategory, PdTraceEntry,
-};
+use km003c_lib::{PdLogCategory, PdLogEntry, PdMonitor, PdTrace, PdTraceCategory, PdTraceEntry};
 
 use crate::PdRow;
 
@@ -38,9 +36,7 @@ pub struct PdStatusLines {
 
 #[derive(Default)]
 pub struct PdState {
-    logger: PdLogger,
-    tracker: PdConnectionTracker,
-    contract: PdContract,
+    monitor: PdMonitor,
 }
 
 impl PdState {
@@ -48,31 +44,25 @@ impl PdState {
     /// over; the contract is kept, marked as seen before, since a sink that
     /// stayed plugged in does not negotiate again.
     pub fn device_reconnected(&mut self) -> String {
-        self.logger.reset();
-        self.tracker = PdConnectionTracker::default();
-        self.contract.device_reconnected();
-        self.contract.to_string()
+        self.monitor.device_connected();
+        self.monitor.contract().to_string()
     }
 
     pub fn events(&mut self, events: &[PdEvent], now: Instant) -> PdUpdate {
-        let before = self.contract.clone();
+        let before = self.monitor.contract().clone();
         let rows = events
             .iter()
-            .map(|event| {
-                match event.data {
-                    PdEventData::Connect { .. } => self.tracker.observe_event(true, now),
-                    PdEventData::Disconnect { .. } => self.tracker.observe_event(false, now),
-                    PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::UnknownStatus { .. } => {}
-                }
-                let entry = self.logger.log_event(event);
-                self.contract.observe(&entry);
-                row(&entry)
-            })
+            .map(|event| row(&self.monitor.observe_event(event, now)))
             .collect();
         PdUpdate {
             rows,
-            contract: (self.contract != before).then(|| self.contract.to_string()),
+            contract: self.contract_if_changed(&before),
         }
+    }
+
+    fn contract_if_changed(&self, before: &km003c_lib::PdContract) -> Option<String> {
+        let contract = self.monitor.contract();
+        (contract != before).then(|| contract.to_string())
     }
 
     /// Rows for the firmware's Type-C and protocol-engine trace.
@@ -82,11 +72,9 @@ impl PdState {
 
     /// The sink line and the CC/VBUS line for a status update.
     pub fn status(&mut self, status: &PdStatus, now: Instant) -> PdStatusLines {
-        self.tracker.observe_status(status, now);
-        self.tracker.update(now);
-        let before = self.contract.clone();
-        self.contract.observe_sink(self.tracker.connected());
-        let sink = match self.tracker.connected() {
+        let before = self.monitor.contract().clone();
+        self.monitor.observe_status(status, now);
+        let sink = match self.monitor.sink_attached() {
             Some(true) => "Sink attached",
             Some(false) => "No sink attached",
             None => "Sink: detecting…",
@@ -101,14 +89,14 @@ impl PdState {
         PdStatusLines {
             sink: sink.to_string(),
             lines,
-            contract: (self.contract != before).then(|| self.contract.to_string()),
+            contract: self.contract_if_changed(&before),
         }
     }
 }
 
 fn row(entry: &PdLogEntry) -> PdRow {
     PdRow {
-        time: format!("{:.3} s", entry.timestamp_seconds).into(),
+        time: entry.timestamp.to_string().into(),
         sop: entry.sop.map(|sop| sop.to_string()).unwrap_or_default().into(),
         title: entry.title.as_str().into(),
         header: entry.header.clone().unwrap_or_default().into(),
@@ -121,9 +109,7 @@ fn row(entry: &PdLogEntry) -> PdRow {
 
 fn trace_row(entry: &PdTraceEntry) -> PdRow {
     PdRow {
-        // One-second resolution: more digits would suggest a precision the
-        // firmware does not have.
-        time: format!("{:.0} s", entry.timestamp_seconds).into(),
+        time: entry.time_label().into(),
         sop: "FW".into(),
         title: entry.label.as_str().into(),
         header: entry.source.into(),
@@ -154,6 +140,7 @@ fn category_index(category: PdLogCategory) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use km003c_lib::pd::PdEventData;
     use km003c_lib::{PdTraceStateEvent, PdTypeCState};
 
     fn message(wire_hex: &str) -> PdEvent {
@@ -228,5 +215,6 @@ mod tests {
         assert_eq!(rows[0].title, "AttachedSink (0x04)");
         assert_eq!(rows[0].header, "Type-C state");
         assert_eq!(rows[0].category, TRACE_CATEGORY);
+        assert_eq!(rows[0].time, "12 s", "firmware 1.x stamps whole seconds");
     }
 }
