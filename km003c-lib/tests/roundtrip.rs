@@ -12,7 +12,7 @@ fn test_unknown_control_packet_preserves_payload() {
             .with_reserved_flag(false)
             .with_id(7)
             .with_attribute(0),
-        payload: vec![0xaa, 0xbb, 0xcc],
+        payload: Bytes::from_static(&[0xaa, 0xbb, 0xcc]),
     };
 
     let parsed = Packet::try_from(original.clone()).unwrap();

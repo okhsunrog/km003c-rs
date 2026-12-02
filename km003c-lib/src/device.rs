@@ -56,7 +56,6 @@ use crate::firmware_version::{FirmwareVersion, ParseContext};
 use crate::message::{Command, Packet};
 use crate::offline::{LogMetadata, LogMetadataResponse, OfflineLog};
 use crate::packet::{Attribute, AttributeSet, PacketPeek, PacketType, RawPacket};
-use crate::pd::{PdEventStream, PdStatus};
 use crate::runtime::timeout;
 use crate::settings::Settings;
 use bytes::Bytes;
@@ -890,7 +889,7 @@ impl KM003C {
     /// Request ADC data only
     pub async fn request_adc_data(&mut self) -> Result<AdcDataSimple, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::Adc)).await?;
-        packet.get_adc().cloned().ok_or(KMError::MissingPayload {
+        packet.into_adc().ok_or(KMError::MissingPayload {
             attribute: Attribute::Adc,
         })
     }
@@ -898,7 +897,7 @@ impl KM003C {
     /// Request and parse the two read-only settings blocks.
     pub async fn request_settings(&mut self) -> Result<Settings, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::Settings)).await?;
-        packet.get_settings().cloned().ok_or(KMError::MissingPayload {
+        packet.into_settings().ok_or(KMError::MissingPayload {
             attribute: Attribute::Settings,
         })
     }
@@ -906,7 +905,7 @@ impl KM003C {
     /// Request and drain the internal USB PD state-machine trace queues.
     pub async fn request_pd_trace(&mut self) -> Result<crate::pd_trace::PdTrace, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::PdTrace)).await?;
-        packet.get_pd_trace().cloned().ok_or(KMError::MissingPayload {
+        packet.into_pd_trace().ok_or(KMError::MissingPayload {
             attribute: Attribute::PdTrace,
         })
     }
@@ -916,9 +915,9 @@ impl KM003C {
     /// Returns an empty vector when no offline log is available.
     pub async fn request_log_metadata(&mut self) -> Result<Vec<LogMetadata>, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::LogMetadata)).await?;
-        match packet.get_log_metadata() {
+        match packet.into_log_metadata() {
             Some(LogMetadataResponse::Empty) => Ok(Vec::new()),
-            Some(LogMetadataResponse::Available(metadata)) => Ok(metadata.clone()),
+            Some(LogMetadataResponse::Available(metadata)) => Ok(metadata),
             None => Err(KMError::MissingPayload {
                 attribute: Attribute::LogMetadata,
             }),
@@ -951,22 +950,6 @@ impl KM003C {
     pub async fn request_adc_with_pd(&mut self) -> Result<Packet, KMError> {
         let mask = AttributeSet::single(Attribute::Adc).with(Attribute::PdPacket);
         self.request_data(mask).await
-    }
-
-    /// Helper: Try to get PD status from a packet
-    ///
-    /// Returns Some if the packet contains PdStatus (12-byte payload),
-    /// None otherwise. Useful after request_pd_data() or request_adc_with_pd().
-    pub fn extract_pd_status(packet: &Packet) -> Option<&PdStatus> {
-        packet.get_pd_status()
-    }
-
-    /// Helper: Try to get PD event stream from a packet
-    ///
-    /// Returns Some if the packet contains PdEventStream (>12 bytes),
-    /// None otherwise. Useful after request_pd_data().
-    pub fn extract_pd_events(packet: &Packet) -> Option<&PdEventStream> {
-        packet.get_pd_events()
     }
 
     /// Send EnablePdMonitor (0x10), as the vendor's Mtools does before polling

@@ -173,10 +173,10 @@ fn splits_recorded_zero_sized_trace_before_a_chained_attribute() {
     };
     assert_eq!(logical_packets.len(), 2);
     assert_eq!(logical_packets[0].attribute, Attribute::PdTrace);
-    assert_eq!(logical_packets[0].payload.as_slice(), &[0, 0]);
+    assert_eq!(&logical_packets[0].payload[..], &[0, 0]);
     assert_eq!(logical_packets[1].attribute, Attribute::Unknown(0x80));
     assert_eq!(
-        logical_packets[1].payload.as_slice(),
+        &logical_packets[1].payload[..],
         &[0xee, 0xfe, 0x05, 0x00, 0x00, 0x00, 0x00, 0x00]
     );
 

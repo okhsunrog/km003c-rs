@@ -76,7 +76,7 @@ async fn wait_for_identity(device: &mut KM003C, timeout: Duration) -> Result<Opt
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         let packet = device.request_data(AttributeSet::single(Attribute::PdPacket)).await?;
-        if let Some(stream) = KM003C::extract_pd_events(&packet)
+        if let Some(stream) = packet.get_pd_events()
             && let Some(identity) = stream.events.iter().find_map(cable_identity)
         {
             return Ok(Some(identity));
@@ -229,7 +229,9 @@ mod tests {
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: Sop::Sop,
-                wire_data: hex::decode("8f5141a000ff3e16001800010000b602e90c41480800").unwrap(),
+                wire_data: hex::decode("8f5141a000ff3e16001800010000b602e90c41480800")
+                    .unwrap()
+                    .into(),
             },
         };
         assert!(cable_identity(&event).is_none());

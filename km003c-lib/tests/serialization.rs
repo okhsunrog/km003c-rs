@@ -14,7 +14,7 @@ fn test_rawpacket_to_bytes_ctrl() {
             .with_reserved_flag(false)
             .with_id(1)
             .with_attribute(0),
-        payload: Bytes::new().to_vec(),
+        payload: Bytes::new(),
     };
 
     let bytes = Bytes::from(raw_packet);
@@ -169,7 +169,7 @@ fn test_rawpacket_to_bytes_simple_data() {
             .with_reserved_flag(false)
             .with_id(1)
             .with_obj_count_words(4),
-        payload,
+        payload: payload.into(),
     };
 
     let bytes = Bytes::from(raw_packet);
@@ -193,7 +193,7 @@ fn test_rawpacket_to_bytes_data_with_logical_packet() {
         next: false,
         chunk: 0,
         size: 4,
-        payload,
+        payload: payload.into(),
     };
 
     let raw_packet = RawPacket::Data {
@@ -223,7 +223,7 @@ fn test_rawpacket_to_bytes_data_with_logical_packet() {
             assert!(!lp.next);
             assert_eq!(lp.attribute, Attribute::Adc);
             assert_eq!(lp.size, 4);
-            assert_eq!(&lp.payload, &[0xAA, 0xBB, 0xCC, 0xDD]);
+            assert_eq!(&lp.payload[..], &[0xAA, 0xBB, 0xCC, 0xDD]);
         }
         _ => panic!("Expected Data after parsing serialized bytes"),
     }
@@ -239,7 +239,7 @@ fn test_rawpacket_to_bytes_ctrl_with_payload() {
             .with_reserved_flag(true)
             .with_id(7)
             .with_attribute(0x123),
-        payload,
+        payload: payload.into(),
     };
 
     let bytes = Bytes::from(raw_packet.clone());
@@ -258,7 +258,7 @@ fn test_rawpacket_to_bytes_ctrl_with_payload() {
             assert!(header.reserved_flag(), "Reserved flag should be true");
             assert_eq!(header.id(), 7, "ID should be 7");
             assert_eq!(header.attribute(), 0x123, "Attribute should be 0x123");
-            assert_eq!(&parsed_payload, &[0x12, 0x34], "Payload should match");
+            assert_eq!(&parsed_payload[..], &[0x12, 0x34], "Payload should match");
         }
         _ => panic!("Expected Ctrl packet"),
     }
@@ -279,7 +279,7 @@ fn test_rawpacket_to_bytes_empty_payload() {
             .with_reserved_flag(false)
             .with_id(0)
             .with_attribute(1),
-        payload: Bytes::new().to_vec(),
+        payload: Bytes::new(),
     };
 
     let data_packet = RawPacket::SimpleData {
@@ -288,7 +288,7 @@ fn test_rawpacket_to_bytes_empty_payload() {
             .with_reserved_flag(false)
             .with_id(0)
             .with_obj_count_words(0),
-        payload: Bytes::new().to_vec(),
+        payload: Bytes::new(),
     };
 
     let ctrl_bytes = Bytes::from(ctrl_packet);
@@ -308,7 +308,7 @@ fn test_rawpacket_to_bytes_large_payload() {
             .with_reserved_flag(true)
             .with_id(42)
             .with_obj_count_words(64), // 256 bytes = 64 words (assuming 4 bytes per word)
-        payload: Bytes::from(large_payload.clone()).to_vec(),
+        payload: Bytes::from(large_payload.clone()),
     };
 
     let bytes = Bytes::from(raw_packet);
@@ -331,7 +331,7 @@ fn oversized_payloads_fail_to_serialize_instead_of_panicking() {
     let unknown = Packet::DataResponse {
         payloads: vec![PayloadData::Unknown {
             attribute: Attribute::Unknown(0x80),
-            data: vec![0; 1100],
+            data: vec![0; 1100].into(),
         }],
     };
     assert!(matches!(
@@ -346,7 +346,7 @@ fn oversized_payloads_fail_to_serialize_instead_of_panicking() {
         payloads: (0..300)
             .map(|_| PayloadData::Unknown {
                 attribute: Attribute::Unknown(0x80),
-                data: vec![0; 16],
+                data: vec![0; 16].into(),
             })
             .collect(),
     };
@@ -365,7 +365,7 @@ fn oversized_payloads_fail_to_serialize_instead_of_panicking() {
             next: false,
             chunk: 0,
             size: 1100,
-            payload: vec![0; 4],
+            payload: vec![0; 4].into(),
         }],
     };
     assert!(matches!(
@@ -400,7 +400,7 @@ fn adc_queue_samples_serialize_with_their_count_in_chunk() {
             PayloadData::AdcQueueRaw(queue.clone()),
             PayloadData::Unknown {
                 attribute: Attribute::Unknown(0x80),
-                data: vec![1, 2, 3, 4],
+                data: vec![1, 2, 3, 4].into(),
             },
         ],
     };

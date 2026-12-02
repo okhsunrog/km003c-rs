@@ -42,6 +42,7 @@ pub use python::*;
 // Re-export commonly used types
 pub use adcqueue::{AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
 pub use auth::{AuthCredential, DeviceInfo, HardwareId, StreamingAuthResult};
+pub use bytes;
 pub use device::{ConnectionMode, DeviceConfig, DeviceSelector, DeviceState, KM003C, TransferType};
 pub use device_time::DeviceTime;
 pub use firmware_version::{FirmwareLayout, FirmwareVersion, ParseContext};

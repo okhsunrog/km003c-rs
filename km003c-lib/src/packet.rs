@@ -320,18 +320,18 @@ pub struct LogicalPacket {
     pub next: bool,
     pub chunk: u8,
     pub size: u16,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum RawPacket {
     Ctrl {
         header: CtrlHeader,
-        payload: Vec<u8>,
+        payload: Bytes,
     },
     SimpleData {
         header: DataHeader,
-        payload: Vec<u8>,
+        payload: Bytes,
     },
     Data {
         header: DataHeader,
@@ -437,10 +437,7 @@ impl TryFrom<Bytes> for RawPacket {
 
         if is_ctrl_packet {
             let header = CtrlHeader::from_bytes(header_bytes);
-            Ok(RawPacket::Ctrl {
-                header,
-                payload: payload.to_vec(),
-            })
+            Ok(RawPacket::Ctrl { header, payload })
         } else {
             let header = DataHeader::from_bytes(header_bytes);
             let packet_type = PacketType::from_primitive(header.packet_type());
@@ -462,10 +459,7 @@ impl TryFrom<Bytes> for RawPacket {
                     // Spec indicates all PutData (0x41) packets  must carry a 4-byte extended header.
                     // We currently fall back to SimpleData when payload < 4 for
                     // robustness against malformed frames.
-                    return Ok(RawPacket::SimpleData {
-                        header,
-                        payload: payload.to_vec(),
-                    });
+                    return Ok(RawPacket::SimpleData { header, payload });
                 }
 
                 // Parse chained logical packets
@@ -531,7 +525,7 @@ impl TryFrom<Bytes> for RawPacket {
                         next: has_next,
                         chunk: ext.chunk(),
                         size: ext.size(),
-                        payload: logical_payload.to_vec(),
+                        payload: logical_payload,
                     });
 
                     // The firmware leaves `next` set on the last packet when the
@@ -547,10 +541,7 @@ impl TryFrom<Bytes> for RawPacket {
                     logical_packets,
                 })
             } else {
-                Ok(RawPacket::SimpleData {
-                    header,
-                    payload: payload.to_vec(),
-                })
+                Ok(RawPacket::SimpleData { header, payload })
             }
         }
     }

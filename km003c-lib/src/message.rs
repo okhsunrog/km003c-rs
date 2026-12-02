@@ -44,7 +44,7 @@ pub enum PayloadData {
     PdTrace(PdTrace),
     Settings(Settings),
     LogMetadata(LogMetadataResponse),
-    Unknown { attribute: Attribute, data: Vec<u8> },
+    Unknown { attribute: Attribute, data: Bytes },
 }
 
 /// A command the host sends to the meter: the only packets
@@ -163,12 +163,23 @@ pub enum Packet {
     Generic(RawPacket),
 }
 
-/// Define a `Packet` accessor that returns the first payload of one variant.
+/// Define the `Packet` accessors for one payload variant: `get_*` borrows the
+/// first such payload, `into_*` takes it out of the packet.
 macro_rules! payload_accessor {
-    ($(#[$doc:meta])* $name:ident -> $target:ty, $variant:ident) => {
+    ($(#[$doc:meta])* $name:ident, $into:ident -> $target:ty, $variant:ident) => {
         $(#[$doc])*
         pub fn $name(&self) -> Option<&$target> {
             self.find_payload(|payload| match payload {
+                PayloadData::$variant(inner) => Some(inner),
+                _ => None,
+            })
+        }
+
+        $(#[$doc])*
+        ///
+        /// Takes the payload out of the packet instead of borrowing it.
+        pub fn $into(self) -> Option<$target> {
+            self.into_payloads().into_iter().find_map(|payload| match payload {
                 PayloadData::$variant(inner) => Some(inner),
                 _ => None,
             })
@@ -188,37 +199,46 @@ impl Packet {
         }
     }
 
+    /// The payloads of a [`Packet::DataResponse`]; empty for every other
+    /// variant.
+    pub fn into_payloads(self) -> Vec<PayloadData> {
+        match self {
+            Self::DataResponse { payloads } => payloads,
+            _ => Vec::new(),
+        }
+    }
+
     payload_accessor!(
         /// Get ADC data from the packet, if present.
-        get_adc -> AdcDataSimple, Adc
+        get_adc, into_adc -> AdcDataSimple, Adc
     );
     payload_accessor!(
         /// Get AdcQueue data from the packet, if present.
-        get_adc_queue -> AdcQueueData, AdcQueue
+        get_adc_queue, into_adc_queue -> AdcQueueData, AdcQueue
     );
     payload_accessor!(
         /// Get losslessly parsed AdcQueue data whose graph rate is unknown.
-        get_adc_queue_raw -> AdcQueueRawData, AdcQueueRaw
+        get_adc_queue_raw, into_adc_queue_raw -> AdcQueueRawData, AdcQueueRaw
     );
     payload_accessor!(
         /// Get PD status from the packet, if present.
-        get_pd_status -> PdStatus, PdStatus
+        get_pd_status, into_pd_status -> PdStatus, PdStatus
     );
     payload_accessor!(
         /// Get PD events from the packet, if present.
-        get_pd_events -> PdEventStream, PdEvents
+        get_pd_events, into_pd_events -> PdEventStream, PdEvents
     );
     payload_accessor!(
         /// Get the internal PD state-machine trace, if present.
-        get_pd_trace -> PdTrace, PdTrace
+        get_pd_trace, into_pd_trace -> PdTrace, PdTrace
     );
     payload_accessor!(
         /// Get the read-only settings payload, if present.
-        get_settings -> Settings, Settings
+        get_settings, into_settings -> Settings, Settings
     );
     payload_accessor!(
         /// Get the response to a LogMetadata request, if present.
-        get_log_metadata -> LogMetadataResponse, LogMetadata
+        get_log_metadata, into_log_metadata -> LogMetadataResponse, LogMetadata
     );
 
     /// Check if packet has a specific payload type
@@ -362,7 +382,7 @@ impl Packet {
                                 PayloadData::PdStatus(PdStatus::from(*pd_status_raw))
                             } else {
                                 // PD Event Stream
-                                let pd_events = PdEventStream::from_bytes(Bytes::from(lp.payload))?;
+                                let pd_events = PdEventStream::from_bytes(lp.payload)?;
                                 PayloadData::PdEvents(pd_events)
                             }
                         }
@@ -391,7 +411,7 @@ impl Packet {
                         }
                         _ => PayloadData::Unknown {
                             attribute: lp.attribute,
-                            data: lp.payload.to_vec(),
+                            data: lp.payload,
                         },
                     };
 
@@ -420,7 +440,7 @@ impl Packet {
                                 next: false, // Will be fixed below
                                 chunk: 0,
                                 size: ADC_DATA_SIZE as u16,
-                                payload: adc_raw.as_bytes().to_vec(),
+                                payload: Bytes::copy_from_slice(adc_raw.as_bytes()),
                             });
                         }
                         PayloadData::PdStatus(pd_status) => {
@@ -431,7 +451,7 @@ impl Packet {
                                 next: false, // Will be fixed below
                                 chunk: 0,
                                 size: PD_STATUS_SIZE as u16,
-                                payload: raw.as_bytes().to_vec(),
+                                payload: Bytes::copy_from_slice(raw.as_bytes()),
                             });
                         }
                         PayloadData::AdcQueue(_) => {
@@ -452,7 +472,7 @@ impl Packet {
                                     },
                                 )?,
                                 size: AdcQueueRawData::SAMPLE_SIZE as u16,
-                                payload: queue.to_bytes(),
+                                payload: queue.to_bytes().into(),
                             });
                         }
                         PayloadData::PdEvents(_) => {
@@ -466,7 +486,7 @@ impl Packet {
                                 next: false,
                                 chunk: 0,
                                 size: 0,
-                                payload: trace.to_bytes()?,
+                                payload: trace.to_bytes()?.into(),
                             });
                         }
                         PayloadData::Settings(settings) => {
@@ -475,7 +495,7 @@ impl Packet {
                                 next: false,
                                 chunk: 0,
                                 size: crate::settings::SETTINGS_SIZE as u16,
-                                payload: settings.to_bytes().to_vec(),
+                                payload: Bytes::copy_from_slice(&settings.to_bytes()),
                             });
                         }
                         PayloadData::LogMetadata(response) => {
@@ -490,7 +510,7 @@ impl Packet {
                                 next: false,
                                 chunk: 0,
                                 size: logical_size(payload.len())?,
-                                payload,
+                                payload: payload.into(),
                             });
                         }
                         PayloadData::Unknown { attribute, data } => {
@@ -545,7 +565,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(attributes.raw()),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::StartGraph { rate } => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -553,7 +573,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(rate as u16),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::StopGraph => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -561,7 +581,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::Accept { id: accept_id } => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -569,7 +589,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(accept_id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::Reject { id: reject_id } => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -577,7 +597,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(reject_id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::NotReadable { id: nr_id } => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -585,7 +605,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(nr_id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::Connect => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -593,7 +613,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::Disconnect => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -601,7 +621,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(0),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::EnablePdMonitor => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -609,7 +629,7 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(PD_MONITOR_ENABLED_PARAMETER),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::DisablePdMonitor => RawPacket::Ctrl {
                 header: CtrlHeader::new()
@@ -617,14 +637,14 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(id)
                     .with_attribute(PD_MONITOR_DISABLED_PARAMETER),
-                payload: Vec::new(),
+                payload: Bytes::new(),
             },
             Packet::MemoryRead { address, size } => {
                 // Build encrypted MemoryRead payload
                 let encrypted_payload = auth::build_memory_read_payload(address, size);
                 RawPacket::SimpleData {
                     header: DataHeader::from_bytes([PacketType::MemoryRead.into(), id, 0x01, 0x01]),
-                    payload: encrypted_payload.to_vec(),
+                    payload: Bytes::copy_from_slice(&encrypted_payload),
                 }
             }
             Packet::StreamingAuth { credential } => {
@@ -632,7 +652,7 @@ impl Packet {
                 let encrypted_payload = auth::build_streaming_auth_payload(&credential);
                 RawPacket::SimpleData {
                     header: DataHeader::from_bytes([PacketType::StreamingAuth.into(), id, 0x00, 0x02]),
-                    payload: encrypted_payload.to_vec(),
+                    payload: Bytes::copy_from_slice(&encrypted_payload),
                 }
             }
             Packet::StreamingAuthResponse(result) => {
@@ -646,7 +666,7 @@ impl Packet {
                 // 0x4C is a data type, so the frame parses back as SimpleData.
                 RawPacket::SimpleData {
                     header: DataHeader::from_bytes(auth_header.into_bytes()),
-                    payload: encrypted_payload.to_vec(),
+                    payload: Bytes::copy_from_slice(&encrypted_payload),
                 }
             }
             Packet::Generic(raw_packet) => raw_packet,

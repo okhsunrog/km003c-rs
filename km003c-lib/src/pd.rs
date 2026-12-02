@@ -337,11 +337,11 @@ pub enum PdEventData {
     /// A status record whose code is not one of the known events.
     UnknownStatus {
         code: u8,
-        raw: Vec<u8>,
+        raw: Bytes,
     },
     PdMessage {
         sop: Sop,
-        wire_data: Vec<u8>,
+        wire_data: Bytes,
     },
 }
 
@@ -449,7 +449,7 @@ impl PdEventStream {
             // Status record: [flag][u32 timestamp][code]. The code's low nibble
             // is the event, its high nibble the CC line of a connection change.
             if size_flag & PD_EVENT_MESSAGE_FLAG == 0 && size_flag & PD_EVENT_SIZE_MASK == PD_EVENT_SIZE_OFFSET {
-                let record = &bytes[offset..offset + PD_EVENT_HEADER_SIZE];
+                let record = bytes.slice(offset..offset + PD_EVENT_HEADER_SIZE);
                 let timestamp_ms = u32::from_le_bytes([record[1], record[2], record[3], record[4]]);
                 let code = record[5];
                 let data = match (
@@ -460,10 +460,7 @@ impl PdEventStream {
                     (PD_EVENT_CODE_CONNECT, Some(cc), _) => PdEventData::Connect { cc },
                     (PD_EVENT_CODE_DISCONNECT, Some(cc), _) => PdEventData::Disconnect { cc },
                     (_, _, Some(event)) => PdEventData::Link(event),
-                    _ => PdEventData::UnknownStatus {
-                        code,
-                        raw: record.to_vec(),
-                    },
+                    _ => PdEventData::UnknownStatus { code, raw: record },
                 };
                 events.push(PdEvent {
                     timestamp: DeviceTime::from_millis(timestamp_ms),
@@ -501,11 +498,7 @@ impl PdEventStream {
                 });
             }
 
-            let wire_data = if wire_len > 0 {
-                bytes.slice(offset..offset + wire_len).to_vec()
-            } else {
-                Vec::new()
-            };
+            let wire_data = bytes.slice(offset..offset + wire_len);
             offset += wire_len;
 
             let data = PdEventData::PdMessage { sop, wire_data };
@@ -523,7 +516,7 @@ impl PdEventStream {
     /// Helper: get all PD messages, ignoring connection events
     pub fn pd_messages(&self) -> impl Iterator<Item = (DeviceTime, Sop, &[u8])> {
         self.events.iter().filter_map(|e| match &e.data {
-            PdEventData::PdMessage { sop, wire_data } => Some((e.timestamp, *sop, wire_data.as_slice())),
+            PdEventData::PdMessage { sop, wire_data } => Some((e.timestamp, *sop, &wire_data[..])),
             _ => None,
         })
     }

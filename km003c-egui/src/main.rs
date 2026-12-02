@@ -1843,7 +1843,7 @@ mod tests {
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: km003c_lib::Sop::Sop,
-                wire_data: hex::decode(hex_data).unwrap(),
+                wire_data: hex::decode(hex_data).unwrap().into(),
             },
         })
         .collect()
