@@ -6,13 +6,19 @@ use super::*;
 impl KM003C {
     /// Request data with a specific attribute set
     pub async fn request_data(&mut self, mask: AttributeSet) -> Result<Packet, KMError> {
-        let id = self.send_tracked(Command::GetData { attributes: mask }).await?;
-        let raw_bytes = self
-            .receive_matching_raw(|bytes| response_matches(bytes, id, PacketType::PutData))
-            .await?;
-        let raw_packet = RawPacket::try_from(Bytes::from(raw_bytes))?;
+        let raw_packet = RawPacket::try_from(self.request_frame(mask).await?)?;
         raw_packet.validate_correlation(mask)?;
         Packet::from_raw_with_context(raw_packet, self.parse_context)
+    }
+
+    /// Request data and return the response frame as the meter sent it,
+    /// unparsed, as captures store it. Parse it with [`RawPacket::try_from`]
+    /// and [`Packet::from_raw_with_context`] with [`Self::parse_context`].
+    pub async fn request_frame(&mut self, mask: AttributeSet) -> Result<Bytes, KMError> {
+        let id = self.send_tracked(Command::GetData { attributes: mask }).await?;
+        self.receive_matching_raw(|bytes| response_matches(bytes, id, PacketType::PutData))
+            .await
+            .map(Bytes::from)
     }
 
     /// Request ADC data only

@@ -1,12 +1,9 @@
-use std::fs::File;
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use km003c_lib::packet::{Attribute, AttributeSet};
 use km003c_lib::pd::PdEventData;
-use km003c_lib::{DeviceTime, KM003C, MeasurementAccumulator, MeasurementSample, Packet, PdLogger, SampleRate};
+use km003c_lib::{DeviceTime, KM003C, MeasurementAccumulator, Packet, PdLogger, SampleRate};
 
 use crate::Result;
 use crate::adc::RateArg;
@@ -33,12 +30,9 @@ pub struct CaptureArgs {
     /// ADC samples per second (default: 50); requires --adc.
     #[arg(long, value_enum, requires = "adc")]
     pub rate: Option<RateArg>,
-    /// Print every N-th ADC sample; all accepted samples are saved to CSV.
+    /// Print every N-th ADC sample. `km003c capture record` saves them all.
     #[arg(long, requires = "adc", value_parser = clap::value_parser!(u64).range(1..))]
     pub every: Option<u64>,
-    /// Save ADC samples to a new CSV file; requires --adc; never overwrites.
-    #[arg(long, requires = "adc")]
-    pub adc_output: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -145,7 +139,6 @@ fn capture_mask(adc: bool) -> AttributeSet {
 struct AdcCapture {
     rate: SampleRate,
     every: u64,
-    csv: Option<BufWriter<File>>,
     measurements: MeasurementAccumulator,
     samples: u64,
     missing: u64,
@@ -156,17 +149,6 @@ struct AdcCapture {
 
 impl AdcCapture {
     fn new(args: &CaptureArgs, rate: SampleRate) -> Result<Self> {
-        let mut csv = args
-            .adc_output
-            .as_ref()
-            .map(|path| File::create_new(path).map(BufWriter::new))
-            .transpose()?;
-        if let Some(csv) = &mut csv {
-            writeln!(
-                csv,
-                "capture_s,elapsed_us,device_time_ms,vbus_uv,ibus_ua,power_uw,cc1_uv,cc2_uv,dp_uv,dm_uv,missing_samples"
-            )?;
-        }
         Ok(Self {
             rate,
             every: args.every.unwrap_or(match rate {
@@ -174,7 +156,6 @@ impl AdcCapture {
                 SampleRate::Sps50 => 5,
                 SampleRate::Sps1000 => 100,
             }),
-            csv,
             measurements: MeasurementAccumulator::default(),
             samples: 0,
             missing: 0,
@@ -196,9 +177,6 @@ impl AdcCapture {
                 let voltage = sample.vbus_uv as f64 / 1e6;
                 self.voltage_min = self.voltage_min.min(voltage);
                 self.voltage_max = self.voltage_max.max(voltage);
-                if let Some(csv) = &mut self.csv {
-                    write_adc_row(csv, capture_s, sample)?;
-                }
                 if (self.samples - 1).is_multiple_of(self.every) {
                     println!(
                         "[capture +{capture_s:.3}s] ADC +{:.3}s t={}ms VBUS={voltage:.3}V IBUS={:.3}A CC1={:.3}V CC2={:.3}V missing={}",
@@ -212,16 +190,10 @@ impl AdcCapture {
                 }
             }
         }
-        if let Some(csv) = &mut self.csv {
-            csv.flush()?;
-        }
         Ok(())
     }
 
     fn finish(&mut self) -> Result {
-        if let Some(csv) = &mut self.csv {
-            csv.flush()?;
-        }
         println!(
             "ADC: {} samples, {} missing, {} discarded",
             self.samples, self.missing, self.discarded
@@ -231,23 +203,6 @@ impl AdcCapture {
         }
         Ok(())
     }
-}
-
-fn write_adc_row(output: &mut impl Write, capture_s: f64, sample: MeasurementSample) -> std::io::Result<()> {
-    writeln!(
-        output,
-        "{capture_s:.6},{},{},{},{},{},{},{},{},{},{}",
-        sample.elapsed_us,
-        sample.timestamp.as_millis(),
-        sample.vbus_uv,
-        sample.ibus_ua,
-        sample.power_uw,
-        sample.cc1_uv,
-        sample.cc2_uv,
-        sample.dp_uv,
-        sample.dm_uv,
-        sample.missing_samples
-    )
 }
 
 fn print_raw(timestamp: DeviceTime, wire_data: &[u8]) {
@@ -298,7 +253,6 @@ mod tests {
             adc: true,
             rate: None,
             every: Some(100),
-            adc_output: None,
         };
         let mut capture = AdcCapture::new(&args, SampleRate::Sps50).unwrap();
         let sample = |timestamp_ms| {
@@ -326,28 +280,5 @@ mod tests {
         assert_eq!(capture.voltage_min, 5.125);
         assert!(capture_mask(true).contains_all([Attribute::PdPacket, Attribute::AdcQueue]));
         assert!(!capture_mask(false).contains(Attribute::AdcQueue));
-
-        let mut accumulator = MeasurementAccumulator::default();
-        let measured = accumulator.push(sample(1), SampleRate::Sps50).unwrap();
-        let mut row = Vec::new();
-        write_adc_row(&mut row, 1.5, measured).unwrap();
-        assert_eq!(
-            String::from_utf8(row).unwrap(),
-            "1.500000,0,1,5125000,-15000,-76875,800000,0,0,0,0\n"
-        );
-    }
-
-    #[test]
-    fn adc_output_preserves_an_existing_file() {
-        let path = std::env::current_exe().unwrap();
-        let args = CaptureArgs {
-            duration: 1,
-            raw: false,
-            adc: true,
-            rate: None,
-            every: None,
-            adc_output: Some(path),
-        };
-        assert!(AdcCapture::new(&args, SampleRate::Sps50).is_err());
     }
 }

@@ -154,6 +154,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LogMetadata::export_stem` names exports of an offline recording
   (`km003c-A01`). The CLI, egui and Slint used three different names
   (`A01.d.csv`, `A01.d-<time>`, `km003c-A01-<time>`).
+- `.km003c` captures (feature `capture`) and `km003c capture record`, `info`
+  and `export`. A capture is an MCAP file of what the meter sent: PD event
+  records whole, every PD status block and AdcQueue sample column by column
+  in pco (about 3 KB/s at 1000 SPS), optional PD trace and ADC snapshots, and
+  responses that did not parse, on the meter's millisecond clock.
+  `CaptureWriter` writes one as responses arrive; `Capture::read` reads it
+  back, up to the last complete block of a capture that was cut short, and
+  decodes PD events and measurements. `KM003C::request_frame` returns a
+  response unparsed, and `recording::write_measurement_recording` writes
+  measurements in the recording schema.
 
 ### Changed
 
@@ -438,6 +448,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `km003c pd capture --adc-output`; `km003c capture record` saves the
+  samples together with the PD traffic.
 - `KM003C::extract_pd_status` and `extract_pd_events`; use
   `Packet::get_pd_status` and `get_pd_events`.
 - `Attribute::AdcQueue10k` and Python's `ATT_ADC_QUEUE_10K`. The firmware

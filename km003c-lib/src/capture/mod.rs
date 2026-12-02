@@ -1,0 +1,329 @@
+//! `.km003c` captures: what the meter sent, kept raw, in one file.
+//!
+//! A capture stores the meter's responses as they arrived, so that decoding,
+//! integration and alignment run when the file is opened and improve with
+//! the code. It is an [MCAP](https://mcap.dev) file with profile `km003c`:
+//!
+//! | Topic | Message | Contents |
+//! |---|---|---|
+//! | `/pd` | `PdPacket` | each PdPacket payload that has PD event records, whole |
+//! | `/pd_status` | `PdStatusBlock` | the status block (VBUS, IBUS, CC1, CC2) of every PdPacket, column by column in pco |
+//! | `/adc` | `AdcQueueBlock` | AdcQueue samples in raw units, column by column, each column compressed with [pco](https://github.com/pcodec/pcodec) |
+//! | `/pd_trace` | `PdTrace` | PdTrace payloads, when requested |
+//! | `/adc_snapshot` | `AdcSnapshot` | Adc payloads, when requested |
+//! | `/raw` | `RawResponse` | whole responses, on request or when one does not parse |
+//!
+//! Messages are Protobuf; the schema is in the file as `.proto` text, and
+//! each channel's `message` metadata names its message type. A
+//! message's log time is the meter's millisecond clock (in nanoseconds,
+//! extended past its 32-bit wrap), which PD records, status blocks and
+//! AdcQueue samples all carry, so the streams share one time axis without
+//! host timestamps. The `km003c` metadata record names the meter and the
+//! capture.
+//!
+//! The writer gathers status blocks and AdcQueue samples into blocks of at
+//! most 10 000 values or ten seconds and ends an MCAP chunk with each, so a
+//! capture that never finished still reads up to its last complete chunk;
+//! [`Capture::truncated`] tells.
+
+mod reader;
+mod schema;
+mod writer;
+
+use std::collections::BTreeMap;
+
+use bytes::Bytes;
+
+use crate::adcqueue::{AdcQueueSample, AdcQueueSampleRaw, SampleRate};
+use crate::device::DeviceState;
+use crate::device_time::DeviceTime;
+use crate::error::KMError;
+use crate::firmware_version::{FirmwareVersion, ParseContext};
+use crate::measurement::{MeasurementAccumulator, MeasurementSample};
+use crate::pd::{PdEvent, PdEventStream, PdStatus};
+
+pub use writer::CaptureWriter;
+
+/// File extension of a capture, without the dot.
+pub const CAPTURE_EXTENSION: &str = "km003c";
+/// The MCAP profile and metadata record name.
+const PROFILE: &str = "km003c";
+/// Version of the channel layout, stored in the metadata.
+pub const CAPTURE_FORMAT: &str = "km003c-capture/1";
+
+const TOPIC_PD: &str = "/pd";
+const TOPIC_PD_STATUS: &str = "/pd_status";
+const TOPIC_ADC: &str = "/adc";
+const TOPIC_PD_TRACE: &str = "/pd_trace";
+const TOPIC_ADC_SNAPSHOT: &str = "/adc_snapshot";
+const TOPIC_RAW: &str = "/raw";
+
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum CaptureError {
+    #[error("not a km003c capture: {0}")]
+    NotACapture(String),
+    #[error("capture format {0} is newer than this program reads")]
+    UnsupportedFormat(String),
+    #[error("corrupt {what}: {detail}")]
+    Corrupt { what: &'static str, detail: String },
+    #[error(transparent)]
+    Mcap(#[from] mcap::McapError),
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+}
+
+impl CaptureError {
+    fn corrupt(what: &'static str, detail: impl std::fmt::Display) -> Self {
+        Self::Corrupt {
+            what,
+            detail: detail.to_string(),
+        }
+    }
+}
+
+/// Who recorded what, stored in the `km003c` metadata record.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CaptureMetadata {
+    pub model: String,
+    pub firmware: String,
+    pub hardware: String,
+    /// The program that wrote the file, such as `km003c-rs 0.4.0`.
+    pub software: String,
+    /// Host time when the capture started, in Unix milliseconds.
+    pub started_unix_ms: u64,
+    pub title: Option<String>,
+    pub note: Option<String>,
+    /// The meter's serial number; stored only when the user chooses to.
+    pub serial: Option<String>,
+    /// The meter's UUID; stored only when the user chooses to.
+    pub uuid: Option<String>,
+}
+
+impl CaptureMetadata {
+    /// Metadata for a capture from `state`, without the meter's serial number
+    /// and UUID unless `identify` is set.
+    pub fn from_device(state: &DeviceState, identify: bool) -> Self {
+        let info = &state.info;
+        Self {
+            model: info.model.clone(),
+            firmware: info.fw_version.clone(),
+            hardware: info.hw_version.clone(),
+            software: concat!("km003c-rs ", env!("CARGO_PKG_VERSION")).to_string(),
+            started_unix_ms: crate::runtime::SystemTime::now()
+                .duration_since(crate::runtime::SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+            title: None,
+            note: None,
+            serial: identify.then(|| info.serial_id.clone()),
+            uuid: identify.then(|| info.uuid.clone()),
+        }
+    }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub fn with_note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+
+    /// The firmware version, when it parses; it selects the response layouts.
+    pub fn firmware_version(&self) -> Option<FirmwareVersion> {
+        self.firmware.parse().ok()
+    }
+
+    fn to_map(&self) -> BTreeMap<String, String> {
+        let mut map = BTreeMap::from([
+            ("format".to_string(), CAPTURE_FORMAT.to_string()),
+            ("model".to_string(), self.model.clone()),
+            ("firmware".to_string(), self.firmware.clone()),
+            ("hardware".to_string(), self.hardware.clone()),
+            ("software".to_string(), self.software.clone()),
+            ("started_unix_ms".to_string(), self.started_unix_ms.to_string()),
+        ]);
+        for (key, value) in [
+            ("title", &self.title),
+            ("note", &self.note),
+            ("serial", &self.serial),
+            ("uuid", &self.uuid),
+        ] {
+            if let Some(value) = value {
+                map.insert(key.to_string(), value.clone());
+            }
+        }
+        map
+    }
+
+    fn from_map(map: &BTreeMap<String, String>) -> Result<Self, CaptureError> {
+        match map.get("format").map(String::as_str) {
+            Some(CAPTURE_FORMAT) => {}
+            Some(other) => return Err(CaptureError::UnsupportedFormat(other.to_string())),
+            None => return Err(CaptureError::NotACapture("the metadata names no format".into())),
+        }
+        let text = |key: &str| map.get(key).cloned().unwrap_or_default();
+        Ok(Self {
+            model: text("model"),
+            firmware: text("firmware"),
+            hardware: text("hardware"),
+            software: text("software"),
+            started_unix_ms: map
+                .get("started_unix_ms")
+                .and_then(|value| value.parse().ok())
+                .unwrap_or_default(),
+            title: map.get("title").cloned(),
+            note: map.get("note").cloned(),
+            serial: map.get("serial").cloned(),
+            uuid: map.get("uuid").cloned(),
+        })
+    }
+}
+
+/// A payload with the meter time it was logged at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedPayload {
+    /// The meter's clock in milliseconds, extended past its 32-bit wrap.
+    pub time_ms: u64,
+    pub payload: Bytes,
+}
+
+/// AdcQueue samples recorded at one rate.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedAdcBlock {
+    pub rate: SampleRate,
+    pub samples: Vec<AdcQueueSampleRaw>,
+}
+
+/// A response kept whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedRawResponse {
+    pub time_ms: u64,
+    pub frame: Bytes,
+    /// Why it was kept: the parse error, or `None` when the capture kept
+    /// every response.
+    pub reason: Option<String>,
+}
+
+/// A capture read back from a file.
+#[derive(Debug, Clone, Default, PartialEq)]
+#[non_exhaustive]
+pub struct Capture {
+    pub metadata: CaptureMetadata,
+    /// PdPacket payloads with PD event records.
+    pub pd_packets: Vec<CapturedPayload>,
+    /// The status block of every PdPacket: VBUS, IBUS and CC on the PD clock.
+    pub pd_statuses: Vec<PdStatus>,
+    pub adc_blocks: Vec<CapturedAdcBlock>,
+    pub pd_traces: Vec<CapturedPayload>,
+    pub adc_snapshots: Vec<CapturedPayload>,
+    pub raw_responses: Vec<CapturedRawResponse>,
+    /// The file ended early, as when the program writing it stopped: it was
+    /// read up to its last complete chunk.
+    pub truncated: bool,
+}
+
+impl Capture {
+    /// The context to parse the stored payloads with: the recorded firmware.
+    pub fn parse_context(&self) -> ParseContext {
+        self.metadata
+            .firmware_version()
+            .map_or_else(ParseContext::new, |firmware| {
+                ParseContext::new().with_firmware(firmware)
+            })
+    }
+
+    /// Every PD packet's status block and events, in recording order.
+    pub fn pd_streams(&self) -> impl Iterator<Item = Result<PdEventStream, KMError>> + '_ {
+        self.pd_packets
+            .iter()
+            .map(|packet| PdEventStream::from_bytes(packet.payload.clone()))
+    }
+
+    /// Every PD event, in recording order.
+    pub fn pd_events(&self) -> Result<Vec<PdEvent>, KMError> {
+        let mut events = Vec::new();
+        for stream in self.pd_streams() {
+            events.extend(stream?.events);
+        }
+        Ok(events)
+    }
+
+    /// Every AdcQueue sample in physical units, with its rate.
+    pub fn adc_samples(&self) -> impl Iterator<Item = (SampleRate, AdcQueueSample)> + '_ {
+        self.adc_blocks.iter().flat_map(|block| {
+            block
+                .samples
+                .iter()
+                .map(|&raw| (block.rate, AdcQueueSample::from_raw(raw, block.rate)))
+        })
+    }
+
+    /// The AdcQueue samples as measurements: repeats dropped, gaps counted,
+    /// charge and energy integrated from the first sample.
+    pub fn measurements(&self) -> Vec<MeasurementSample> {
+        let mut accumulator = MeasurementAccumulator::default();
+        self.adc_samples()
+            .filter_map(|(rate, sample)| accumulator.push(sample, rate))
+            .collect()
+    }
+
+    /// Number of AdcQueue samples.
+    pub fn adc_sample_count(&self) -> usize {
+        self.adc_blocks.iter().map(|block| block.samples.len()).sum()
+    }
+
+    /// First and last meter time of the PD packets, status blocks and
+    /// AdcQueue samples.
+    pub fn time_range_ms(&self) -> Option<(u64, u64)> {
+        let pd = self.pd_packets.iter().map(|packet| packet.time_ms);
+        // Status blocks and samples carry the 32-bit clock; captures do not
+        // run for the 49.7 days it takes to wrap.
+        let status = self
+            .pd_statuses
+            .iter()
+            .map(|status| u64::from(status.timestamp.as_millis()));
+        let adc = self.adc_blocks.iter().flat_map(|block| {
+            block
+                .samples
+                .iter()
+                .map(|sample| u64::from(sample.timestamp.as_millis()))
+        });
+        let times = pd.chain(status).chain(adc);
+        times.fold(None, |range, time| match range {
+            None => Some((time, time)),
+            Some((first, last)) => Some((first.min(time), last.max(time))),
+        })
+    }
+}
+
+/// Extends the meter's 32-bit millisecond clock past its wrap.
+#[derive(Debug, Clone, Copy, Default)]
+struct ClockExtender {
+    last: Option<u32>,
+    epoch: u64,
+}
+
+impl ClockExtender {
+    fn extend(&mut self, time: DeviceTime) -> u64 {
+        let millis = time.as_millis();
+        if let Some(last) = self.last
+            && millis < last
+            && last - millis > u32::MAX / 2
+        {
+            self.epoch += 1;
+        }
+        self.last = Some(millis);
+        (self.epoch << 32) | u64::from(millis)
+    }
+
+    /// The latest time extended, or zero before the first.
+    fn current(&self) -> u64 {
+        self.last.map_or(0, |last| (self.epoch << 32) | u64::from(last))
+    }
+}
+
+#[cfg(test)]
+mod tests;

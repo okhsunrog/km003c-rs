@@ -1,5 +1,6 @@
 mod adc;
 mod cable;
+mod capture;
 mod cli;
 mod firmware;
 mod logs;
@@ -43,6 +44,12 @@ async fn run(args: Cli) -> Result {
     if let Command::Firmware { command } = args.command {
         return firmware::run(args.connection, command).await;
     }
+    if matches!(&args.command, Command::Capture { command } if !command.needs_device()) {
+        let Command::Capture { command } = args.command else {
+            unreachable!("matched above")
+        };
+        return capture::run_offline(command);
+    }
     let mut device = KM003C::new(args.connection.config()).await?;
     let result = match args.command {
         Command::Info => {
@@ -55,6 +62,10 @@ async fn run(args: Cli) -> Result {
             adc::Command::Stream(args) => adc::stream(&mut device, args).await,
         },
         Command::Logs { command } => logs::run(&mut device, command).await,
+        Command::Capture { command } => match command {
+            capture::Command::Record(args) => capture::record(&mut device, args).await,
+            command => capture::run_offline(command),
+        },
         Command::Pd { command } => match command {
             pd::Command::Capture(args) => pd::capture(&mut device, args).await,
             pd::Command::Trace(args) => pd::trace(&mut device, args).await,

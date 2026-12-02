@@ -1,0 +1,228 @@
+use std::io::Cursor;
+
+use super::*;
+use crate::packet::Attribute;
+use crate::packet::{DataHeader, LogicalPacket, PacketType, RawPacket};
+
+fn metadata() -> CaptureMetadata {
+    CaptureMetadata {
+        model: "KM003C".into(),
+        firmware: "2.0.7".into(),
+        hardware: "2.1".into(),
+        software: "test".into(),
+        started_unix_ms: 1_764_000_000_000,
+        title: Some("UGREEN 500W ↔ DPS-150P".into()),
+        ..CaptureMetadata::default()
+    }
+}
+
+fn frame(id: u8, payloads: &[(Attribute, u8, Vec<u8>)]) -> Bytes {
+    let count = payloads.len();
+    let logical_packets = payloads
+        .iter()
+        .enumerate()
+        .map(|(index, (attribute, chunk, payload))| LogicalPacket {
+            attribute: *attribute,
+            next: index + 1 < count,
+            chunk: *chunk,
+            size: if *attribute == Attribute::AdcQueue {
+                20
+            } else {
+                u16::try_from(payload.len()).unwrap()
+            },
+            payload: Bytes::from(payload.clone()),
+        })
+        .collect();
+    RawPacket::Data {
+        header: DataHeader::new()
+            .with_packet_type(PacketType::PutData.into())
+            .with_id(id),
+        logical_packets,
+    }
+    .to_bytes()
+    .unwrap()
+}
+
+/// A PdPacket payload: the status block at `time_ms`, then a GoodCRC the
+/// meter received at `time_ms`.
+fn pd_payload(time_ms: u32) -> Vec<u8> {
+    let mut payload = time_ms.to_le_bytes().to_vec();
+    payload.extend([0x88, 0x13, 0x00, 0x00, 0x20, 0x03, 0x00, 0x00]); // 5 V, 0 A, 0.8 V, 0 V
+    payload.extend([0x80 | 7]);
+    payload.extend(time_ms.to_le_bytes());
+    payload.extend([0x00, 0x41, 0x02]);
+    payload
+}
+
+fn adc_payload(first_ms: u32, count: u32) -> Vec<u8> {
+    let samples = (0..count)
+        .map(|index| AdcQueueSampleRaw {
+            timestamp: DeviceTime::from_millis(first_ms + index),
+            vbus_uv: 5_000_000 + i32::try_from(index).unwrap(),
+            ibus_ua: -1_000 * i32::try_from(index).unwrap(),
+            cc1_raw: 8_000,
+            cc2_raw: 3,
+            vdp_raw: 600,
+            vdm_raw: 590,
+        })
+        .collect();
+    crate::adcqueue::AdcQueueRawData { samples }.to_bytes()
+}
+
+/// A PdTrace payload with one Type-C state record and no protocol records.
+const TRACE: [u8; 7] = [5, 0x0f, 0x10, 0, 0, 0, 0];
+
+fn write(frames: &[Bytes], keep_raw: bool) -> Vec<u8> {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), keep_raw).unwrap();
+    for frame in frames {
+        writer.record(frame, SampleRate::Sps1000).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_capture_reads_back_what_was_recorded() {
+    let frames = [
+        frame(
+            1,
+            &[
+                (Attribute::PdPacket, 0, pd_payload(1_000)),
+                (Attribute::AdcQueue, 3, adc_payload(998, 3)),
+            ],
+        ),
+        frame(
+            2,
+            &[
+                (Attribute::AdcQueue, 2, adc_payload(1_001, 2)),
+                (Attribute::PdTrace, 0, TRACE.to_vec()),
+            ],
+        ),
+        // A trace read that found nothing is left out.
+        frame(4, &[(Attribute::PdTrace, 0, vec![0, 0])]),
+        // A status block without events goes to the status columns only.
+        frame(3, &[(Attribute::PdPacket, 0, pd_payload(1_004)[..12].to_vec())]),
+    ];
+    let capture = Capture::read(&write(&frames, false)).unwrap();
+
+    assert_eq!(capture.metadata, metadata());
+    assert!(!capture.truncated);
+    assert_eq!(capture.pd_packets.len(), 1);
+    assert_eq!(capture.pd_packets[0].time_ms, 1_000);
+    assert_eq!(capture.pd_packets[0].payload, &pd_payload(1_000)[..]);
+    let events = capture.pd_events().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(capture.pd_statuses.len(), 2);
+    assert_eq!(capture.pd_statuses[0].timestamp.as_millis(), 1_000);
+    assert_eq!(capture.pd_statuses[1].timestamp.as_millis(), 1_004);
+    assert!(
+        (capture.pd_statuses[1]
+            .vbus
+            .get::<crate::uom::si::electric_potential::volt>()
+            - 5.0)
+            .abs()
+            < 1e-9
+    );
+
+    // Both polls' samples end up in one block, losslessly.
+    assert_eq!(capture.adc_blocks.len(), 1);
+    assert_eq!(capture.adc_blocks[0].rate, SampleRate::Sps1000);
+    let mut expected = adc_payload(998, 3);
+    expected.extend(adc_payload(1_001, 2));
+    assert_eq!(
+        crate::adcqueue::AdcQueueRawData {
+            samples: capture.adc_blocks[0].samples.clone()
+        }
+        .to_bytes(),
+        expected
+    );
+    assert_eq!(capture.measurements().len(), 5);
+    assert_eq!(capture.time_range_ms(), Some((998, 1_004)));
+    assert_eq!(capture.pd_traces.len(), 1);
+    assert_eq!(capture.pd_traces[0].payload, &TRACE[..]);
+    assert!(capture.raw_responses.is_empty());
+}
+
+#[test]
+fn responses_that_do_not_parse_are_kept_whole_and_the_capture_goes_on() {
+    let garbage = Bytes::from_static(&[0x41, 0x01]);
+    let unrecorded = frame(3, &[(Attribute::Settings, 0, vec![1, 2, 3, 4])]);
+    let good = frame(4, &[(Attribute::PdPacket, 0, pd_payload(5))]);
+    let capture = Capture::read(&write(&[garbage.clone(), unrecorded.clone(), good.clone()], false)).unwrap();
+
+    assert_eq!(capture.raw_responses.len(), 2);
+    assert_eq!(capture.raw_responses[0].frame, garbage);
+    assert!(capture.raw_responses[0].reason.is_some());
+    assert_eq!(capture.raw_responses[1].frame, unrecorded);
+    assert!(capture.raw_responses[1].reason.as_deref().unwrap().contains("Settings"));
+    assert_eq!(capture.pd_packets.len(), 1);
+
+    let kept = Capture::read(&write(std::slice::from_ref(&good), true)).unwrap();
+    assert_eq!(kept.raw_responses.len(), 1);
+    assert_eq!(kept.raw_responses[0].frame, good);
+    assert_eq!(kept.raw_responses[0].reason, None);
+}
+
+#[test]
+fn a_capture_cut_short_reads_up_to_its_last_block() {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    // A full block, then a PD packet that only sits in the open chunk.
+    let samples = adc_payload(0, 40);
+    for start in (0..BLOCK).step_by(40) {
+        let payload = adc_payload(start, 40);
+        writer
+            .record(&frame(1, &[(Attribute::AdcQueue, 40, payload)]), SampleRate::Sps1000)
+            .unwrap();
+    }
+    let _ = samples;
+    writer
+        .record(
+            &frame(2, &[(Attribute::PdPacket, 0, pd_payload(20_000))]),
+            SampleRate::Sps1000,
+        )
+        .unwrap();
+    writer
+        .record(
+            &frame(3, &[(Attribute::AdcQueue, 1, adc_payload(20_001, 1))]),
+            SampleRate::Sps1000,
+        )
+        .unwrap();
+    // The program stops here: no finish, so no summary or footer.
+    let bytes = writer.into_partial();
+
+    let capture = Capture::read(&bytes).unwrap();
+    assert!(capture.truncated);
+    assert_eq!(capture.adc_sample_count(), usize::try_from(BLOCK).unwrap());
+    // Cutting into the last chunk loses only that chunk.
+    let cut = Capture::read(&bytes[..bytes.len() - 7]).unwrap();
+    assert!(cut.truncated);
+    assert_eq!(cut.adc_sample_count(), usize::try_from(BLOCK).unwrap());
+}
+
+const BLOCK: u32 = 10_000;
+
+#[test]
+fn the_clock_extends_past_its_wrap() {
+    let mut clock = ClockExtender::default();
+    assert_eq!(clock.current(), 0);
+    assert_eq!(
+        clock.extend(DeviceTime::from_millis(u32::MAX - 5)),
+        u64::from(u32::MAX - 5)
+    );
+    assert_eq!(clock.extend(DeviceTime::from_millis(3)), (1 << 32) + 3);
+    // A small step back (a repeat) is not a wrap.
+    assert_eq!(clock.extend(DeviceTime::from_millis(1)), (1 << 32) + 1);
+}
+
+#[test]
+fn other_files_are_refused() {
+    assert!(Capture::read(b"not an mcap file").is_err());
+
+    let mut other = mcap::WriteOptions::new()
+        .profile("ros2")
+        .compression(None)
+        .create(Cursor::new(Vec::new()))
+        .unwrap();
+    other.finish().unwrap();
+    let bytes = other.into_inner().into_inner();
+    assert!(matches!(Capture::read(&bytes), Err(CaptureError::NotACapture(_))));
+}

@@ -1,7 +1,7 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use km003c_lib::{DeviceConfig, DeviceSelector};
 
-use crate::{adc, cable, firmware, logs, memory, pd};
+use crate::{adc, cable, capture, firmware, logs, memory, pd};
 
 /// Read measurements, download recordings, and inspect a POWER-Z KM003C.
 #[derive(Debug, Parser)]
@@ -80,6 +80,11 @@ pub enum Command {
         #[command(subcommand)]
         command: logs::Command,
     },
+    /// Record PD traffic and measurements to a .km003c file, and read such files.
+    Capture {
+        #[command(subcommand)]
+        command: capture::Command,
+    },
     /// Capture USB Power Delivery messages and firmware traces.
     Pd {
         #[command(subcommand)]
@@ -155,17 +160,21 @@ mod tests {
             vec!["logs", "download", "--latest", "-o", "recording.csv"],
             vec!["logs", "download", "--index", "0", "--format", "json"],
             vec!["pd", "capture", "--duration", "1", "--raw"],
+            vec!["pd", "capture", "--adc", "--rate", "1000", "--every", "100"],
             vec![
-                "pd",
                 "capture",
-                "--adc",
+                "record",
                 "--rate",
-                "1000",
-                "--every",
-                "100",
-                "--adc-output",
-                "power.csv",
+                "50",
+                "--duration",
+                "5",
+                "--no-pd",
+                "-o",
+                "a.km003c",
             ],
+            vec!["capture", "record", "--trace", "--raw", "--identify", "--title", "t"],
+            vec!["capture", "info", "a.km003c", "--pd"],
+            vec!["capture", "export", "a.km003c", "-o", "a.parquet"],
             vec!["pd", "trace", "--polls", "1", "--interval-ms", "10"],
             vec!["cable"],
             vec!["cable", "--timeout", "5", "--json"],
@@ -215,6 +224,8 @@ mod tests {
             vec!["pd", "capture", "--rate", "1000"],
             vec!["pd", "capture", "--every", "1"],
             vec!["pd", "capture", "--adc-output", "power.csv"],
+            vec!["capture", "record", "--duration", "0"],
+            vec!["capture", "info"],
             vec!["pd", "capture", "--adc", "--rate", "3"],
             vec!["pd", "capture", "--adc", "--every", "0"],
             vec!["debug", "memory", "read", "0xnope"],

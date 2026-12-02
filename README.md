@@ -202,24 +202,39 @@ cargo run --bin km003c -- adc stream --rate 50 --duration 10
 cargo run --bin km003c -- adc stream --rate 1000 --duration 10 --every 1
 ```
 
+#### Captures
+
+```bash
+cargo run --bin km003c -- capture record --duration 60 --title "charger ↔ phone"
+cargo run --bin km003c -- capture info km003c-1796201394.km003c --pd
+cargo run --bin km003c -- capture export km003c-1796201394.km003c -o power.parquet
+```
+
+`capture record` saves what the meter sends — PD event records, the PD status
+block of every poll and AdcQueue samples (1000 SPS by default) — to a
+`.km003c` file, an [MCAP](https://mcap.dev) file in which the samples and
+status blocks are stored column by column with
+[pco](https://github.com/pcodec/pcodec): about 3 KB/s at 1000 SPS. Nothing is
+decoded or integrated before saving, so a better decoder also reads old
+captures better. All streams use the meter's millisecond clock, so PD
+messages and samples line up without host timestamps. `--trace` adds the
+firmware's PD trace, `--raw` keeps every response whole as well, and
+`--identify` stores the meter's serial number and UUID, which are left out by
+default. A capture that was cut short reads up to its last ten-second block.
+`capture info --pd` prints the decoded PD log; `capture export` writes the
+measurements in the recording schema below.
+
 #### USB PD Capture
 
 ```bash
 cargo run --bin km003c -- pd capture
-cargo run --bin km003c -- pd capture --adc --rate 1000 --adc-output power.csv --duration 60
+cargo run --bin km003c -- pd capture --adc --rate 1000 --duration 60
 cargo run --bin km003c -- pd trace --polls 10
 ```
 
-`pd capture --adc` polls PD messages and AdcQueue together over one USB
-connection. ADC defaults to 50 SPS; `--rate` accepts 2, 10, 50, or 1000.
-`--every N` limits ADC console output without dropping samples from the CSV.
-The CSV includes host capture time, device time relative to the first ADC
-sample, the meter's own time in milliseconds, VBUS, signed current/power, CC and D-line voltages,
-and missing-sample counts. Electrical columns use the units in their names.
-PD timestamps are meter uptime; the extra capture-time labels identify when
-each PD batch and ADC batch reached the host. They are not wire timestamps.
-`--adc-output` refuses to overwrite an existing file and flushes each batch.
-Ctrl+C stops both streams and preserves the measurements already written.
+`pd capture` prints PD messages as they arrive; with `--adc` it polls
+AdcQueue on the same connection and prints every N-th sample (`--every`). Use
+`capture record` to save them.
 
 #### Offline Recordings
 

@@ -47,6 +47,9 @@ httpdate = { version = "1.0.3", optional = true }
 roxmltree = { version = "0.21.2", optional = true }
 sha2 = { version = "0.11.1", optional = true }
 cbc = "0.2.1"
+mcap = { version = "0.26.0", default-features = false, optional = true }
+pco = { version = "1.1.0", optional = true }
+prost = { version = "0.14.6", optional = true }
 percent-encoding = { version = "2.3.2", optional = true }
 
 [features]
@@ -61,13 +64,15 @@ usb-ids = ["dep:usb-ids"]
 # Live recording, offline export and DataFrame conversion. The polars version
 # is part of this feature's API; use the re-exported `km003c_lib::polars`.
 polars = ["dep:polars", "dep:tempfile"]
+# `.km003c` captures: MCAP files of raw responses, AdcQueue columns in pco.
+capture = ["dep:mcap", "dep:pco", "dep:prost"]
 # Front-end preferences saved as JSON.
 preferences = ["serde", "dep:serde_json"]
 # Official-first release catalog, validated archive fallback and platform HTTP.
 firmware-catalog = ["dep:reqwest", "dep:hmac", "dep:sha1", "dep:sha2", "dep:base64", "dep:httpdate", "dep:percent-encoding", "dep:roxmltree", "dep:serde", "dep:serde_json"]
 
 [package.metadata.docs.rs]
-features = ["usbpd", "serde", "polars", "preferences", "firmware-catalog"]
+features = ["usbpd", "serde", "polars", "preferences", "firmware-catalog", "capture"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"], optional = true }
