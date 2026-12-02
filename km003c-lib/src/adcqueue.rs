@@ -35,10 +35,14 @@ pub enum SampleRate {
 }
 
 impl SampleRate {
+    /// Every rate, slowest first, in StartGraph index order.
+    pub const ALL: [Self; 4] = [Self::Sps2, Self::Sps10, Self::Sps50, Self::Sps1000];
+
     /// The device clock that stamps samples ticks once per millisecond.
     const DEVICE_CLOCK_HZ: u32 = 1000;
 
-    const fn sample_count_per_second(self) -> u32 {
+    /// Samples per second.
+    pub const fn hz(self) -> u32 {
         match self {
             Self::Sps2 => 2,
             Self::Sps10 => 10,
@@ -47,14 +51,24 @@ impl SampleRate {
         }
     }
 
+    /// The rate for display, such as `50 SPS`.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sps2 => "2 SPS",
+            Self::Sps10 => "10 SPS",
+            Self::Sps50 => "50 SPS",
+            Self::Sps1000 => "1000 SPS",
+        }
+    }
+
     /// Device time between consecutive samples, in milliseconds.
     pub const fn step_ms(self) -> u32 {
-        Self::DEVICE_CLOCK_HZ / self.sample_count_per_second()
+        Self::DEVICE_CLOCK_HZ / self.hz()
     }
 
     /// Sampling frequency represented as a typed physical quantity.
     pub fn frequency(self) -> Frequency {
-        Frequency::new::<hertz>(f64::from(self.sample_count_per_second()))
+        Frequency::new::<hertz>(f64::from(self.hz()))
     }
 
     /// Frequency of the device clock that stamps samples.
@@ -112,9 +126,9 @@ impl SampleRate {
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl SampleRate {
-    #[getter]
-    fn hz(&self) -> f64 {
-        self.frequency().get::<hertz>()
+    #[getter(hz)]
+    fn py_hz(&self) -> f64 {
+        f64::from(self.hz())
     }
 
     #[getter(index)]
@@ -138,12 +152,7 @@ impl SampleRate {
 
 impl fmt::Display for SampleRate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Sps2 => write!(f, "2 SPS"),
-            Self::Sps10 => write!(f, "10 SPS"),
-            Self::Sps50 => write!(f, "50 SPS"),
-            Self::Sps1000 => write!(f, "1000 SPS"),
-        }
+        f.write_str(self.label())
     }
 }
 

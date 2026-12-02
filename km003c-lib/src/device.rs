@@ -144,9 +144,10 @@ impl fmt::Display for DeviceState {
     }
 }
 
-/// USB device identification constants
-pub const VID: u16 = 0x5FC9; // ChargerLAB vendor ID
-pub const PID: u16 = 0x0063; // KM003C product ID
+/// ChargerLAB's USB vendor ID.
+pub const VID: u16 = 0x5FC9;
+/// The KM003C's USB product ID, in the application and in DFU mode.
+pub const PID: u16 = 0x0063;
 
 /// Interface 0 (Vendor Specific): Bulk transfers, fastest (~0.6ms)
 pub const INTERFACE_VENDOR: u8 = 0;

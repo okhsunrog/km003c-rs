@@ -231,13 +231,7 @@ fn print_metadata_list(metadata: &[LogMetadata], as_json: bool) -> Result {
 }
 
 pub(crate) fn default_output_path(metadata: &LogMetadata, format: OutputFormat) -> PathBuf {
-    let device_filename = metadata.filename_lossy();
-    let filename = Path::new(device_filename.as_ref())
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or("offline-log");
-    PathBuf::from(format!("{filename}.{}", format.extension()))
+    PathBuf::from(format!("{}.{}", metadata.export_stem(), format.extension()))
 }
 
 fn write_json(mut writer: impl Write, log: &OfflineLog) -> Result {
@@ -383,14 +377,14 @@ mod tests {
     }
 
     #[test]
-    fn default_path_preserves_extension_and_drops_device_directories() {
+    fn default_path_names_the_recording_and_drops_device_directories() {
         assert_eq!(
             default_output_path(&metadata(b"A01.d"), OutputFormat::Csv),
-            PathBuf::from("A01.d.csv")
+            PathBuf::from("km003c-A01.csv")
         );
         assert_eq!(
             default_output_path(&metadata(b"../A01.d"), OutputFormat::Json),
-            PathBuf::from("A01.d.json")
+            PathBuf::from("km003c-A01.json")
         );
     }
 

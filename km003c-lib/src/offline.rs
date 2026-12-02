@@ -135,6 +135,29 @@ impl LogMetadata {
         String::from_utf8_lossy(self.filename_bytes())
     }
 
+    /// A file name stem for exports of this recording, such as `km003c-A01`:
+    /// the device file name without directories or its `.d` extension, with
+    /// characters outside `[A-Za-z0-9._-]` replaced by `_`.
+    pub fn export_stem(&self) -> String {
+        let filename = self.filename_lossy();
+        let name = filename.rsplit(['/', '\\']).next().unwrap_or_default();
+        let name = name.strip_suffix(".d").unwrap_or(name);
+        let name: String = name
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
+        match name.trim_matches('.') {
+            "" => "km003c-offline".to_string(),
+            name => format!("km003c-{name}"),
+        }
+    }
+
     /// Whether the recording has stopped and its entry is final.
     pub const fn is_finished(&self) -> bool {
         self.completion_marker == LOG_METADATA_FINISHED
@@ -556,6 +579,22 @@ mod tests {
         assert_eq!(metadata.sample_count, 4);
         assert_eq!(metadata.data_offset, 0x400);
         assert_eq!(metadata.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn export_stems_drop_directories_and_the_device_extension() {
+        let mut metadata = LogMetadata::from_bytes(&hex::decode(CAPTURED_METADATA).unwrap()).unwrap();
+        assert_eq!(metadata.export_stem(), "km003c-A01");
+        for (name, stem) in [
+            (&b"../A02.d"[..], "km003c-A02"),
+            (b"a b\\c?.d", "km003c-c_"),
+            (b"..", "km003c-offline"),
+            (b"", "km003c-offline"),
+        ] {
+            metadata.filename_raw = [0; 16];
+            metadata.filename_raw[..name.len()].copy_from_slice(name);
+            assert_eq!(metadata.export_stem(), stem, "{name:?}");
+        }
     }
 
     #[test]

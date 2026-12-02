@@ -203,10 +203,7 @@ impl Files {
             return FilesUpdate::offline_status("The meter disconnected during the download", false);
         };
         let view = Arc::new(OfflineRecordingView::new(log));
-        let stem = format!(
-            "km003c-{}",
-            sanitize(&view.log.metadata.filename_lossy()).trim_end_matches(".d")
-        );
+        let stem = view.log.metadata.export_stem();
         if let Err(error) = std::fs::create_dir_all(&self.dirs.recordings) {
             self.offline_busy = false;
             return FilesUpdate::offline_status(
@@ -345,22 +342,6 @@ fn file_name(stem: &str, format: RecordingFormat) -> String {
     format!("{stem}-{unix_seconds}.{}", format.extension())
 }
 
-/// A device file name made safe for the local file system.
-fn sanitize(name: &str) -> String {
-    let name = name.rsplit(['/', '\\']).next().unwrap_or(name);
-    let clean = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>();
-    if clean.is_empty() { "offline".to_string() } else { clean }
-}
-
 fn display_name(path: &Path) -> String {
     path.file_name().map_or_else(
         || path.display().to_string(),
@@ -371,13 +352,6 @@ fn display_name(path: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn device_file_names_become_safe_file_names() {
-        assert_eq!(sanitize("A01.d"), "A01.d");
-        assert_eq!(sanitize("../logs/A 01.d"), "A_01.d");
-        assert_eq!(sanitize(""), "offline");
-    }
 
     #[test]
     fn the_catalog_needs_a_connected_meter() {

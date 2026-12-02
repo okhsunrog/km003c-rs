@@ -33,12 +33,6 @@ use files::{Dirs, Files, FilesUpdate};
 
 /// Ring capacity per chart: 4.4 minutes at 1000 SPS, 87 minutes at 50 SPS.
 const CAPACITY: usize = 1 << 18;
-const RATES: [SampleRate; 4] = [
-    SampleRate::Sps2,
-    SampleRate::Sps10,
-    SampleRate::Sps50,
-    SampleRate::Sps1000,
-];
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
 /// PD status arrives with every poll; the CC readout does not need that rate.
@@ -82,16 +76,11 @@ enum UiCommand {
 }
 
 fn rate_hz(rate: SampleRate) -> f32 {
-    match rate {
-        SampleRate::Sps2 => 2.0,
-        SampleRate::Sps10 => 10.0,
-        SampleRate::Sps50 => 50.0,
-        SampleRate::Sps1000 => 1000.0,
-    }
+    rate.hz() as f32
 }
 
 fn rate_index(rate: SampleRate) -> usize {
-    RATES.iter().position(|&r| r == rate).unwrap_or(2)
+    usize::from(rate.index())
 }
 
 fn format_index(format: RecordingFormat) -> i32 {
@@ -139,7 +128,7 @@ fn current_preferences(app: &App, saved: &Preferences) -> Preferences {
         2 => AppearanceTheme::Dark,
         _ => AppearanceTheme::System,
     };
-    if let Some(&rate) = RATES.get(app.get_rate_index().max(0) as usize) {
+    if let Some(&rate) = SampleRate::ALL.get(app.get_rate_index().max(0) as usize) {
         preferences.sample_rate = rate;
     }
     preferences.time_window_seconds = Some(f64::from(app.get_time_window()));
@@ -218,7 +207,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     {
         let session = session.clone();
         app.on_rate_selected(move |index| {
-            if let Some(&rate) = RATES.get(index as usize) {
+            if let Some(&rate) = SampleRate::ALL.get(index as usize) {
                 let _ = session.set_sample_rate(rate);
             }
         });
@@ -229,7 +218,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         app.on_reconnect(move || {
             let rate = weak
                 .upgrade()
-                .and_then(|app| RATES.get(app.get_rate_index().max(0) as usize).copied())
+                .and_then(|app| SampleRate::ALL.get(app.get_rate_index().max(0) as usize).copied())
                 .unwrap_or(initial_rate);
             let _ = session.disconnect();
             let _ = session.connect(rate, USB_RESET);
@@ -742,7 +731,7 @@ impl Pump {
                 update_ui(
                     &self.app,
                     Readout {
-                        status: Some(format!("Streaming at {} SPS", rate_hz(new_rate))),
+                        status: Some(format!("Streaming at {new_rate}")),
                         sample_rate: Some((rate_hz(new_rate), rate_index(new_rate) as i32)),
                         ..Readout::default()
                     },

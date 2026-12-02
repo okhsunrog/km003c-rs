@@ -201,12 +201,12 @@ impl PowerMonitorApp {
             egui::ComboBox::from_id_salt("sample_rate")
                 .selected_text(self.selected_rate.label())
                 .show_ui(ui, |ui| {
-                    for &rate in SampleRateOption::all() {
+                    for rate in SampleRate::ALL {
                         ui.selectable_value(&mut self.selected_rate, rate, rate.label());
                     }
                 });
             if previous != self.selected_rate && (self.device_state.is_some() || self.connection_attempt_in_flight) {
-                let _ = self.session.set_sample_rate(self.selected_rate.to_graph_rate());
+                let _ = self.session.set_sample_rate(self.selected_rate);
             }
         });
     }
