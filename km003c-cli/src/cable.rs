@@ -89,7 +89,9 @@ fn cable_identity(event: &PdEvent) -> Option<CableIdentity> {
     let PdEventData::PdMessage { sop, wire_data } = &event.data else {
         return None;
     };
-    if *sop == 0 {
+    // The cable plug answers on SOP'/SOP''; the meter's own requests there
+    // are never its identity.
+    if *sop == 0 || event.sent_by_meter {
         return None;
     }
     discover_identity_from_wire(*sop, wire_data).map(|ack| CableIdentity { sop: *sop, ack })
@@ -227,6 +229,7 @@ mod tests {
     fn port_partner_answers_are_not_cable_identities() {
         let event = PdEvent {
             timestamp: km003c_lib::uom::si::f64::Time::new::<km003c_lib::uom::si::time::second>(0.0),
+            sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
                 wire_data: hex::decode("8f5141a000ff3e16001800010000b602e90c41480800").unwrap(),

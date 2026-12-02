@@ -13,13 +13,15 @@ use usbpd::protocol_layer::message::extended::chunked::{ChunkResult, ChunkedMess
 use usbpd::protocol_layer::message::header::{ExtendedMessageType, Header, MessageType};
 use usbpd::protocol_layer::message::{Message, ParseError, Payload};
 
-use crate::pd::{CcLine, PdEvent, PdEventData};
+use crate::pd::{CcLine, PdEvent, PdEventData, PdLinkEvent};
 
 /// A semantically decoded USB PD message with its KM003C capture metadata.
 #[derive(Debug, Clone)]
 pub struct DecodedPdMessage {
     pub timestamp: Time,
     pub sop: u8,
+    /// The meter transmitted this message itself rather than receiving it.
+    pub sent_by_meter: bool,
     pub message: Message,
 }
 
@@ -62,9 +64,26 @@ pub struct PdDecodeFailure {
 /// Result of decoding one KM003C PD event.
 #[derive(Debug, Clone)]
 pub enum DecodedPdEvent {
-    Connect { timestamp: Time, cc: CcLine },
-    Disconnect { timestamp: Time, cc: CcLine },
-    DeviceStatus { timestamp: Time, code: u8, raw: Vec<u8> },
+    Connect {
+        timestamp: Time,
+        cc: CcLine,
+    },
+    Disconnect {
+        timestamp: Time,
+        cc: CcLine,
+    },
+    /// A reset, retry or receive error; `sent_by_meter` tells a reset the
+    /// meter sent from one it received.
+    Link {
+        timestamp: Time,
+        sent_by_meter: bool,
+        event: PdLinkEvent,
+    },
+    DeviceStatus {
+        timestamp: Time,
+        code: u8,
+        raw: Vec<u8>,
+    },
     Message(DecodedPdMessage),
     Chunk(PdChunkStatus),
     Error(PdDecodeFailure),
@@ -122,16 +141,30 @@ impl PdSessionDecoder {
                     cc: *cc,
                 }
             }
+            PdEventData::Link(link) => {
+                // A Hard Reset returns both ports to their defaults and ends the
+                // contract; a Cable Reset only resets the cable plugs.
+                if *link == PdLinkEvent::HardReset {
+                    self.reset();
+                }
+                DecodedPdEvent::Link {
+                    timestamp: event.timestamp,
+                    sent_by_meter: event.sent_by_meter,
+                    event: *link,
+                }
+            }
             PdEventData::DeviceStatus { code, raw } => DecodedPdEvent::DeviceStatus {
                 timestamp: event.timestamp,
                 code: *code,
                 raw: raw.clone(),
             },
-            PdEventData::PdMessage { sop, wire_data } => self.decode_message(event.timestamp, *sop, wire_data),
+            PdEventData::PdMessage { sop, wire_data } => {
+                self.decode_message(event.timestamp, *sop, event.sent_by_meter, wire_data)
+            }
         }
     }
 
-    fn decode_message(&mut self, timestamp: Time, sop: u8, wire_data: &[u8]) -> DecodedPdEvent {
+    fn decode_message(&mut self, timestamp: Time, sop: u8, sent_by_meter: bool, wire_data: &[u8]) -> DecodedPdEvent {
         if wire_data.is_empty() {
             return self.failure(timestamp, sop, PdDecodeError::EmptyMessage, wire_data);
         }
@@ -145,6 +178,7 @@ impl PdSessionDecoder {
                 DecodedPdEvent::Message(DecodedPdMessage {
                     timestamp,
                     sop,
+                    sent_by_meter,
                     message,
                 })
             }
@@ -156,6 +190,7 @@ impl PdSessionDecoder {
             }) => self.decode_chunk(
                 timestamp,
                 sop,
+                sent_by_meter,
                 wire_data,
                 ChunkDescriptor {
                     number: chunk_number,
@@ -168,7 +203,14 @@ impl PdSessionDecoder {
         }
     }
 
-    fn decode_chunk(&mut self, timestamp: Time, sop: u8, wire_data: &[u8], chunk: ChunkDescriptor) -> DecodedPdEvent {
+    fn decode_chunk(
+        &mut self,
+        timestamp: Time,
+        sop: u8,
+        sent_by_meter: bool,
+        wire_data: &[u8],
+        chunk: ChunkDescriptor,
+    ) -> DecodedPdEvent {
         if chunk.request {
             return DecodedPdEvent::Chunk(PdChunkStatus {
                 timestamp,
@@ -203,6 +245,7 @@ impl PdSessionDecoder {
                 DecodedPdEvent::Message(DecodedPdMessage {
                     timestamp,
                     sop,
+                    sent_by_meter,
                     message: Message {
                         header,
                         payload: Some(Payload::Extended(payload)),

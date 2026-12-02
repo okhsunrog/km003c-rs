@@ -196,6 +196,7 @@ fn connection_events_reset_semantic_decoder_state() {
 
     let connect = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1_250_000.0),
+        sent_by_meter: false,
         data: PdEventData::Connect { cc: CcLine::Cc1 },
     };
     assert!(matches!(decoder.decode_event(&connect), DecodedPdEvent::Connect { .. }));
@@ -205,6 +206,7 @@ fn connection_events_reset_semantic_decoder_state() {
     assert!(decoder.source_capabilities().is_some());
     let disconnect = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1_250_001.0),
+        sent_by_meter: false,
         data: PdEventData::Disconnect { cc: CcLine::Cc1 },
     };
     assert!(matches!(
@@ -231,6 +233,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
 
     let first = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1.0),
+        sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
             wire_data: chunks[0].clone(),
@@ -249,6 +252,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
 
     let second = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(2.0),
+        sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
             wire_data: chunks[1].clone(),
@@ -268,6 +272,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
 fn reports_short_wire_messages_without_panicking() {
     let event = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1.0),
+        sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
             wire_data: vec![0x01],
@@ -280,4 +285,142 @@ fn reports_short_wire_messages_without_panicking() {
     };
     assert!(failure.error.to_string().contains("expected 2"));
     assert_eq!(failure.wire_data, vec![0x01]);
+}
+
+/// Records from `km003c cable` in eMarker mode, where the meter queries the
+/// cable itself: its Discover Identity and GoodCRC carry flag 0xC0, the cable's
+/// GoodCRC and ACK 0x80. Source: emarker-raw capture, poll 1094.
+const EMARKER_RECORDS: &str = concat!(
+    "36addb0047110000d00c4206",                                 // preamble
+    "cb9cdb0000018f1001a000ff",                                 // meter: Discover Identity on SOP'
+    "879ddb0000018101",                                         // cable: GoodCRC
+    "9b9edb0000018f5141a000ffc220001c0000000010030d0843200845", // cable: Discover Identity ACK
+    "c79fdb0000014100",                                         // meter: GoodCRC
+);
+
+#[test]
+fn marks_records_the_meter_sent() {
+    let stream = PdEventStream::from_bytes(Bytes::from(hex::decode(EMARKER_RECORDS).unwrap())).unwrap();
+    let sent: Vec<bool> = stream.events.iter().map(|event| event.sent_by_meter).collect();
+    assert_eq!(sent, [true, false, false, true]);
+    assert!(
+        stream
+            .events
+            .iter()
+            .all(|event| matches!(event.data, PdEventData::PdMessage { sop: 1, .. }))
+    );
+}
+
+#[cfg(feature = "usbpd")]
+#[test]
+fn log_names_the_meter_as_sender() {
+    let stream = PdEventStream::from_bytes(Bytes::from(hex::decode(EMARKER_RECORDS).unwrap())).unwrap();
+    let mut logger = km003c_lib::PdLogger::new();
+    let summaries: Vec<String> = stream
+        .events
+        .iter()
+        .map(|event| logger.log_event(event).summary())
+        .collect();
+    assert!(
+        summaries[0].contains("SOP1 (sent by meter): Vendor_Defined"),
+        "{}",
+        summaries[0]
+    );
+    assert!(summaries[1].contains("SOP1: GoodCRC"), "{}", summaries[1]);
+    assert!(
+        summaries[3].contains("SOP1 (sent by meter): GoodCRC"),
+        "{}",
+        summaries[3]
+    );
+}
+
+#[test]
+fn parses_link_status_records() {
+    use km003c_lib::{PdLinkEvent, PdReceiveError};
+
+    let records = [
+        "000000000000000000000000", // preamble
+        "451000000004",             // meter sent Hard Reset
+        "051100000004",             // Hard Reset received
+        "051200000005",             // Cable Reset received
+        "451300000096",             // meter retries a transmission
+        "051400000066",             // CRC mismatch
+        "051500000036",             // no SOP* found
+        "0516000000a6",             // unknown error nibble: kept as a raw status
+        "4545d4000022",             // recorded disconnect on CC2
+    ]
+    .concat();
+    let stream = PdEventStream::from_bytes(Bytes::from(hex::decode(records).unwrap())).unwrap();
+    let events: Vec<(bool, &PdEventData)> = stream
+        .events
+        .iter()
+        .map(|event| (event.sent_by_meter, &event.data))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            (true, &PdEventData::Link(PdLinkEvent::HardReset)),
+            (false, &PdEventData::Link(PdLinkEvent::HardReset)),
+            (false, &PdEventData::Link(PdLinkEvent::CableReset)),
+            (true, &PdEventData::Link(PdLinkEvent::TransmitRetry)),
+            (
+                false,
+                &PdEventData::Link(PdLinkEvent::ReceiveError(PdReceiveError::CrcMismatch))
+            ),
+            (
+                false,
+                &PdEventData::Link(PdLinkEvent::ReceiveError(PdReceiveError::NoSop))
+            ),
+            (
+                false,
+                &PdEventData::DeviceStatus {
+                    code: 0xa6,
+                    raw: hex::decode("0516000000a6").unwrap()
+                }
+            ),
+            (true, &PdEventData::Disconnect { cc: CcLine::Cc2 }),
+        ]
+    );
+    assert_milliseconds(stream.events[7].timestamp, 54_341.0);
+    for event in [
+        PdLinkEvent::HardReset,
+        PdLinkEvent::CableReset,
+        PdLinkEvent::TransmitRetry,
+        PdLinkEvent::ReceiveError(PdReceiveError::OutOfSamples),
+    ] {
+        assert_eq!(PdLinkEvent::from_code(event.code()), Some(event));
+    }
+}
+
+#[cfg(feature = "usbpd")]
+#[test]
+fn hard_reset_clears_the_contract_but_cable_reset_does_not() {
+    use km003c_lib::PdLinkEvent;
+
+    let stream = parse_pd_events(
+        "41a90205100000168bfa1200de130000750602009f80fa120000a1632c9101082cd102002cc103002cb10400454106003c21dcc08781fa12000041028b85fa1200008210dc7003238786fa1200002101878afa120000a305878afa1200004104",
+    );
+    let link = |event| PdEvent {
+        timestamp: uom::si::f64::Time::new::<millisecond>(1_250_000.0),
+        sent_by_meter: false,
+        data: PdEventData::Link(event),
+    };
+    let mut decoder = PdSessionDecoder::new();
+    decoder.decode_event(&stream.events[0]);
+    assert!(matches!(
+        decoder.decode_event(&link(PdLinkEvent::CableReset)),
+        DecodedPdEvent::Link {
+            event: PdLinkEvent::CableReset,
+            sent_by_meter: false,
+            ..
+        }
+    ));
+    assert!(decoder.source_capabilities().is_some());
+
+    decoder.decode_event(&link(PdLinkEvent::HardReset));
+    assert!(decoder.source_capabilities().is_none());
+
+    let entry = km003c_lib::PdLogger::new().log_event(&link(PdLinkEvent::HardReset));
+    assert_eq!(entry.category, km003c_lib::PdLogCategory::Reset);
+    assert_eq!(entry.summary(), "[1250.000s] ** HARD RESET **");
 }

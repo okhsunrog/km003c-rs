@@ -26,7 +26,7 @@ use usbpd::protocol_layer::message::header::{
 };
 use usbpd::units::{ElectricCurrent, ElectricPotential, Power};
 
-use crate::pd::{CcLine, PdEvent};
+use crate::pd::{CcLine, PdEvent, PdLinkEvent};
 use crate::pd_decode::{
     DecodedPdEvent, DecodedPdMessage, PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder,
 };
@@ -67,6 +67,8 @@ impl Watts for Power {
 pub enum PdLogCategory {
     Connect,
     Disconnect,
+    /// A Hard Reset or Cable Reset signal.
+    Reset,
     SourceCaps,
     Request,
     Control,
@@ -81,8 +83,11 @@ pub struct PdLogEntry {
     /// Device time of the event.
     pub timestamp_seconds: f64,
     pub category: PdLogCategory,
-    /// SOP type of a wire message; `None` for connection events.
+    /// SOP type of a wire message; `None` for connection and link events.
     pub sop: Option<u8>,
+    /// The meter transmitted this message or reset itself rather than
+    /// receiving it, as in eMarker mode, where it queries the cable.
+    pub sent_by_meter: bool,
     /// What happened, such as `Source_Capabilities` or `Connect`.
     pub title: String,
     /// Header fields of a decoded message: ID and power/data roles.
@@ -92,13 +97,15 @@ pub struct PdLogEntry {
 }
 
 impl PdLogEntry {
-    /// The entry as a single line: `[12.345s] SOP0: Accept (ID=3, Source/Dfp)`.
+    /// The entry as a single line: `[12.345s] SOP0: Accept (ID=3, Source/Dfp)`,
+    /// with `SOP1 (sent by meter)` for a message the meter transmitted.
     pub fn summary(&self) -> String {
         let time = format!("[{:.3}s]", self.timestamp_seconds);
+        let origin = if self.sent_by_meter { " (sent by meter)" } else { "" };
         match (self.sop, &self.header) {
-            (None, _) => format!("{time} ** {} **", self.title.to_uppercase()),
-            (Some(sop), None) => format!("{time} SOP{sop}: {}", self.title),
-            (Some(sop), Some(header)) => format!("{time} SOP{sop}: {} ({header})", self.title),
+            (None, _) => format!("{time} ** {} **{origin}", self.title.to_uppercase()),
+            (Some(sop), None) => format!("{time} SOP{sop}{origin}: {}", self.title),
+            (Some(sop), Some(header)) => format!("{time} SOP{sop}{origin}: {} ({header})", self.title),
         }
     }
 
@@ -134,10 +141,16 @@ impl PdLogger {
         match self.session.decode_event(event) {
             DecodedPdEvent::Connect { timestamp, cc } => connection_entry(timestamp.get::<second>(), true, cc),
             DecodedPdEvent::Disconnect { timestamp, cc } => connection_entry(timestamp.get::<second>(), false, cc),
+            DecodedPdEvent::Link {
+                timestamp,
+                sent_by_meter,
+                event,
+            } => link_entry(timestamp.get::<second>(), sent_by_meter, event),
             DecodedPdEvent::DeviceStatus { timestamp, code, raw } => PdLogEntry {
                 timestamp_seconds: timestamp.get::<second>(),
                 category: PdLogCategory::Diagnostic,
                 sop: None,
+                sent_by_meter: false,
                 title: format!("Device status 0x{code:02X}"),
                 header: None,
                 details: vec![
@@ -199,6 +212,7 @@ impl PdLogger {
             timestamp_seconds: decoded.timestamp.get::<second>(),
             category,
             sop: Some(decoded.sop),
+            sent_by_meter: decoded.sent_by_meter,
             title: message_type_name(message.header.message_type()).to_string(),
             header: Some(format_header(decoded.sop, &message.header)),
             details,
@@ -215,9 +229,37 @@ fn connection_entry(timestamp_seconds: f64, connected: bool, cc: CcLine) -> PdLo
             PdLogCategory::Disconnect
         },
         sop: None,
+        sent_by_meter: false,
         title: if connected { "Connect" } else { "Disconnect" }.to_string(),
         header: None,
         details: vec![format!("{cc} active")],
+    }
+}
+
+fn link_entry(timestamp_seconds: f64, sent_by_meter: bool, event: PdLinkEvent) -> PdLogEntry {
+    let (category, detail) = match event {
+        PdLinkEvent::HardReset | PdLinkEvent::CableReset => (
+            PdLogCategory::Reset,
+            if sent_by_meter {
+                "Sent by the meter"
+            } else {
+                "Received from the bus"
+            },
+        ),
+        PdLinkEvent::TransmitRetry => (
+            PdLogCategory::Error,
+            "The meter got no GoodCRC for its message and sends it again",
+        ),
+        PdLinkEvent::ReceiveError(_) => (PdLogCategory::Error, "The meter could not decode a message on the bus"),
+    };
+    PdLogEntry {
+        timestamp_seconds,
+        category,
+        sop: None,
+        sent_by_meter: sent_by_meter && matches!(event, PdLinkEvent::HardReset | PdLinkEvent::CableReset),
+        title: event.title(),
+        header: None,
+        details: vec![detail.to_string()],
     }
 }
 
@@ -263,6 +305,7 @@ fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
         timestamp_seconds: status.timestamp.get::<second>(),
         category: PdLogCategory::Extended,
         sop: Some(status.sop),
+        sent_by_meter: false,
         title,
         header: None,
         details: Vec::new(),
@@ -274,6 +317,7 @@ fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
         timestamp_seconds: failure.timestamp.get::<second>(),
         category: PdLogCategory::Error,
         sop: Some(failure.sop),
+        sent_by_meter: false,
         title: format!("Parse error: {}", failure.error),
         header: None,
         details: vec![format!("Hex: {:02X?}", failure.wire_data)],
@@ -737,6 +781,7 @@ mod tests {
     fn message(timestamp_ms: f64, wire_hex: &str) -> PdEvent {
         PdEvent {
             timestamp: Time::new::<millisecond>(timestamp_ms),
+            sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
                 wire_data: hex::decode(wire_hex.replace('_', "")).unwrap(),
@@ -781,6 +826,7 @@ mod tests {
     fn connection_events_have_no_sop() {
         let entry = PdLogger::new().log_event(&PdEvent {
             timestamp: Time::new::<millisecond>(2_000.0),
+            sent_by_meter: false,
             data: PdEventData::Connect { cc: CcLine::Cc2 },
         });
 

@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `PdEvent::sent_by_meter` (bit 6 of a PD record's flag) tells what the
+  meter sent from what it received: 0xC0 marks a message it transmitted
+  itself, such as the Discover Identity requests and GoodCRCs of its eMarker
+  module, and 0x45 a status record it generated. The PD log and `pd capture`
+  show `SOP1 (sent by meter)`, and `km003c cable` skips the meter's own
+  requests when looking for the cable's answer.
+- PD status records with events 4, 5 and 6 decode as `PdEventData::Link`
+  (`PdLinkEvent`): Hard Reset and Cable Reset, sent by the meter or received,
+  a transmission the meter retries for want of a GoodCRC (0x96), and the eight
+  receive errors of its PD decoder (`PdReceiveError`), instead of `Device
+  status 0x..`. A Hard Reset clears the decoder state and the shown contract.
+  The PD log gets a `Reset` category with its own colour.
+
 - `AdcQueueSampleRaw::timestamp_ms` and `AdcQueueSample::timestamp_ms` give a
   sample's full device time: the firmware stamps samples with the low 32 bits
   of its millisecond uptime counter, the clock of the PD timestamps, split
@@ -100,6 +113,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `AdcDataSimple::temperature` is an `Option`: `None` when the meter reports
+  raw -32768, which it does while streaming at 1000 SPS and for one sample
+  period after a rate change, where -256 °C used to be shown. Python's
+  `temp_c` returns `None` then.
+- `MeasurementAccumulator` follows the full 32-bit sample time rather than
+  its low 16 bits. A forward step of any size is accepted, rounded to whole
+  sample periods; gaps over 32.8 s advance the timeline but are left out of
+  the charge and energy integrals. A step back of more than 64 periods means
+  the meter clock restarted and begins a new run.
+
 - `usbpd` comes from the `feat/discover-identity` branch of
   `okhsunrog/usbpd` (3.1 plus Discover Identity decoding), and `uom` is now
   `uom-ng` 0.40, the units crate `usbpd` 3 uses. `km003c_lib::uom` re-exports
@@ -128,6 +151,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- The meter re-sends up to 63 AdcQueue samples when a poll drains its ring
+  buffer in the same millisecond a sample is written (46 repeats were seen at
+  1000 SPS). `MeasurementAccumulator` restarted continuity after 8 rejected
+  samples and took the rest as new, so they were plotted twice and counted
+  twice in charge and energy. Every sample at or before the last accepted
+  time is now dropped.
+- A PutData response whose last logical packet still has `next` set, which
+  the firmware sends when a request names an attribute it does not serve, is
+  accepted instead of failing with "Insufficient bytes for extended header".
 
 - PD status records (connect, disconnect, firmware status) carry a full 32-bit
   millisecond timestamp in bytes 1-4. Byte 4, read as reserved, is the top
@@ -174,6 +207,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The source distribution now contains the two license files it names in its
   metadata. PyPI rejects an sdist whose `License-File` entries are missing from
   the archive, which is why 0.4.0 reached PyPI as wheels only.
+
+### Removed
+
+- `Attribute::AdcQueue10k` and Python's `ATT_ADC_QUEUE_10K`. The firmware
+  serves no such attribute: asked for it alone, it answers with no logical
+  packets, and no 10 kSPS rate exists.
 
 ## [0.4.0] - 2026-09-22
 

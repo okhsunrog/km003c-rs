@@ -21,7 +21,6 @@ CMD_STREAMING_AUTH: int
 
 ATT_ADC: int
 ATT_ADC_QUEUE: int
-ATT_ADC_QUEUE_10K: int
 ATT_SETTINGS: int
 ATT_PD_PACKET: int
 ATT_PD_TRACE: int
@@ -64,7 +63,7 @@ class AdcData:
     power_w: float
     vbus_avg_v: float
     ibus_avg_a: float
-    temp_c: float
+    temp_c: float | None
     vdp_v: float
     vdm_v: float
     vdp_avg_v: float

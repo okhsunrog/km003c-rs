@@ -154,10 +154,6 @@ pub enum Attribute {
     None = 0,
     Adc = 0x1,
     AdcQueue = 0x2,
-    /// Named "AttributeAdcQueue10K" in the vendor's PC app, which offers a
-    /// 10 kSPS button but never handles it. Firmware V1.9.9 does not answer it
-    /// and StartGraph accepts rate indexes 0-3 only, so no 10 kSPS mode exists.
-    AdcQueue10k = 0x4,
     Settings = 0x8,
     /// PD protocol data. Response is either 12-byte PdStatus (measurements only)
     /// or longer PdEventStream (12-byte preamble + PD wire events).
@@ -533,8 +529,10 @@ impl TryFrom<Bytes> for RawPacket {
                         payload: logical_payload.to_vec(),
                     });
 
-                    // Check if there are more logical packets
-                    if !has_next {
+                    // The firmware leaves `next` set on the last packet when the
+                    // request named an attribute it doesn't serve, so a chain
+                    // also ends where the bytes do.
+                    if !has_next || payload.is_empty() {
                         break;
                     }
                 }

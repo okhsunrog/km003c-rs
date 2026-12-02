@@ -458,7 +458,6 @@ fn km003c_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Attribute constants (use Into trait)
     m.add("ATT_ADC", u16::from(crate::packet::Attribute::Adc))?;
     m.add("ATT_ADC_QUEUE", u16::from(crate::packet::Attribute::AdcQueue))?;
-    m.add("ATT_ADC_QUEUE_10K", u16::from(crate::packet::Attribute::AdcQueue10k))?;
     m.add("ATT_SETTINGS", u16::from(crate::packet::Attribute::Settings))?;
     m.add("ATT_PD_PACKET", u16::from(crate::packet::Attribute::PdPacket))?;
     m.add("ATT_PD_TRACE", u16::from(crate::packet::Attribute::PdTrace))?;

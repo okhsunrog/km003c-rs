@@ -1,10 +1,10 @@
 //! Continuous measurement stream reconstructed from AdcQueue samples.
 //!
-//! The device timestamps AdcQueue samples with its millisecond uptime counter;
-//! the accumulator follows the counter's low 16 bits, the `sequence` field.
-//! [`MeasurementAccumulator`] turns those samples into a monotonic device-time
-//! series: it rejects duplicate and out-of-order samples, reports gaps, and
-//! integrates charge and energy over device time rather than host time.
+//! The device timestamps AdcQueue samples with its 32-bit millisecond uptime
+//! counter (`marker << 16 | sequence`). [`MeasurementAccumulator`] turns those
+//! samples into a monotonic device-time series: it drops samples the device
+//! sent again, reports gaps, and integrates charge and energy over device time
+//! rather than host time.
 
 use uom::si::electric_current::microampere;
 use uom::si::electric_potential::microvolt;
@@ -16,24 +16,21 @@ use crate::{AdcQueueSample, GraphSampleRate};
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
 const MICROSECONDS_PER_HOUR: f64 = 3_600_000_000.0;
 
-/// How many consecutive rejected samples end a continuity run.
+/// How far back, in sample periods, a sample may lie and still be a repeat.
 ///
-/// The device sequence counter is a 16-bit 1 kHz tick, so it wraps every 65.5
-/// seconds regardless of the sample rate. A long enough stall is therefore
-/// indistinguishable from an out-of-order sample; rather than rejecting every
-/// following sample forever, the accumulator restarts its continuity run.
-const MAX_CONSECUTIVE_REJECTED_SAMPLES: u32 = 8;
+/// The device keeps AdcQueue samples in a 64-slot ring. When a poll drains it
+/// in the same millisecond a sample is written, the next poll sends up to 63
+/// samples starting from the oldest slot, so repeats of already delivered
+/// samples reach back at most 63 periods. A larger backward step means the
+/// device clock started over, as after a reboot.
+const MAX_REPEAT_SAMPLES: u32 = 64;
 
-/// Largest forward sequence delta accepted as a real gap at a given rate.
+/// Longest gap, in milliseconds, bridged by interpolation in the integrals.
 ///
-/// Half of the counter range is the theoretical limit, but a gap can only ever
-/// be a whole number of samples, so the bound is expressed in samples and
-/// converted back to ticks. Keeping it rate-relative stops a 33-second stall at
-/// 2 SPS from being misread as an out-of-order sample.
-fn max_forward_sequence_ticks(rate: GraphSampleRate) -> u16 {
-    let step = rate.sequence_step();
-    (u16::MAX / 2 / step) * step
-}
+/// Past it the samples on either side are too far apart for a straight line to
+/// stand for what flowed between them, so the integrals restart from the next
+/// sample. The timeline still advances by the full gap.
+const MAX_INTERPOLATED_GAP_MS: u32 = 32_767;
 
 /// One accepted AdcQueue sample placed on the device timeline.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -49,12 +46,14 @@ pub struct MeasurementSample {
     pub sample_rate_hz: u16,
     /// Samples the device skipped just before this one.
     pub missing_samples: u16,
-    /// Duration of that gap, bridged by linear interpolation in the integrals.
+    /// Duration of that gap.
     pub gap_duration_us: u64,
+    /// The gap was bridged by linear interpolation in the integrals; longer
+    /// gaps are left out of them.
     pub interpolated: bool,
     pub cumulative_missing_samples: u64,
     pub cumulative_interpolated_duration_us: u64,
-    /// Samples rejected as duplicate or out of order since the previous one.
+    /// Samples dropped as repeats since the previous one.
     pub discarded_sequence_samples: u32,
     pub cumulative_discarded_sequence_samples: u64,
     pub vbus_uv: i64,
@@ -89,7 +88,6 @@ pub struct MeasurementAccumulator {
     cumulative_interpolated_duration_us: u64,
     cumulative_discarded_sequence_samples: u64,
     pending_discarded_sequence_samples: u32,
-    consecutive_rejected_samples: u32,
     charge_twice_ua_us: i128,
     energy_twice_uw_us: i128,
     charge_throughput_twice_ua_us: i128,
@@ -99,56 +97,58 @@ pub struct MeasurementAccumulator {
 
 #[derive(Debug, Clone, Copy)]
 struct PreviousSample {
-    sequence: u16,
+    timestamp_ms: u32,
     current_ua: i64,
     power_uw: i64,
 }
 
 impl MeasurementAccumulator {
-    /// Accept the next sample, or return `None` if its sequence number is a
-    /// duplicate or out of order.
+    /// Accept the next sample, or return `None` if the device already sent it.
+    ///
+    /// A sample at or up to 64 sample periods before the last
+    /// accepted one is a repeat from the device's ring buffer and is dropped.
+    /// A sample further back means the device clock restarted; it starts a new
+    /// continuity run.
     pub fn push(&mut self, sample: AdcQueueSample, rate: GraphSampleRate) -> Option<MeasurementSample> {
         let vbus_uv = sample.vbus.get::<microvolt>().round() as i64;
         let ibus_ua = sample.ibus.get::<microampere>().round() as i64;
         let power_uw = sample.power.get::<microwatt>().round() as i64;
-        let expected_ticks = u64::from(rate.sequence_step());
+        let timestamp_ms = sample.timestamp_ms();
+        let step_ms = u32::from(rate.sequence_step());
 
-        // A single pass over `previous`: reject implausible steps, then use the
-        // accepted delta both for the gap accounting and the integrators.
-        let (missing_samples, delta_us) = match self.previous {
+        // Wrapping differences keep working across the counter's 49.7-day wrap.
+        let mut integrate = self.previous;
+        let (missing_samples, delta_ms) = match self.previous {
             None => (0, 0),
             Some(previous) => {
-                let delta_ticks = sample.sequence.wrapping_sub(previous.sequence);
-                let plausible = delta_ticks != 0
-                    && delta_ticks <= max_forward_sequence_ticks(rate)
-                    && delta_ticks.is_multiple_of(rate.sequence_step());
-
-                if !plausible {
+                let forward_ms = timestamp_ms.wrapping_sub(previous.timestamp_ms);
+                let backward_ms = previous.timestamp_ms.wrapping_sub(timestamp_ms);
+                if forward_ms == 0 || (forward_ms > u32::MAX / 2 && backward_ms <= MAX_REPEAT_SAMPLES * step_ms) {
                     self.cumulative_discarded_sequence_samples =
                         self.cumulative_discarded_sequence_samples.saturating_add(1);
                     self.pending_discarded_sequence_samples = self.pending_discarded_sequence_samples.saturating_add(1);
-                    self.consecutive_rejected_samples = self.consecutive_rejected_samples.saturating_add(1);
-
-                    // The counter wraps every 65.5 s, so a long stall looks
-                    // exactly like an out-of-order sample. Restart continuity
-                    // instead of rejecting every sample from here on.
-                    if self.consecutive_rejected_samples >= MAX_CONSECUTIVE_REJECTED_SAMPLES {
-                        self.previous = None;
-                        self.consecutive_rejected_samples = 0;
-                    }
                     return None;
                 }
-
-                (
-                    rate.missing_samples(previous.sequence, sample.sequence),
-                    u64::from(delta_ticks) * MICROSECONDS_PER_MILLISECOND,
-                )
+                if forward_ms > u32::MAX / 2 {
+                    // The device clock restarted: no gap can be measured.
+                    integrate = None;
+                    (0, 0)
+                } else {
+                    if forward_ms > MAX_INTERPOLATED_GAP_MS {
+                        integrate = None;
+                    }
+                    // Rounded, so a sample a tick off its slot is no gap.
+                    let periods = (forward_ms + step_ms / 2) / step_ms;
+                    let missing = u16::try_from(periods.saturating_sub(1)).unwrap_or(u16::MAX);
+                    (missing, forward_ms)
+                }
             }
         };
-        self.consecutive_rejected_samples = 0;
-        let gap_duration_us = u64::from(missing_samples) * expected_ticks * MICROSECONDS_PER_MILLISECOND;
+        let delta_us = u64::from(delta_ms) * MICROSECONDS_PER_MILLISECOND;
+        let gap_duration_us = u64::from(missing_samples) * u64::from(step_ms) * MICROSECONDS_PER_MILLISECOND;
 
-        if let Some(previous) = self.previous {
+        let interpolated = missing_samples > 0 && integrate.is_some();
+        if let Some(previous) = integrate {
             self.charge_twice_ua_us += (i128::from(previous.current_ua) + i128::from(ibus_ua)) * i128::from(delta_us);
             self.energy_twice_uw_us += (i128::from(previous.power_uw) + i128::from(power_uw)) * i128::from(delta_us);
             self.charge_throughput_twice_ua_us +=
@@ -159,7 +159,9 @@ impl MeasurementAccumulator {
 
         self.elapsed_us += delta_us;
         self.cumulative_missing_samples += u64::from(missing_samples);
-        self.cumulative_interpolated_duration_us += gap_duration_us;
+        if interpolated {
+            self.cumulative_interpolated_duration_us += gap_duration_us;
+        }
 
         let decoded = MeasurementSample {
             elapsed_us: self.elapsed_us,
@@ -169,7 +171,7 @@ impl MeasurementAccumulator {
             sample_rate_hz: rate.frequency().get::<hertz>() as u16,
             missing_samples,
             gap_duration_us,
-            interpolated: missing_samples > 0,
+            interpolated,
             cumulative_missing_samples: self.cumulative_missing_samples,
             cumulative_interpolated_duration_us: self.cumulative_interpolated_duration_us,
             discarded_sequence_samples: self.pending_discarded_sequence_samples,
@@ -188,7 +190,7 @@ impl MeasurementAccumulator {
         };
 
         self.previous = Some(PreviousSample {
-            sequence: sample.sequence,
+            timestamp_ms,
             current_ua: ibus_ua,
             power_uw,
         });
@@ -200,10 +202,9 @@ impl MeasurementAccumulator {
     /// Start a new continuity run, keeping the elapsed time and the integrals.
     ///
     /// Call this when streaming restarts, for example after a rate change: the
-    /// sequence counter of the new stream is unrelated to the old one.
+    /// samples of the new stream are spaced differently.
     pub fn reset_continuity(&mut self) {
         self.previous = None;
-        self.consecutive_rejected_samples = 0;
     }
 
     pub fn reset(&mut self) {
@@ -312,12 +313,13 @@ mod tests {
     use uom::si::electric_potential::volt;
     use uom::si::f64::{ElectricCurrent, ElectricPotential};
 
-    fn sample(sequence: u16, voltage_v: f64, current_a: f64) -> AdcQueueSample {
+    /// A sample at device time `timestamp_ms`.
+    fn sample(timestamp_ms: u32, voltage_v: f64, current_a: f64) -> AdcQueueSample {
         let vbus = ElectricPotential::new::<volt>(voltage_v);
         let ibus = ElectricCurrent::new::<ampere>(current_a);
         AdcQueueSample {
-            sequence,
-            marker: 0x1234,
+            sequence: timestamp_ms as u16,
+            marker: (timestamp_ms >> 16) as u16,
             vbus,
             ibus,
             power: vbus * ibus,
@@ -395,15 +397,29 @@ mod tests {
     }
 
     #[test]
-    fn accepts_sequence_counter_rollover() {
+    fn follows_the_full_32_bit_time_across_the_sequence_rollover() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
-            .push(sample(u16::MAX, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(0x1_FFFF, 5.0, 1.0), GraphSampleRate::Sps1000)
             .unwrap();
-        let after_rollover = accumulator.push(sample(0, 5.0, 1.0), GraphSampleRate::Sps1000).unwrap();
+        let after_rollover = accumulator
+            .push(sample(0x2_0000, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
 
         assert_eq!(after_rollover.elapsed_us, 1_000);
+        assert_eq!((after_rollover.marker, after_rollover.sequence), (2, 0));
         assert_eq!(after_rollover.cumulative_discarded_sequence_samples, 0);
+    }
+
+    #[test]
+    fn follows_the_32_bit_counter_wrap() {
+        let mut accumulator = MeasurementAccumulator::default();
+        accumulator
+            .push(sample(u32::MAX, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
+        let wrapped = accumulator.push(sample(0, 5.0, 1.0), GraphSampleRate::Sps1000).unwrap();
+        assert_eq!(wrapped.elapsed_us, 1_000);
+        assert_eq!(wrapped.missing_samples, 0);
     }
 
     #[test]
@@ -419,35 +435,67 @@ mod tests {
 
         assert_eq!(after_gap.elapsed_us, 32_500_000);
         assert_eq!(after_gap.missing_samples, 64);
+        assert!(after_gap.interpolated);
         assert_eq!(after_gap.cumulative_discarded_sequence_samples, 0);
     }
 
     #[test]
-    fn continuity_restarts_after_a_run_of_rejected_samples() {
-        // Past half the counter range the direction of a step is ambiguous.
-        // Without a restart the accumulator rejected every later sample until
-        // the counter happened to wrap back into the accept window.
+    fn drops_every_repeat_of_a_ring_buffer_race() {
+        // Recorded at 1000 SPS: poll 27630 delivered ...378-...395, then poll
+        // 27631 sent ...350-...412, whose first 46 samples were repeats. The
+        // old 16-bit check restarted continuity after 8 rejections and took
+        // the remaining 38 repeats as new samples.
+        let base = 34_233_000;
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator.push(sample(0, 5.0, 1.0), GraphSampleRate::Sps1000).unwrap();
-
-        for step in 1..=MAX_CONSECUTIVE_REJECTED_SAMPLES {
-            assert!(
-                accumulator
-                    .push(sample(40_000 + step as u16, 5.0, 1.0), GraphSampleRate::Sps1000)
-                    .is_none(),
-                "ambiguous step {step} must be rejected"
-            );
+        for time in base + 378..=base + 395 {
+            accumulator
+                .push(sample(time, 5.0, 1.0), GraphSampleRate::Sps1000)
+                .unwrap();
         }
 
-        let resumed = accumulator
-            .push(sample(50_000, 5.0, 1.0), GraphSampleRate::Sps1000)
+        let accepted: Vec<u32> = (base + 350..=base + 412)
+            .filter_map(|time| accumulator.push(sample(time, 5.0, 1.0), GraphSampleRate::Sps1000))
+            .map(|measurement| u32::from(measurement.marker) << 16 | u32::from(measurement.sequence))
+            .collect();
+
+        assert_eq!(accepted, (base + 396..=base + 412).collect::<Vec<_>>());
+        assert_eq!(accumulator.cumulative_discarded_sequence_samples(), 46);
+    }
+
+    #[test]
+    fn a_device_clock_restart_starts_a_new_run() {
+        let mut accumulator = MeasurementAccumulator::default();
+        accumulator
+            .push(sample(5_000_000, 5.0, 1.0), GraphSampleRate::Sps1000)
             .unwrap();
-        assert_eq!(resumed.missing_samples, 0, "a restarted run reports no false gap");
-        assert_eq!(
-            accumulator.cumulative_discarded_sequence_samples(),
-            u64::from(MAX_CONSECUTIVE_REJECTED_SAMPLES),
-            "rejected samples stay visible in the quality counters"
-        );
+        let restarted = accumulator
+            .push(sample(1_200, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
+
+        assert_eq!(restarted.elapsed_us, 0, "no time is invented across the restart");
+        assert_eq!(restarted.missing_samples, 0);
+        assert_eq!(restarted.charge_uah, 0.0);
+        let next = accumulator
+            .push(sample(1_201, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
+        assert_eq!(next.elapsed_us, 1_000);
+    }
+
+    #[test]
+    fn a_stall_past_the_interpolation_limit_is_not_integrated() {
+        let mut accumulator = MeasurementAccumulator::default();
+        accumulator
+            .push(sample(0, 10.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
+        let after_stall = accumulator
+            .push(sample(60_000, 10.0, 1.0), GraphSampleRate::Sps1000)
+            .unwrap();
+
+        assert_eq!(after_stall.elapsed_us, 60_000_000, "the timeline keeps the real gap");
+        assert_eq!(after_stall.missing_samples, 59_999);
+        assert!(!after_stall.interpolated);
+        assert_eq!(after_stall.cumulative_interpolated_duration_us, 0);
+        assert_eq!(after_stall.charge_uah, 0.0);
     }
 
     #[test]

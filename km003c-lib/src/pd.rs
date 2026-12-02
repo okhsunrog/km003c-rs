@@ -138,6 +138,126 @@ impl std::fmt::Display for CcLine {
     }
 }
 
+/// A receive failure the meter's PD decoder reported: the high nibble of a
+/// status record with event 6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PdReceiveError {
+    /// The captured bit stream had an unusable length.
+    BadCaptureLength,
+    /// A preamble bit time was out of range.
+    PreambleTiming,
+    /// No SOP* ordered set was found.
+    NoSop,
+    /// An ordered set matched no known SOP*, Hard Reset or Cable Reset.
+    UnknownOrderedSet,
+    /// A non-data 4b5b symbol other than EOP appeared inside the message.
+    InvalidSymbol,
+    CrcMismatch,
+    /// The message length disagreed with its header.
+    BadLength,
+    /// The capture ended before the message did.
+    OutOfSamples,
+}
+
+impl PdReceiveError {
+    /// The error a status record's high nibble names, 1 to 8.
+    pub const fn from_nibble(nibble: u8) -> Option<Self> {
+        Some(match nibble {
+            1 => Self::BadCaptureLength,
+            2 => Self::PreambleTiming,
+            3 => Self::NoSop,
+            4 => Self::UnknownOrderedSet,
+            5 => Self::InvalidSymbol,
+            6 => Self::CrcMismatch,
+            7 => Self::BadLength,
+            8 => Self::OutOfSamples,
+            _ => return None,
+        })
+    }
+
+    /// The nibble the firmware writes for this error.
+    pub const fn nibble(self) -> u8 {
+        match self {
+            Self::BadCaptureLength => 1,
+            Self::PreambleTiming => 2,
+            Self::NoSop => 3,
+            Self::UnknownOrderedSet => 4,
+            Self::InvalidSymbol => 5,
+            Self::CrcMismatch => 6,
+            Self::BadLength => 7,
+            Self::OutOfSamples => 8,
+        }
+    }
+}
+
+impl std::fmt::Display for PdReceiveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::BadCaptureLength => "bad capture length",
+            Self::PreambleTiming => "preamble bit time out of range",
+            Self::NoSop => "no SOP* found",
+            Self::UnknownOrderedSet => "unknown ordered set",
+            Self::InvalidSymbol => "invalid symbol before EOP",
+            Self::CrcMismatch => "CRC mismatch",
+            Self::BadLength => "bad message length",
+            Self::OutOfSamples => "ran out of samples",
+        })
+    }
+}
+
+/// A PD link event from a status record: a reset signal, a retried
+/// transmission or a failed reception. Whether the meter sent a reset or saw it
+/// on the bus is the `sent_by_meter` field of its [`PdEvent`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum PdLinkEvent {
+    /// Event 4.
+    HardReset,
+    /// Event 5.
+    CableReset,
+    /// Code 0x96: a message the meter sent got no GoodCRC, so it sends again.
+    TransmitRetry,
+    /// Event 6 with the error in the high nibble.
+    ReceiveError(PdReceiveError),
+}
+
+impl PdLinkEvent {
+    /// The link event a status record's code names, if any.
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match (code & 0x0F, code >> 4) {
+            (PD_EVENT_CODE_HARD_RESET, 0) => Some(Self::HardReset),
+            (PD_EVENT_CODE_CABLE_RESET, 0) => Some(Self::CableReset),
+            (PD_EVENT_CODE_ERROR, PD_EVENT_ERROR_TRANSMIT_RETRY) => Some(Self::TransmitRetry),
+            (PD_EVENT_CODE_ERROR, nibble) => match PdReceiveError::from_nibble(nibble) {
+                Some(error) => Some(Self::ReceiveError(error)),
+                None => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The status record code for this event.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::HardReset => PD_EVENT_CODE_HARD_RESET,
+            Self::CableReset => PD_EVENT_CODE_CABLE_RESET,
+            Self::TransmitRetry => PD_EVENT_ERROR_TRANSMIT_RETRY << 4 | PD_EVENT_CODE_ERROR,
+            Self::ReceiveError(error) => error.nibble() << 4 | PD_EVENT_CODE_ERROR,
+        }
+    }
+
+    /// A short name, such as `Hard Reset` or `Receive error: CRC mismatch`.
+    pub fn title(self) -> String {
+        match self {
+            Self::HardReset => "Hard Reset".to_string(),
+            Self::CableReset => "Cable Reset".to_string(),
+            Self::TransmitRetry => "Transmit retry".to_string(),
+            Self::ReceiveError(error) => format!("Receive error: {error}"),
+        }
+    }
+}
+
 /// Event data types that can appear in PD stream
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdEventData {
@@ -149,6 +269,8 @@ pub enum PdEventData {
     Disconnect {
         cc: CcLine,
     },
+    /// A reset, retry or receive error.
+    Link(PdLinkEvent),
     /// Another firmware status record, not a PD wire message.
     DeviceStatus {
         code: u8,
@@ -181,6 +303,12 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
                 inner.set_item("cc", cc.number())?;
                 dict.set_item("Disconnect", inner)?;
             }
+            Self::Link(event) => {
+                let inner = PyDict::new(py);
+                inner.set_item("code", event.code())?;
+                inner.set_item("title", event.title())?;
+                dict.set_item("Link", inner)?;
+            }
             Self::DeviceStatus { code, raw } => {
                 let inner = PyDict::new(py);
                 inner.set_item("code", code)?;
@@ -203,6 +331,10 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "PdEvent"))]
 pub struct PdEvent {
     pub timestamp: Time,
+    /// Bit 6 of the record's flag: the meter sent this message or reset
+    /// itself, or generated this status record, rather than receiving it from
+    /// the bus.
+    pub sent_by_meter: bool,
     pub data: PdEventData,
 }
 
@@ -254,9 +386,14 @@ impl PdEventStream {
                 let record = &bytes[offset..offset + PD_EVENT_HEADER_SIZE];
                 let timestamp_ms = u32::from_le_bytes([record[1], record[2], record[3], record[4]]);
                 let code = record[5];
-                let data = match (code & 0x0F, CcLine::from_nibble(code >> 4)) {
-                    (PD_EVENT_CODE_CONNECT, Some(cc)) => PdEventData::Connect { cc },
-                    (PD_EVENT_CODE_DISCONNECT, Some(cc)) => PdEventData::Disconnect { cc },
+                let data = match (
+                    code & 0x0F,
+                    CcLine::from_nibble(code >> 4),
+                    PdLinkEvent::from_code(code),
+                ) {
+                    (PD_EVENT_CODE_CONNECT, Some(cc), _) => PdEventData::Connect { cc },
+                    (PD_EVENT_CODE_DISCONNECT, Some(cc), _) => PdEventData::Disconnect { cc },
+                    (_, _, Some(event)) => PdEventData::Link(event),
                     _ => PdEventData::DeviceStatus {
                         code,
                         raw: record.to_vec(),
@@ -264,6 +401,7 @@ impl PdEventStream {
                 };
                 events.push(PdEvent {
                     timestamp: Time::new::<millisecond>(f64::from(timestamp_ms)),
+                    sent_by_meter: size_flag & PD_EVENT_SENT_BY_METER_FLAG != 0,
                     data,
                 });
                 offset += PD_EVENT_HEADER_SIZE;
@@ -308,6 +446,7 @@ impl PdEventStream {
 
             events.push(PdEvent {
                 timestamp: Time::new::<millisecond>(f64::from(timestamp)),
+                sent_by_meter: size_flag & PD_EVENT_SENT_BY_METER_FLAG != 0,
                 data,
             });
         }
@@ -342,6 +481,11 @@ impl PdEvent {
     }
 
     #[getter]
+    fn sent_by_meter(&self) -> bool {
+        self.sent_by_meter
+    }
+
+    #[getter]
     fn data(&self) -> PdEventData {
         self.data.clone()
     }
@@ -355,6 +499,12 @@ impl PdEvent {
             PdEventData::Disconnect { cc } => format!(
                 "PdEvent(timestamp={}ms, type=disconnect, cc={cc})",
                 self.timestamp.get::<millisecond>()
+            ),
+            PdEventData::Link(event) => format!(
+                "PdEvent(timestamp={}ms, type=link, event={}, sent_by_meter={})",
+                self.timestamp.get::<millisecond>(),
+                event.title(),
+                self.sent_by_meter
             ),
             PdEventData::DeviceStatus { code, raw } => format!(
                 "PdEvent(timestamp={}ms, type=device_status, code={code:#04x}, raw={raw:02X?})",

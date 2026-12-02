@@ -81,10 +81,10 @@ pub async fn read(device: &mut KM003C) -> Result {
 
     // Temperature
     println!("\n🌡️  Temperature:");
-    println!(
-        "  Device:      {:>8.1} °C",
-        adc_data.temperature.get::<degree_celsius>()
-    );
+    match adc_data.temperature {
+        Some(temperature) => println!("  Device:      {:>8.1} °C", temperature.get::<degree_celsius>()),
+        None => println!("  Device:      not measured at this sample rate"),
+    }
 
     // USB data lines
     println!("\n🔌 USB Data Lines:");

@@ -651,7 +651,8 @@ impl PowerMonitorApp {
                             PdEventData::Disconnect { .. } => {
                                 self.pd_connection.observe_event(false, Instant::now());
                             }
-                            PdEventData::PdMessage { .. } | PdEventData::DeviceStatus { .. } => {}
+                            PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::DeviceStatus { .. } => {
+                            }
                         }
 
                         let entry = self.pd_decoder.log_event(event);
@@ -1779,6 +1780,7 @@ mod tests {
         .into_iter()
         .map(|hex_data| km003c_lib::PdEvent {
             timestamp: km003c_lib::uom::si::f64::Time::new::<millisecond>(0.0),
+            sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
                 wire_data: hex::decode(hex_data).unwrap(),
