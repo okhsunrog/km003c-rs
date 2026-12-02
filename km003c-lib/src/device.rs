@@ -225,9 +225,7 @@ fn ensure_adcqueue_available(mode: &ConnectionMode) -> Result<(), KMError> {
         ConnectionMode::Basic => Err(KMError::RequiresFullMode {
             operation: "AdcQueue streaming",
         }),
-        ConnectionMode::Full(state) if !state.adcqueue_enabled => Err(KMError::Protocol(
-            "StreamingAuth did not enable AdcQueue streaming".to_string(),
-        )),
+        ConnectionMode::Full(state) if !state.adcqueue_enabled => Err(KMError::AdcQueueNotEnabled),
         ConnectionMode::Full(_) => Ok(()),
     }
 }
@@ -791,9 +789,7 @@ impl KM003C {
         loop {
             let remaining = deadline.saturating_duration_since(crate::runtime::Instant::now());
             if remaining.is_zero() {
-                return Err(KMError::Protocol(
-                    "Timed out waiting for a correlated response".to_string(),
-                ));
+                return Err(KMError::ResponseTimeout);
             }
 
             let response = timeout(remaining, self.read_raw_from_usb()).await??;
@@ -835,10 +831,6 @@ impl KM003C {
     }
 
     fn parse_response(raw_bytes: Vec<u8>, context: ParseContext) -> Result<Packet, KMError> {
-        if raw_bytes.is_empty() {
-            return Err(KMError::Protocol("Received 0 bytes".to_string()));
-        }
-
         let raw_packet = RawPacket::try_from(Bytes::from(raw_bytes))?;
         Packet::from_raw_with_context(raw_packet, context)
     }
@@ -863,6 +855,13 @@ impl KM003C {
             .receive_matching_raw(|bytes| control_response_matches(bytes, id))
             .await?;
         Self::parse_response(raw_bytes, self.parse_context)
+    }
+
+    /// Send a command and wait for the meter to accept it.
+    pub(crate) async fn command_accepted(&mut self, command: Command) -> Result<(), KMError> {
+        let name = command.name();
+        let id = self.send_tracked(command).await?;
+        self.expect_accept(id, name).await
     }
 
     pub(crate) async fn expect_accept(&mut self, id: u8, command: &'static str) -> Result<(), KMError> {
@@ -982,8 +981,7 @@ impl KM003C {
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn enable_pd_monitor(&mut self) -> Result<(), KMError> {
-        let id = self.send_tracked(Command::EnablePdMonitor).await?;
-        self.expect_accept(id, "EnablePdMonitor").await
+        self.command_accepted(Command::EnablePdMonitor).await
     }
 
     /// Send DisablePdMonitor (0x11), clearing the flag
@@ -992,8 +990,7 @@ impl KM003C {
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn disable_pd_monitor(&mut self) -> Result<(), KMError> {
-        let id = self.send_tracked(Command::DisablePdMonitor).await?;
-        self.expect_accept(id, "DisablePdMonitor").await
+        self.command_accepted(Command::DisablePdMonitor).await
     }
 
     /// Internal: Run initialization sequence for vendor interface (Full mode)
@@ -1014,11 +1011,7 @@ impl KM003C {
         const MAX_CONNECT_RETRIES: u8 = 3;
         let mut last_error = None;
         for attempt in 1..=MAX_CONNECT_RETRIES {
-            let result = match self.send_tracked(Command::Connect).await {
-                Ok(id) => self.expect_accept(id, "Connect").await,
-                Err(err) => Err(err),
-            };
-            match result {
+            match self.command_accepted(Command::Connect).await {
                 Ok(()) => {
                     last_error = None;
                     break;
@@ -1041,18 +1034,13 @@ impl KM003C {
         // with a zero-filled credential.
         let data = self
             .read_memory_block(HARDWARE_ID_ADDRESS, HARDWARE_ID_SIZE as u32)
-            .await
-            .map_err(|error| {
-                KMError::Protocol(format!(
-                    "Failed to read HardwareID - required for authentication: {error}"
-                ))
+            .await?;
+        let hardware_id_bytes: [u8; HARDWARE_ID_SIZE] =
+            data.as_slice().try_into().map_err(|_| KMError::WrongLength {
+                what: "HardwareID",
+                expected: HARDWARE_ID_SIZE,
+                actual: data.len(),
             })?;
-        let hardware_id_bytes: [u8; HARDWARE_ID_SIZE] = data.as_slice().try_into().map_err(|_| {
-            KMError::Protocol(format!(
-                "HardwareID read returned {} bytes, expected {HARDWARE_ID_SIZE}",
-                data.len()
-            ))
-        })?;
         let hardware_id = HardwareId::from_bytes(hardware_id_bytes);
 
         // 6. StreamingAuth
@@ -1099,9 +1087,10 @@ impl KM003C {
 
         match Self::parse_response(response, self.parse_context)? {
             Packet::StreamingAuthResponse(result) => Ok(result),
-            other => Err(KMError::Protocol(format!(
-                "Expected StreamingAuthResponse, got {other:?}"
-            ))),
+            other => Err(KMError::UnexpectedResponse {
+                expected: "StreamingAuth response",
+                got: format!("{other:?}"),
+            }),
         }
     }
 
@@ -1156,9 +1145,9 @@ impl KM003C {
     /// StreamingAuth request; it does not write settings or flash memory.
     pub async fn authenticate_calibration(&mut self) -> Result<StreamingAuthResult, KMError> {
         if !self.is_full_mode() {
-            return Err(KMError::Protocol(
-                "Calibration authentication requires the vendor interface".to_string(),
-            ));
+            return Err(KMError::RequiresFullMode {
+                operation: "calibration authentication",
+            });
         }
 
         let preferred = self
@@ -1170,19 +1159,19 @@ impl KM003C {
         } else {
             preferred
         };
-        let credential = AuthCredential::from_bytes(
-            selected
-                .as_slice()
-                .try_into()
-                .map_err(|_| KMError::Protocol("Calibration credential has the wrong length".to_string()))?,
-        );
+        let credential =
+            AuthCredential::from_bytes(selected.as_slice().try_into().map_err(|_| KMError::WrongLength {
+                what: "calibration credential",
+                expected: crate::auth::STREAMING_AUTH_CREDENTIAL_SIZE,
+                actual: selected.len(),
+            })?);
         let result = self.perform_streaming_auth(credential).await?;
 
         if result.auth_level != 2 {
-            return Err(KMError::Protocol(format!(
-                "Calibration authentication returned level {} instead of 2",
-                result.auth_level
-            )));
+            return Err(KMError::AuthLevel {
+                expected: 2,
+                actual: result.auth_level,
+            });
         }
 
         if let ConnectionMode::Full(state) = &mut self.mode {
@@ -1330,8 +1319,7 @@ impl KM003C {
     pub async fn start_graph_mode(&mut self, rate: SampleRate) -> Result<(), KMError> {
         ensure_adcqueue_available(&self.mode)?;
 
-        let id = self.send_tracked(Command::StartGraph { rate }).await?;
-        self.expect_accept(id, "StartGraph").await?;
+        self.command_accepted(Command::StartGraph { rate }).await?;
         self.parse_context.graph_rate = Some(rate);
         Ok(())
     }
@@ -1357,9 +1345,10 @@ impl KM003C {
             Packet::Accept { .. } => {}
             Packet::Reject { .. } => debug!("StopGraph rejected, the device was not streaming"),
             other => {
-                return Err(KMError::Protocol(format!(
-                    "Expected Accept for StopGraph, got {other:?}"
-                )));
+                return Err(KMError::UnexpectedResponse {
+                    expected: "Accept",
+                    got: format!("{other:?}"),
+                });
             }
         }
         self.parse_context.graph_rate = None;

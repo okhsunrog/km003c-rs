@@ -148,7 +148,14 @@ fn context_free_single_sample_requires_an_explicit_rate_for_voltage_conversion()
 #[test]
 fn adcqueue_rejects_trailing_partial_samples() {
     let error = AdcQueueRawData::from_bytes(&[0_u8; 21]).unwrap_err();
-    assert!(error.to_string().contains("multiple of 20"));
+    assert!(matches!(
+        error,
+        km003c_lib::error::KMError::NotAMultiple {
+            unit: 20,
+            actual: 21,
+            ..
+        }
+    ));
 }
 
 #[test]

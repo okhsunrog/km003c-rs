@@ -309,9 +309,8 @@ async fn open_checked(
 async fn connect_application(device: &mut KM003C) -> Result<(), KMError> {
     // Correlated by ID, so a Disconnect left over from an idle earlier
     // session cannot pass for the answer.
-    let id = device.send_tracked(Command::Connect).await?;
     device
-        .expect_accept(id, "Connect")
+        .command_accepted(Command::Connect)
         .await
         .map_err(|_| invalid("application did not accept Connect"))
 }

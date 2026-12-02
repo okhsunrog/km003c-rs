@@ -145,6 +145,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   StreamingAuth and the other host commands) instead of any `Packet`, so a
   reply cannot be sent to the meter. `Packet` stays the wire model for both
   directions; `Command` converts into it.
+- Memory reads report `KMError::MemoryRead(MemoryReadError)` (size limit,
+  address overflow, wrong response size, confirmation echo, magic and CRC);
+  new `AdcQueueNotEnabled`, `AuthLevel`, `ResponseTimeout`,
+  `InvalidPdEventSize`, `PdTraceQueueTooLarge`, `TrailingBytes` and
+  `OfflineLogMismatch` replace the remaining common string errors, and the
+  lossy `From<TryFromSliceError>` is gone.
 - Errors carry structure instead of only text: `Truncated`, `WrongLength`
   and `NotAMultiple` for malformed payloads, `Rejected { command }`,
   `NotReadable { address }`, `UnexpectedResponse`, `MissingPayload` and

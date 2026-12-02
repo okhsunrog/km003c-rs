@@ -256,7 +256,11 @@ impl AdcQueueRawData {
             .map(|sample| {
                 AdcQueueSampleWire::ref_from_bytes(sample)
                     .map(|wire| AdcQueueSampleRaw::from(*wire))
-                    .map_err(|_| crate::error::KMError::InvalidPacket("Failed to parse AdcQueue sample".to_string()))
+                    .map_err(|_| crate::error::KMError::WrongLength {
+                        what: "AdcQueue sample",
+                        expected: Self::SAMPLE_SIZE,
+                        actual: sample.len(),
+                    })
             })
             .collect::<Result<_, _>>()?;
 

@@ -158,7 +158,10 @@ fn rejects_event_size_smaller_than_protocol_offset() {
     payload.extend_from_slice(&[0x04, 0, 0, 0, 0, 0]);
 
     let error = PdEventStream::from_bytes(Bytes::from(payload)).unwrap_err();
-    assert!(error.to_string().contains("Invalid PD event size"));
+    assert!(matches!(
+        error,
+        km003c_lib::error::KMError::InvalidPdEventSize { offset: 12, encoded: 4 }
+    ));
 }
 
 #[cfg(feature = "usbpd")]

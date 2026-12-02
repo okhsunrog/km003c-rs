@@ -424,8 +424,11 @@ impl PdEventStream {
         }
 
         // Parse preamble
-        let preamble_raw = PdStatusRaw::ref_from_bytes(&bytes[..PD_STATUS_SIZE])
-            .map_err(|_| KMError::InvalidPacket("Failed to parse PD preamble".to_string()))?;
+        let preamble_raw = PdStatusRaw::ref_from_bytes(&bytes[..PD_STATUS_SIZE]).map_err(|_| KMError::Truncated {
+            what: "PD event stream preamble",
+            expected: PD_STATUS_SIZE,
+            actual: bytes.len(),
+        })?;
         let preamble = PdStatus::from(*preamble_raw);
 
         let mut events = Vec::new();
@@ -481,12 +484,12 @@ impl PdEventStream {
 
             // Calculate wire data length: wire_len = (size_flag & mask) - offset
             let encoded_size = size_flag & PD_EVENT_SIZE_MASK;
-            let wire_len = encoded_size.checked_sub(PD_EVENT_SIZE_OFFSET).ok_or_else(|| {
-                KMError::InvalidPacket(format!(
-                    "Invalid PD event size at offset {}: encoded size {} is below {}",
-                    offset, encoded_size, PD_EVENT_SIZE_OFFSET
-                ))
-            })? as usize;
+            let wire_len = encoded_size
+                .checked_sub(PD_EVENT_SIZE_OFFSET)
+                .ok_or(KMError::InvalidPdEventSize {
+                    offset,
+                    encoded: encoded_size,
+                })? as usize;
 
             offset += PD_EVENT_HEADER_SIZE;
 

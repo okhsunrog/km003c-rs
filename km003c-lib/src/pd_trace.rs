@@ -152,14 +152,14 @@ impl PdTrace {
     /// Parse the two length-prefixed event queues recorded by the given
     /// firmware generation: 1.x stamps seconds, 2.x milliseconds.
     pub fn from_bytes(bytes: &[u8], layout: FirmwareLayout) -> Result<Self, KMError> {
-        let (state_records, offset) = parse_queue(bytes, 0, "state", layout)?;
-        let (protocol_records, offset) = parse_queue(bytes, offset, "protocol", layout)?;
+        let (state_records, offset) = parse_queue(bytes, 0, layout)?;
+        let (protocol_records, offset) = parse_queue(bytes, offset, layout)?;
 
         if offset != bytes.len() {
-            return Err(KMError::InvalidPacket(format!(
-                "PD trace has {} trailing bytes",
-                bytes.len() - offset
-            )));
+            return Err(KMError::TrailingBytes {
+                what: "PD trace",
+                count: bytes.len() - offset,
+            });
         }
 
         Ok(Self {
@@ -191,7 +191,6 @@ impl PdTrace {
                 code: event.state.into(),
                 timestamp: event.timestamp,
             }),
-            "state",
             self.layout,
         )?;
         append_queue(
@@ -200,7 +199,6 @@ impl PdTrace {
                 code: event.code,
                 timestamp: event.timestamp,
             }),
-            "protocol",
             self.layout,
         )?;
         Ok(bytes)
@@ -274,23 +272,24 @@ impl PdTraceEntry {
 }
 
 pub(crate) fn payload_size(bytes: &[u8]) -> Result<usize, KMError> {
-    let state_size = queue_size(bytes, 0, "state")?;
+    let state_size = queue_size(bytes, 0)?;
     let protocol_offset = 1 + state_size;
-    let protocol_size = queue_size(bytes, protocol_offset, "protocol")?;
+    let protocol_size = queue_size(bytes, protocol_offset)?;
     Ok(protocol_offset + 1 + protocol_size)
 }
 
-fn queue_size(bytes: &[u8], offset: usize, name: &str) -> Result<usize, KMError> {
-    let size = usize::from(*bytes.get(offset).ok_or_else(|| {
-        KMError::InvalidPacket(format!(
-            "PD trace is missing the {name} queue length at offset {offset}"
-        ))
+fn queue_size(bytes: &[u8], offset: usize) -> Result<usize, KMError> {
+    let size = usize::from(*bytes.get(offset).ok_or_else(|| KMError::Truncated {
+        what: "PD trace queue length",
+        expected: offset + 1,
+        actual: bytes.len(),
     })?);
 
     if size > MAX_QUEUE_BYTES {
-        return Err(KMError::InvalidPacket(format!(
-            "PD trace {name} queue is too large: {size} bytes, maximum is {MAX_QUEUE_BYTES}"
-        )));
+        return Err(KMError::PdTraceQueueTooLarge {
+            size,
+            max: MAX_QUEUE_BYTES,
+        });
     }
     if !size.is_multiple_of(TRACE_RECORD_SIZE) {
         return Err(KMError::NotAMultiple {
@@ -332,13 +331,8 @@ fn time_to_stamp(time: DeviceTime, layout: FirmwareLayout) -> u32 {
     }
 }
 
-fn parse_queue(
-    bytes: &[u8],
-    offset: usize,
-    name: &str,
-    layout: FirmwareLayout,
-) -> Result<(Vec<TraceRecord>, usize), KMError> {
-    let size = queue_size(bytes, offset, name)?;
+fn parse_queue(bytes: &[u8], offset: usize, layout: FirmwareLayout) -> Result<(Vec<TraceRecord>, usize), KMError> {
+    let size = queue_size(bytes, offset)?;
     let start = offset + 1;
     let end = start + size;
     let events = bytes[start..end]
@@ -356,17 +350,20 @@ fn parse_queue(
 fn append_queue(
     bytes: &mut Vec<u8>,
     events: impl ExactSizeIterator<Item = TraceRecord>,
-    name: &str,
     layout: FirmwareLayout,
 ) -> Result<(), KMError> {
     let size = events
         .len()
         .checked_mul(TRACE_RECORD_SIZE)
-        .ok_or_else(|| KMError::InvalidPacket(format!("PD trace {name} queue length overflow")))?;
+        .ok_or(KMError::PdTraceQueueTooLarge {
+            size: usize::MAX,
+            max: MAX_QUEUE_BYTES,
+        })?;
     if size > MAX_QUEUE_BYTES {
-        return Err(KMError::InvalidPacket(format!(
-            "PD trace {name} queue is too large: {size} bytes, maximum is {MAX_QUEUE_BYTES}"
-        )));
+        return Err(KMError::PdTraceQueueTooLarge {
+            size,
+            max: MAX_QUEUE_BYTES,
+        });
     }
 
     bytes.push(size as u8);
