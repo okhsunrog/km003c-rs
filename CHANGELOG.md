@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Responses decode by firmware version. `FirmwareVersion` and `ParseContext`
+  (`Packet::from_raw_with_context`, set by `KM003C` from the meter's reported
+  version) pick the layout of the nearest older release checked on a meter;
+  an unknown version gets the newest layout. Firmware 1.8.6, 1.9.5, 1.9.9,
+  2.0.0, 2.0.1, 2.0.5, 2.0.6 and 2.0.7 were installed and probed on HW 2.1:
+  the layout changes between 1.9.9 and 2.0.0. The device logs a warning for
+  an unchecked version. The Python `parse_packet`, `parse_packet_with_graph_rate`
+  and `parse_raw_adc_data` take an optional `firmware` string.
+- `DeviceTime`, the meter's millisecond clock with wrap-aware `since`, is the
+  timestamp of PD status blocks, PD events, decoded PD messages, AdcQueue
+  samples, measurements and PdTrace records.
+- `LogMetadata::checksum` and `checksum_matches`: firmware 2.x stores a CRC-32
+  of the entry in bytes 0x2C-0x2F (formerly part of `reserved_tail`, now
+  `reserved_0x28` plus `checksum`).
+- `PreparedFirmwareUpdate::prepare_without_backup`.
+
 - `Settings` exposes the offline recorder's configuration and the display
   timeouts, read from the firmware's settings accessors: `record_interval`,
   `record_start_threshold`, `record_stop_threshold`, `record_max_samples`,
@@ -118,6 +134,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Firmware installation makes no backup by default, in the CLI and the GUI:
+  official releases can be downloaded again. `--backup PATH` (an unchecked
+  option in the GUI) still saves the installed application first.
+- One `SampleRate` replaces `adc::SampleRate` and `GraphSampleRate`; it is
+  the Python `SampleRate` class too, with `hz`, `index` and `name`.
+- `AdcDataSimple`: `sample_rate` is no longer an `Option` and
+  `sample_rate_raw` is gone (every two-bit index names a rate); the CC2, D+
+  and D- averages moved into `tail: AdcReplyTail`, which is `V1` with those
+  averages or `V2` with the 2.x values, and `tail_raw` keeps bytes 38-43.
+  `AdcDataSimple::decode(raw, layout)` replaces `From<AdcDataRaw>`. Python's
+  `cc2_avg_v`, `vdp_avg_v` and `vdm_avg_v` are `None` on 2.x.
+- `PdTrace::from_bytes` takes the firmware layout and `PdTrace` records it;
+  protocol events keep their raw `code`, and `PdProtocolTraceEventKind`
+  names markers per firmware (`State(code)` replaces `Unknown`).
+  `PdTypeCState::firmware_name` gives the firmware's own state names.
+- `Packet::from_raw_with_graph_rate` is replaced by `from_raw_with_context`.
+
 - Names that described what fields were guessed to be now say what they are:
   - AdcQueue samples carry one `timestamp_ms: u32`, the meter's time,
     instead of `sequence` and `marker`; it is bytes 0-3 of the sample.
@@ -178,6 +211,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- On firmware 2.x the ADC reply's bytes 38-43 were decoded as CC2/D+/D-
+  averages (reading, for example, a 61 V CC2 average), PdTrace millisecond
+  stamps as seconds, and receive markers 0x86/0x87 as unknown states.
+- A Disconnect the meter sends after about 10 s of idling (firmware 2.x) could
+  wait in the endpoint and pass for the answer to the next session's Connect,
+  failing `firmware update` with "application did not accept Connect". Such a
+  Disconnect is now discarded, and the firmware flow correlates Connect by ID.
 
 - `km003c adc stream` printed and counted the AdcQueue samples the meter
   sends a second time. It now drops them, reports how many, and shows each

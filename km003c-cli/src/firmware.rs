@@ -21,7 +21,8 @@ pub enum Command {
     Update {
         #[command(flatten)]
         package: PackageArgs,
-        /// Save the current application here before flashing (required in APP mode).
+        /// Save the installed application here first. Optional: official
+        /// releases can be downloaded again.
         #[arg(long)]
         backup: Option<PathBuf>,
         /// Confirm erasing and flashing the selected meter.
@@ -32,7 +33,8 @@ pub enum Command {
     Install {
         /// Catalog version or build ID. Omit to install the latest release.
         version: Option<String>,
-        /// Save the current application here before flashing (required in APP mode).
+        /// Save the installed application here first. Optional: official
+        /// releases can be downloaded again.
         #[arg(long)]
         backup: Option<PathBuf>,
         /// Confirm erasing and flashing the selected meter.
@@ -122,16 +124,17 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
         println!("Package and device checks passed. No reboot or flash write performed.");
         return Ok(());
     };
-    let prepared = PreparedFirmwareUpdate::prepare(image, selector, progress).await?;
+    let prepared = if backup_path.is_some() {
+        PreparedFirmwareUpdate::prepare(image, selector, progress).await?
+    } else {
+        PreparedFirmwareUpdate::prepare_without_backup(image, selector, progress).await?
+    };
     describe_device(prepared.device(), &prepared.image().metadata().version);
     let installed = prepared
         .install(
             move |backup| async move {
-                let path = backup_path.ok_or_else(|| {
-                    KMError::Protocol(
-                        "--backup PATH is required to preserve the current application before updating".into(),
-                    )
-                })?;
+                // Called only when a backup was read, which needs --backup.
+                let path = backup_path.ok_or_else(|| KMError::Protocol("no --backup path for the backup".into()))?;
                 save_new(&path, backup.data())?;
                 println!("Verified backup saved to {}", path.display());
                 Ok(())

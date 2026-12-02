@@ -36,6 +36,9 @@ pub(super) struct FirmwareUi {
     pub usb_busy: bool,
     pub installing: bool,
     confirm: bool,
+    /// Save the installed application before flashing. Off by default: every
+    /// official release can be downloaded again.
+    save_backup: bool,
     progress: Option<FirmwareInstallProgress>,
     status: String,
 }
@@ -56,6 +59,7 @@ impl Default for FirmwareUi {
             usb_busy: false,
             installing: false,
             confirm: false,
+            save_backup: false,
             progress: None,
             status: "Choose a catalog build or open a .mencrypt file.".into(),
         }
@@ -197,8 +201,11 @@ impl PowerMonitorApp {
         let session = self.reserve_firmware_usb();
         self.firmware.confirm = false;
         self.firmware.installing = true;
-        self.firmware.status = if check.installed.is_some() {
+        let save_backup = self.firmware.save_backup && check.installed.is_some();
+        self.firmware.status = if save_backup {
             "Choose where to save the verified application backup."
+        } else if check.installed.is_some() {
+            "Installing..."
         } else {
             "Installing from DFU recovery mode..."
         }
@@ -206,7 +213,7 @@ impl PowerMonitorApp {
         let tx = self.firmware.start(true);
         km003c_lib::runtime::spawn(async move {
             let _unload_guard = km003c_lib::runtime::UnloadGuard::new();
-            let result = install(image, check, session, tx.clone()).await;
+            let result = install(image, check, save_backup, session, tx.clone()).await;
             let _ = tx.send(Event::Installed(result));
         });
     }
@@ -372,7 +379,10 @@ impl PowerMonitorApp {
                     .as_ref()
                     .is_some_and(|check| check.installed.is_some())
                 {
-                    ui.label("The verified application backup must be saved before flash is erased.");
+                    ui.checkbox(
+                        &mut self.firmware.save_backup,
+                        "Save a backup of the installed firmware first (official releases can be downloaded again)",
+                    );
                 } else {
                     ui.label("The meter is already in DFU. No application backup is available.");
                 }
@@ -445,10 +455,11 @@ fn stage_label(stage: FirmwareInstallStage) -> &'static str {
 async fn install(
     image: Arc<FirmwareImage>,
     check: FirmwareDeviceCheck,
+    save_backup: bool,
     session: Session,
     tx: mpsc::UnboundedSender<Event>,
 ) -> Result<Option<FirmwareInstallResult>, String> {
-    let destination = if let Some(installed) = &check.installed {
+    let destination = if let Some(installed) = check.installed.as_ref().filter(|_| save_backup) {
         let filename = format!(
             "KM003C-{}-{}-{}-{:08X}.bin",
             check.usb.serial_number.as_deref().unwrap_or("backup"),
@@ -467,9 +478,12 @@ async fn install(
     let progress = |value| {
         let _ = tx.send(Event::Progress(value));
     };
-    let prepared = PreparedFirmwareUpdate::prepare((*image).clone(), check.selector.clone(), progress)
-        .await
-        .map_err(|e| e.to_string())?;
+    let prepared = if save_backup {
+        PreparedFirmwareUpdate::prepare((*image).clone(), check.selector.clone(), progress).await
+    } else {
+        PreparedFirmwareUpdate::prepare_without_backup((*image).clone(), check.selector.clone(), progress).await
+    }
+    .map_err(|e| e.to_string())?;
     let actual = prepared.device();
     if actual.installed != check.installed
         || actual.usb.serial_number != check.usb.serial_number

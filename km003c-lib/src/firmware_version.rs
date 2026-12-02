@@ -84,20 +84,29 @@ impl FromStr for FirmwareVersion {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum FirmwareLayout {
-    /// As in firmware 1.9.9: ADC reply bytes 38-43 hold the CC2, D+ and D-
+    /// Firmware up to 1.9.9: ADC reply bytes 38-43 hold the CC2, D+ and D-
     /// averages; PdTrace timestamps are whole seconds and its receive markers
     /// are 0x82/0x83.
     V1,
-    /// As in firmware 2.0.7: ADC reply bytes 39-43 hold other device values;
+    /// Firmware 2.0.0 and later: ADC reply bytes 39-43 hold other device values;
     /// PdTrace timestamps are milliseconds and its receive markers are
     /// 0x86/0x87.
     V2,
 }
 
-/// Releases whose layout was checked against their code and a meter, oldest
-/// first.
-pub const VERIFIED_RELEASES: [(FirmwareVersion, FirmwareLayout); 2] = [
+/// Releases whose layout was checked on a meter (HW 2.1), oldest first: the
+/// ADC reply tail, the GetData mask served without authentication, PdTrace
+/// timestamps and the LogMetadata CRC. 1.9.9 and 2.0.7 were also read in
+/// their disassembly. No public release lies between 1.9.9 and 2.0.0, so the
+/// change happened there.
+pub const VERIFIED_RELEASES: [(FirmwareVersion, FirmwareLayout); 8] = [
+    (FirmwareVersion::new(1, 8, 6), FirmwareLayout::V1),
+    (FirmwareVersion::new(1, 9, 5), FirmwareLayout::V1),
     (FirmwareVersion::new(1, 9, 9), FirmwareLayout::V1),
+    (FirmwareVersion::new(2, 0, 0), FirmwareLayout::V2),
+    (FirmwareVersion::new(2, 0, 1), FirmwareLayout::V2),
+    (FirmwareVersion::new(2, 0, 5), FirmwareLayout::V2),
+    (FirmwareVersion::new(2, 0, 6), FirmwareLayout::V2),
     (FirmwareVersion::new(2, 0, 7), FirmwareLayout::V2),
 ];
 
@@ -172,15 +181,20 @@ mod tests {
         let exact = version("2.0.7").layout();
         assert_eq!((exact.layout, exact.exact), (FirmwareLayout::V2, true));
 
-        // Between the verified releases: the older one.
-        let between = version("2.0.0").layout();
-        assert_eq!(between.layout, FirmwareLayout::V1);
-        assert_eq!(between.reference, version("1.9.9"));
+        // Between verified releases: the older one.
+        let between = version("2.0.3").layout();
+        assert_eq!(between.layout, FirmwareLayout::V2);
+        assert_eq!(between.reference, version("2.0.1"));
         assert!(!between.exact);
+        assert_eq!(version("1.9.7").layout().reference, version("1.9.5"));
+
+        // The change sits between 1.9.9 and 2.0.0.
+        assert_eq!(version("1.9.9").layout().layout, FirmwareLayout::V1);
+        assert_eq!(version("2.0.0").layout().layout, FirmwareLayout::V2);
 
         // Newer than all: the newest. Older than all: the oldest.
         assert_eq!(version("2.1.0").layout().layout, FirmwareLayout::V2);
-        assert_eq!(version("1.8.0").layout().layout, FirmwareLayout::V1);
+        assert_eq!(version("1.7.9").layout().reference, version("1.8.6"));
     }
 
     #[test]

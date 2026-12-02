@@ -178,6 +178,12 @@ fn response_type_matches(bytes: &[u8], packet_type: PacketType) -> bool {
     PacketPeek::from_bytes(bytes).is_some_and(|peek| peek.packet_type == packet_type)
 }
 
+/// A Disconnect from the meter. The host never asks the meter to send one,
+/// so it always ends a session the meter closed on its own.
+fn is_unsolicited_disconnect(bytes: &[u8]) -> bool {
+    PacketPeek::from_bytes(bytes).is_some_and(|peek| peek.packet_type == PacketType::Disconnect)
+}
+
 fn control_response_matches(bytes: &[u8], id: u8) -> bool {
     PacketPeek::from_bytes(bytes).is_some_and(|peek| peek.is_ctrl() && peek.id == id)
 }
@@ -654,7 +660,7 @@ impl KM003C {
     /// `MemoryRead` and `StreamingAuth` need no special casing here: their
     /// vendor header layout is produced by `Packet::to_raw_packet` like every
     /// other command.
-    async fn send_tracked(&mut self, packet: Packet) -> Result<u8, KMError> {
+    pub(crate) async fn send_tracked(&mut self, packet: Packet) -> Result<u8, KMError> {
         let id = self.next_transaction_id();
         let raw_packet = packet.to_raw_packet(id)?;
         self.send_raw_packet(raw_packet).await?;
@@ -775,6 +781,14 @@ impl KM003C {
             }
 
             let response = timeout(remaining, self.read_raw_from_usb()).await??;
+            if is_unsolicited_disconnect(&response) {
+                // The meter ends an idle session on its own (firmware 2.0.7:
+                // after about 10 s without commands). The packet can wait in
+                // the endpoint until the next session reads it, where it would
+                // pass for the reply to a command with the same ID.
+                info!("Discarding the Disconnect the meter sent to end an idle session");
+                continue;
+            }
             if predicate(&response) {
                 return Ok(response);
             }
@@ -835,7 +849,7 @@ impl KM003C {
         Self::parse_response(raw_bytes, self.parse_context)
     }
 
-    async fn expect_accept(&mut self, id: u8, command: &str) -> Result<(), KMError> {
+    pub(crate) async fn expect_accept(&mut self, id: u8, command: &str) -> Result<(), KMError> {
         match self.receive_control_response(id).await? {
             Packet::Accept { .. } => Ok(()),
             Packet::Reject { .. } => Err(KMError::Protocol(format!("{command} was rejected by the device"))),

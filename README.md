@@ -264,8 +264,8 @@ km003c firmware install 2.0.7 --yes
 km003c firmware download 2.0.7 -o KM003C_V2.0.7.mencrypt
 km003c firmware inspect KM003C_V2.0.7.mencrypt
 km003c --serial 007965 firmware check KM003C_V2.0.7.mencrypt
-# Writes flash; requires an explicit backup path when the application is running:
-km003c --serial 007965 firmware update KM003C_V2.0.7.mencrypt --backup current-firmware.bin --yes
+# Writes flash. --backup PATH optionally saves the installed application first:
+km003c --serial 007965 firmware update KM003C_V2.0.7.mencrypt --yes
 ```
 
 `list`, `download` and `inspect` do not access USB. The library tries the official
@@ -280,19 +280,19 @@ pass the build ID printed by `firmware list` in place of the version argument.
 `install` downloads the package in memory and uses the same checks and update
 flow as `update`. It selects the release marked latest by the official catalog;
 when using the archive, it selects the highest numeric version and newest build
-date. Ambiguous latest builds must be selected by ID. As with `update`, include
-`--backup PATH` if installing from the stock application rather than DFU.
+date. Ambiguous latest builds must be selected by ID.
 
 Official Windows applications, manuals and source archives are kept as
 [km003c-resources Release assets](https://github.com/okhsunrog/km003c-resources/releases),
 including complete historical `orig_app` snapshots.
 
 `check` reads device identity without rebooting or writing flash. `update`
-backs up the current application using two matching reads and verifies its
-vectors, identity and CRC, then switches the same
-physical USB port into DFU, writes the package, then reboots and checks the
-complete application by reading it back. If already in DFU, application backup
-is unavailable and `--backup` is not required. A failed transfer leaves DFU
+switches the same physical USB port into DFU, writes the package, then reboots
+and checks the complete application by reading it back. No backup is made by
+default, since every official release can be downloaded again; with
+`--backup PATH` the installed application is first read twice, checked against
+its vectors, identity and CRC, and saved. The GUI offers the same as an
+unchecked option. In DFU there is no application to back up. A failed transfer leaves DFU
 available for a fresh update attempt; data blocks are never retried automatically.
 
 Older and same-version packages use the same update command. The inspected
@@ -304,8 +304,28 @@ it is not a `.mencrypt` package or a complete device/calibration backup.
 Firmware installation is experimental. On hardware 2.1, the complete cycle
 `1.9.9 (2025.9.22) -> 2.0.7 -> original 1.9.9` passed full readback checks;
 the final application matched its original backup and the acquired bootloader
-region was unchanged. Interrupted-update recovery remains untested. See
+region was unchanged. Releases 1.8.6, 1.9.5, 2.0.0, 2.0.1, 2.0.5 and 2.0.6
+were installed and read back on the same meter too. Interrupted-update recovery remains untested. See
 [firmware protocol and hardware validation notes](FIRMWARE.md).
+
+#### Firmware compatibility
+
+Some payloads changed with firmware 2.0.0, so responses decode by the meter's
+firmware version (`ParseContext`). Firmware 2.0.0 and later serve AdcQueue,
+PdTrace and UFCS without StreamingAuth, fill ADC reply bytes 38-43 with other
+values than the CC2/D+/D- averages, stamp PdTrace in milliseconds rather than
+seconds with new marker codes, and append a CRC-32 to LogMetadata entries.
+
+| Firmware | Layout | Checked on a meter (HW 2.1) |
+|----------|--------|-----------------------------|
+| 1.8.6, 1.9.5, 1.9.9 | 1.x | yes |
+| 2.0.0, 2.0.1, 2.0.5, 2.0.6, 2.0.7 | 2.x | yes |
+| other releases | that of the nearest older checked release | no |
+
+An unchecked version decodes like the nearest older checked release, with a
+warning, as behaviour persists until a release changes it. Without a version,
+as for a capture with no metadata, the 2.x layout is assumed. Hardware
+revisions other than 2.1 are untested.
 
 #### GUI Application
 
