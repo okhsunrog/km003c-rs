@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `AdcQueueSampleRaw::timestamp_ms` and `AdcQueueSample::timestamp_ms` give a
+  sample's full device time: the firmware stamps samples with the low 32 bits
+  of its millisecond uptime counter, the clock of the PD timestamps, split
+  into `sequence` (bits 0-15) and `marker` (bits 16-31).
+
 - `km003c cable` waits for the seated cable's Discover Identity answer and
   prints its vendor, product, USB speed, VBUS current and voltage rating,
   latency, termination and EPR capability, as text or `--json`. The meter
@@ -123,6 +128,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- PD status records (connect, disconnect, firmware status) carry a full 32-bit
+  millisecond timestamp in bytes 1-4. Byte 4, read as reserved, is the top
+  byte, so after 4.66 hours of meter uptime connection events were shown
+  hours early. Records whose first byte is 0x05 are recognized as well.
+- The status record code's high nibble is the active CC line, not a firmware
+  generation: `PdEventData::Connect` and `Disconnect` (and the decoded events)
+  now carry a `CcLine`, codes 0x11/0x12 mean CC1 and 0x21/0x22 CC2, and the PD
+  log and `pd capture` show the line. The constants for the old 0x45 and
+  "legacy" codes are replaced by `PD_EVENT_MESSAGE_FLAG` and the
+  `PD_EVENT_CODE_*` nibbles.
+- The ADC reply's sample rate is the low two bits of payload bytes 38-39, the
+  CC2 average in millivolts. Byte 36 was always zero, so `sample_rate` always
+  read 2 SPS, and the rate polluted the CC2 average. Bytes 36-37 are a status
+  word (`status_word`, observed 0x8000), replacing `vendor_flags`.
+- `SampleRate::Sps10000` is gone: firmware V1.9.9 accepts rate indexes 0-3
+  only and does not handle attribute 0x0004.
 
 - Concurrent recording exports use separate temporary files and replace completed
   files atomically, preserving the destination when a write or replacement fails.

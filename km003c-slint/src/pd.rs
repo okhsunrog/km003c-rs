@@ -60,8 +60,8 @@ impl PdState {
             .iter()
             .map(|event| {
                 match event.data {
-                    PdEventData::Connect => self.tracker.observe_event(true, now),
-                    PdEventData::Disconnect => self.tracker.observe_event(false, now),
+                    PdEventData::Connect { .. } => self.tracker.observe_event(true, now),
+                    PdEventData::Disconnect { .. } => self.tracker.observe_event(false, now),
                     PdEventData::PdMessage { .. } | PdEventData::DeviceStatus { .. } => {}
                 }
                 let entry = self.logger.log_event(event);

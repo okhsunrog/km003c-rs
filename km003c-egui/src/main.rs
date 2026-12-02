@@ -645,10 +645,10 @@ impl PowerMonitorApp {
                     self.pd_timeline.invalidate_live();
                     for event in &events {
                         match &event.data {
-                            PdEventData::Connect => {
+                            PdEventData::Connect { .. } => {
                                 self.pd_connection.observe_event(true, Instant::now());
                             }
-                            PdEventData::Disconnect => {
+                            PdEventData::Disconnect { .. } => {
                                 self.pd_connection.observe_event(false, Instant::now());
                             }
                             PdEventData::PdMessage { .. } | PdEventData::DeviceStatus { .. } => {}

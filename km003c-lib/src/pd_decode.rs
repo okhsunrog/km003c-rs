@@ -13,7 +13,7 @@ use usbpd::protocol_layer::message::extended::chunked::{ChunkResult, ChunkedMess
 use usbpd::protocol_layer::message::header::{ExtendedMessageType, Header, MessageType};
 use usbpd::protocol_layer::message::{Message, ParseError, Payload};
 
-use crate::pd::{PdEvent, PdEventData};
+use crate::pd::{CcLine, PdEvent, PdEventData};
 
 /// A semantically decoded USB PD message with its KM003C capture metadata.
 #[derive(Debug, Clone)]
@@ -62,8 +62,8 @@ pub struct PdDecodeFailure {
 /// Result of decoding one KM003C PD event.
 #[derive(Debug, Clone)]
 pub enum DecodedPdEvent {
-    Connect { timestamp: Time },
-    Disconnect { timestamp: Time },
+    Connect { timestamp: Time, cc: CcLine },
+    Disconnect { timestamp: Time, cc: CcLine },
     DeviceStatus { timestamp: Time, code: u8, raw: Vec<u8> },
     Message(DecodedPdMessage),
     Chunk(PdChunkStatus),
@@ -108,16 +108,18 @@ impl PdSessionDecoder {
     /// Decode one KM003C PD event.
     pub fn decode_event(&mut self, event: &PdEvent) -> DecodedPdEvent {
         match &event.data {
-            PdEventData::Connect => {
+            PdEventData::Connect { cc } => {
                 self.reset();
                 DecodedPdEvent::Connect {
                     timestamp: event.timestamp,
+                    cc: *cc,
                 }
             }
-            PdEventData::Disconnect => {
+            PdEventData::Disconnect { cc } => {
                 self.reset();
                 DecodedPdEvent::Disconnect {
                     timestamp: event.timestamp,
+                    cc: *cc,
                 }
             }
             PdEventData::DeviceStatus { code, raw } => DecodedPdEvent::DeviceStatus {

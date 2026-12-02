@@ -27,8 +27,6 @@ pub enum SampleRate {
     Sps50 = 2,
     #[strum(to_string = "1 kSPS")]
     Sps1000 = 3,
-    #[strum(to_string = "10 kSPS")]
-    Sps10000 = 4,
 }
 
 impl SampleRate {
@@ -39,7 +37,6 @@ impl SampleRate {
             Self::Sps10 => 10.0,
             Self::Sps50 => 50.0,
             Self::Sps1000 => 1_000.0,
-            Self::Sps10000 => 10_000.0,
         })
     }
 }
@@ -82,11 +79,14 @@ pub struct AdcDataRaw {
     pub vdp_mv: U16,           // 0.1 millivolts (instantaneous)
     pub vdm_mv: U16,           // 0.1 millivolts (instantaneous)
     pub internal_vdd_raw: U16, // Internal VDD (0.1 millivolts)
-    pub rate_raw: u8,          // Sample rate index
-    pub reserved: u8,          // Vendor flags (observed 128)
-    pub vcc2_avg_raw: U16,     // 1 millivolt (averaged)
-    pub vdp_avg_mv: U16,       // 1 millivolt (averaged)
-    pub vdm_avg_mv: U16,       // 1 millivolt (averaged)
+    /// A firmware status word; the AdcQueue rate setter writes 0x8000 (V1.9.9).
+    /// Its meaning is unknown.
+    pub status_word: U16,
+    /// Averaged CC2 in millivolts. The firmware puts the AdcQueue rate index
+    /// (0-3) in the low two bits, so the voltage has a 4 mV resolution.
+    pub vcc2_avg_and_rate: U16,
+    pub vdp_avg_mv: U16, // 1 millivolt (averaged)
+    pub vdm_avg_mv: U16, // 1 millivolt (averaged)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -129,12 +129,13 @@ pub struct AdcDataSimple {
     // Internal voltage
     pub internal_vdd: ElectricPotential,
 
-    /// Known sample rate, or `None` when the device reports an unknown index.
+    /// The AdcQueue sample rate. The index is two bits wide, so every value
+    /// names a rate; the `Option` remains for API stability.
     pub sample_rate: Option<SampleRate>,
-    /// Original sample-rate index, retained for lossless parsing and serialization.
+    /// The two-bit rate index as sent.
     pub sample_rate_raw: u8,
-    /// Opaque vendor flags preserved from the ADC payload.
-    pub vendor_flags: u8,
+    /// A firmware status word preserved from the payload (observed 0x8000).
+    pub status_word: u16,
 }
 
 impl From<AdcDataRaw> for AdcDataSimple {
@@ -142,7 +143,8 @@ impl From<AdcDataRaw> for AdcDataSimple {
         let vbus = ElectricPotential::new::<microvolt>(f64::from(raw.vbus_uv.get()));
         let ibus = ElectricCurrent::new::<microampere>(f64::from(raw.ibus_ua.get()));
 
-        let sample_rate = SampleRate::try_from(raw.rate_raw).ok();
+        let cc2_average_and_rate = raw.vcc2_avg_and_rate.get();
+        let rate_index = (cc2_average_and_rate & 0b11) as u8;
 
         AdcDataSimple {
             vbus,
@@ -159,11 +161,11 @@ impl From<AdcDataRaw> for AdcDataSimple {
             vdm_average: ElectricPotential::new::<millivolt>(f64::from(raw.vdm_avg_mv.get())),
             cc1: ElectricPotential::new::<millivolt>(f64::from(raw.vcc1_tenth_mv.get()) / 10.0),
             cc2: ElectricPotential::new::<millivolt>(f64::from(raw.vcc2_raw.get()) / 10.0),
-            cc2_average: ElectricPotential::new::<millivolt>(f64::from(raw.vcc2_avg_raw.get())),
+            cc2_average: ElectricPotential::new::<millivolt>(f64::from(cc2_average_and_rate & !0b11)),
             internal_vdd: ElectricPotential::new::<millivolt>(f64::from(raw.internal_vdd_raw.get()) / 10.0),
-            sample_rate,
-            sample_rate_raw: raw.rate_raw,
-            vendor_flags: raw.reserved,
+            sample_rate: SampleRate::try_from(rate_index).ok(),
+            sample_rate_raw: rate_index,
+            status_word: raw.status_word.get(),
         }
     }
 }
@@ -184,10 +186,12 @@ impl From<AdcDataSimple> for AdcDataRaw {
             vdp_mv: U16::new((data.vdp.get::<millivolt>() * 10.0).round() as u16),
             vdm_mv: U16::new((data.vdm.get::<millivolt>() * 10.0).round() as u16),
             internal_vdd_raw: U16::new((data.internal_vdd.get::<millivolt>() * 10.0).round() as u16),
-            rate_raw: data.sample_rate.map_or(data.sample_rate_raw, u8::from),
-            reserved: data.vendor_flags,
-            // Store averaged fields in 1 mV units
-            vcc2_avg_raw: U16::new(data.cc2_average.get::<millivolt>().round() as u16),
+            status_word: U16::new(data.status_word),
+            // Averaged fields are in 1 mV units; CC2's low two bits hold the rate index.
+            vcc2_avg_and_rate: U16::new(
+                (data.cc2_average.get::<millivolt>().round() as u16 & !0b11)
+                    | u16::from(data.sample_rate.map_or(data.sample_rate_raw, u8::from) & 0b11),
+            ),
             vdp_avg_mv: U16::new(data.vdp_average.get::<millivolt>().round() as u16),
             vdm_avg_mv: U16::new(data.vdm_average.get::<millivolt>().round() as u16),
         }
@@ -291,8 +295,8 @@ impl AdcDataSimple {
         self.sample_rate_raw
     }
     #[getter]
-    fn vendor_flags(&self) -> u8 {
-        self.vendor_flags
+    fn status_word(&self) -> u16 {
+        self.status_word
     }
     #[getter]
     fn vbus_uncalibrated_average_raw(&self) -> i32 {

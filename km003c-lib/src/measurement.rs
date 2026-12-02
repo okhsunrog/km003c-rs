@@ -1,6 +1,7 @@
 //! Continuous measurement stream reconstructed from AdcQueue samples.
 //!
-//! The device timestamps AdcQueue samples with a 16-bit 1 kHz sequence counter.
+//! The device timestamps AdcQueue samples with its millisecond uptime counter;
+//! the accumulator follows the counter's low 16 bits, the `sequence` field.
 //! [`MeasurementAccumulator`] turns those samples into a monotonic device-time
 //! series: it rejects duplicate and out-of-order samples, reports gaps, and
 //! integrates charge and energy over device time rather than host time.
@@ -41,7 +42,9 @@ pub struct MeasurementSample {
     pub elapsed_us: u64,
     /// Index among accepted samples.
     pub sample_index: u64,
+    /// Device time in milliseconds, bits 0-15.
     pub sequence: u16,
+    /// Device time in milliseconds, bits 16-31.
     pub marker: u16,
     pub sample_rate_hz: u16,
     /// Samples the device skipped just before this one.
