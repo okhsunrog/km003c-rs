@@ -415,11 +415,11 @@ impl TryFrom<Bytes> for RawPacket {
     fn try_from(mut bytes: Bytes) -> Result<Self, Self::Error> {
         // Check minimum length first to prevent panic in split_to
         if bytes.len() < MAIN_HEADER_SIZE {
-            return Err(KMError::InvalidPacket(format!(
-                "Packet too short for header: expected {}, got {}",
-                MAIN_HEADER_SIZE,
-                bytes.len()
-            )));
+            return Err(KMError::Truncated {
+                what: "packet header",
+                expected: MAIN_HEADER_SIZE,
+                actual: bytes.len(),
+            });
         }
 
         // the first byte contains packet type (7 bits) + header flag bit
@@ -473,11 +473,11 @@ impl TryFrom<Bytes> for RawPacket {
 
                 loop {
                     if payload.len() < EXTENDED_HEADER_SIZE {
-                        return Err(KMError::InvalidPacket(format!(
-                            "Insufficient bytes for extended header: need {}, got {}",
-                            EXTENDED_HEADER_SIZE,
-                            payload.len()
-                        )));
+                        return Err(KMError::Truncated {
+                            what: "extended header",
+                            expected: EXTENDED_HEADER_SIZE,
+                            actual: payload.len(),
+                        });
                     }
 
                     // Parse extended header
@@ -513,11 +513,11 @@ impl TryFrom<Bytes> for RawPacket {
                     } else {
                         // Normal case: take exactly size bytes
                         if payload.len() < payload_size {
-                            return Err(KMError::InvalidPacket(format!(
-                                "Insufficient payload bytes: expected {}, got {}",
-                                payload_size,
-                                payload.len()
-                            )));
+                            return Err(KMError::Truncated {
+                                what: "logical packet payload",
+                                expected: payload_size,
+                                actual: payload.len(),
+                            });
                         }
                         let chunk = payload.slice(..payload_size);
                         payload = payload.slice(payload_size..);

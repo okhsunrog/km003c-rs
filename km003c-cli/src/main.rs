@@ -9,7 +9,7 @@ mod pd;
 use std::process::ExitCode;
 
 use clap::Parser;
-use km003c_lib::{KM003C, Packet};
+use km003c_lib::KM003C;
 
 use cli::{Cli, Command, DebugCommand};
 
@@ -67,7 +67,7 @@ async fn run(args: Cli) -> Result {
             },
         },
     };
-    let disconnect = device.send(Packet::Disconnect).await;
+    let disconnect = device.send(km003c_lib::Command::Disconnect).await;
     result?;
     disconnect?;
     Ok(())

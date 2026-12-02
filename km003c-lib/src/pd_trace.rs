@@ -293,15 +293,18 @@ fn queue_size(bytes: &[u8], offset: usize, name: &str) -> Result<usize, KMError>
         )));
     }
     if !size.is_multiple_of(TRACE_RECORD_SIZE) {
-        return Err(KMError::InvalidPacket(format!(
-            "PD trace {name} queue length must be a multiple of {TRACE_RECORD_SIZE}, got {size}"
-        )));
+        return Err(KMError::NotAMultiple {
+            what: "PD trace queue",
+            unit: TRACE_RECORD_SIZE,
+            actual: size,
+        });
     }
     if bytes.len().saturating_sub(offset + 1) < size {
-        return Err(KMError::InvalidPacket(format!(
-            "PD trace {name} queue is truncated: expected {size} bytes, got {}",
-            bytes.len().saturating_sub(offset + 1)
-        )));
+        return Err(KMError::Truncated {
+            what: "PD trace queue",
+            expected: size,
+            actual: bytes.len().saturating_sub(offset + 1),
+        });
     }
 
     Ok(size)

@@ -142,7 +142,14 @@ fn rejects_incomplete_event_header() {
     payload.push(0x87);
 
     let error = PdEventStream::from_bytes(Bytes::from(payload)).unwrap_err();
-    assert!(error.to_string().contains("Incomplete PD event header"));
+    assert!(matches!(
+        error,
+        km003c_lib::error::KMError::Truncated {
+            what: "PD event record header",
+            expected: 6,
+            actual: 1
+        }
+    ));
 }
 
 #[test]

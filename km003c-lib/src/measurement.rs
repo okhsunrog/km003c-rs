@@ -33,6 +33,11 @@ const MAX_REPEAT_SAMPLES: u32 = 64;
 const MAX_INTERPOLATED_GAP_MS: u32 = 32_767;
 
 /// One accepted AdcQueue sample placed on the device timeline.
+///
+/// Unlike the decoded protocol types, which carry `uom` quantities, this is
+/// the row the recordings and plots consume, so it keeps exact integers in the
+/// units its field names state (`_uv`, `_ua`, `_uw`) and integrates charge and
+/// energy in µAh and µWh.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MeasurementSample {
     /// Device time since the start of the stream.

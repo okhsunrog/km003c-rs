@@ -242,11 +242,11 @@ impl AdcQueueRawData {
     /// Parse a payload losslessly without assigning units to auxiliary counts.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, crate::error::KMError> {
         if !bytes.len().is_multiple_of(Self::SAMPLE_SIZE) {
-            return Err(crate::error::KMError::InvalidPacket(format!(
-                "AdcQueue payload length must be a multiple of {}, got {}",
-                Self::SAMPLE_SIZE,
-                bytes.len()
-            )));
+            return Err(crate::error::KMError::NotAMultiple {
+                what: "AdcQueue payload",
+                unit: Self::SAMPLE_SIZE,
+                actual: bytes.len(),
+            });
         }
 
         let samples = bytes

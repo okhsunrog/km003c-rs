@@ -4,7 +4,7 @@ use super::{
     FirmwareImage, FirmwareMetadata, FirmwareUpdateProgress, FirmwareUsbDevice, FirmwareUsbMode, MAX_IMAGE_BYTES,
     find_firmware_device,
 };
-use crate::{DeviceSelector, KM003C, Packet, auth::DeviceInfo, error::KMError};
+use crate::{Command, DeviceSelector, KM003C, auth::DeviceInfo, error::KMError};
 use std::{future::Future, time::Duration};
 
 /// Identity and committed metadata of an installed application.
@@ -151,7 +151,7 @@ pub async fn check_firmware_device(
 ) -> Result<FirmwareDeviceCheck, KMError> {
     let (mut device, check) = open_checked(image, selector).await?;
     if check.usb.mode == FirmwareUsbMode::Application {
-        device.send(Packet::Disconnect).await?;
+        device.send(Command::Disconnect).await?;
     }
     Ok(check)
 }
@@ -309,7 +309,7 @@ async fn open_checked(
 async fn connect_application(device: &mut KM003C) -> Result<(), KMError> {
     // Correlated by ID, so a Disconnect left over from an idle earlier
     // session cannot pass for the answer.
-    let id = device.send_tracked(Packet::Connect).await?;
+    let id = device.send_tracked(Command::Connect).await?;
     device
         .expect_accept(id, "Connect")
         .await
@@ -398,7 +398,7 @@ impl InstallIo for UsbInstall {
             .take()
             .ok_or_else(|| invalid("application connection missing"))?;
         let actual = app.read_memory_block(0x4000, (size as u32).div_ceil(16) * 16).await?;
-        app.send(Packet::Disconnect).await?;
+        app.send(Command::Disconnect).await?;
         Ok(actual)
     }
 }

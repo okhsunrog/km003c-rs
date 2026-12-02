@@ -88,10 +88,11 @@ pub struct LogMetadata {
 impl LogMetadata {
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KMError> {
         if bytes.len() != LOG_METADATA_SIZE {
-            return Err(KMError::InvalidPacket(format!(
-                "LogMetadata payload must be exactly {LOG_METADATA_SIZE} bytes, got {}",
-                bytes.len()
-            )));
+            return Err(KMError::WrongLength {
+                what: "LogMetadata entry",
+                expected: LOG_METADATA_SIZE,
+                actual: bytes.len(),
+            });
         }
 
         let wire = LogMetadataWire::ref_from_bytes(bytes)
