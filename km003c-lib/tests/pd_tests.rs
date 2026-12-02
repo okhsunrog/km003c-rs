@@ -84,7 +84,7 @@ fn parses_recorded_pd_message_stream() {
             event.data,
             PdEventData::PdMessage {
                 sop: km003c_lib::Sop::from_index(0),
-                wire_data: hex::decode(wire_hex).unwrap(),
+                wire_data: hex::decode(wire_hex).unwrap().into(),
             }
         );
     }
@@ -245,7 +245,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: km003c_lib::Sop::from_index(0),
-            wire_data: chunks[0].clone(),
+            wire_data: chunks[0].clone().into(),
         },
     };
     let DecodedPdEvent::Chunk(status) = decoder.decode_event(&first) else {
@@ -264,7 +264,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: km003c_lib::Sop::from_index(0),
-            wire_data: chunks[1].clone(),
+            wire_data: chunks[1].clone().into(),
         },
     };
     let DecodedPdEvent::Message(message) = decoder.decode_event(&second) else {
@@ -284,7 +284,7 @@ fn reports_short_wire_messages_without_panicking() {
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: km003c_lib::Sop::from_index(0),
-            wire_data: vec![0x01],
+            wire_data: vec![0x01].into(),
         },
     };
     let mut decoder = PdSessionDecoder::new();
@@ -385,7 +385,7 @@ fn parses_link_status_records() {
                 false,
                 &PdEventData::UnknownStatus {
                     code: 0xa6,
-                    raw: hex::decode("0516000000a6").unwrap()
+                    raw: hex::decode("0516000000a6").unwrap().into()
                 }
             ),
             (true, &PdEventData::Disconnect { cc: CcLine::Cc2 }),
@@ -433,4 +433,26 @@ fn hard_reset_clears_the_contract_but_cable_reset_does_not() {
     let entry = km003c_lib::PdLogger::new().log_event(&link(PdLinkEvent::HardReset));
     assert_eq!(entry.category, km003c_lib::PdLogCategory::Reset);
     assert_eq!(entry.summary(), "[1250.000s] ** HARD RESET **");
+}
+
+#[test]
+fn pd_records_share_the_packet_buffer() {
+    // Preamble, then a GoodCRC (2 wire bytes) and an unknown status record.
+    let mut frame = vec![0; 12];
+    frame.extend([0x80 | (5 + 2), 0x10, 0, 0, 0, 0, 0x41, 0x02]);
+    frame.extend([0x45, 0x20, 0, 0, 0, 0x02]);
+    let bytes = Bytes::from(frame);
+    let range = bytes.as_ptr_range();
+
+    let stream = PdEventStream::from_bytes(bytes.clone()).unwrap();
+
+    let PdEventData::PdMessage { wire_data, .. } = &stream.events[0].data else {
+        panic!("expected a PD message");
+    };
+    assert_eq!(wire_data, &[0x41, 0x02][..]);
+    assert!(range.contains(&wire_data.as_ptr()), "the message is sliced, not copied");
+    let PdEventData::UnknownStatus { raw, .. } = &stream.events[1].data else {
+        panic!("expected an unknown status record");
+    };
+    assert!(range.contains(&raw.as_ptr()), "the record is sliced, not copied");
 }

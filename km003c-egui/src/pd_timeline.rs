@@ -1,5 +1,6 @@
 //! The bounded USB PD log and its selectable, optionally paused view.
 use eframe::egui::{self, Align, Color32, FontId, TextEdit, TextStyle, text::LayoutJob};
+use km003c_lib::bytes::Bytes;
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::{DeviceTime, PdLogCategory, PdLogEntry, PdTraceCategory, PdTraceEntry};
 use std::{collections::VecDeque, ops::Deref};
@@ -12,7 +13,7 @@ pub struct PdLogRow {
     pub first_timestamp: DeviceTime,
     pub count: u64,
     /// The record of the latest repeat of a grouped diagnostic.
-    pub latest_raw: Option<Vec<u8>>,
+    pub latest_raw: Option<Bytes>,
 }
 
 impl From<PdLogEntry> for PdLogRow {
@@ -362,7 +363,7 @@ mod tests {
             title: title.to_string(),
             header: None,
             details: Vec::new(),
-            raw: Vec::new(),
+            raw: Bytes::new(),
         };
         let protocol_log = VecDeque::from([
             wire(ControlMessageType::Accept, "Accept").into(),
@@ -412,7 +413,7 @@ mod tests {
             title: "Unknown status record 0x02".into(),
             header: None,
             details: vec![format!("Flags: {:02X}", raw[0]), format!("Raw: {}", format_hex(raw))],
-            raw: raw.to_vec(),
+            raw: Bytes::copy_from_slice(raw),
         }
     }
 
@@ -465,7 +466,7 @@ mod tests {
             title: "Parse error".into(),
             header: None,
             details: vec![format!("Hex: {}", format_hex(raw))],
-            raw: raw.to_vec(),
+            raw: Bytes::copy_from_slice(raw),
         };
         push(&mut log, error(0, &[1, 2]), 10);
         push(&mut log, error(100, &[1, 2]), 10);
@@ -473,7 +474,7 @@ mod tests {
         push(&mut log, error(2_300, &[1, 3]), 10);
         assert_eq!(log.len(), 3, "a repeat after the window starts a new row");
         assert_eq!(log[0].count, 2);
-        assert_eq!(log[1].raw, [1, 3]);
+        assert_eq!(log[1].raw, &[1, 3][..]);
     }
 
     #[test]
@@ -488,7 +489,7 @@ mod tests {
         assert_eq!(log[0].first_timestamp, DeviceTime::from_millis(0));
         assert_eq!(log[0].timestamp, DeviceTime::from_millis(99_900));
         assert_eq!(log[0].latest_raw.as_deref(), Some(&[0x45, 0xE7, 0x03, 0, 0, 0x02][..]));
-        assert_eq!(log[0].raw, [0x45, 0, 0, 0, 0, 0x02]);
+        assert_eq!(log[0].raw, &[0x45, 0, 0, 0, 0, 0x02][..]);
         push(&mut log, diagnostic(100_000, &[0x80, 0x01, 0, 0, 0, 0x02]), 100);
         assert_eq!(log.len(), 2, "different raw payloads must not be lost");
     }

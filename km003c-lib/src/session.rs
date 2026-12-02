@@ -19,6 +19,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::device::{PID, VID};
 use crate::error::KMError;
+use crate::message::PayloadData;
 use crate::packet::{Attribute, AttributeSet};
 use crate::pd::{PdEvent, PdStatus};
 use crate::{
@@ -564,13 +565,24 @@ async fn stream(
             Ok(packet) => {
                 error_count = 0;
 
-                if acquiring
-                    && let Some(queue_data) = packet.get_adc_queue()
-                    && !queue_data.samples.is_empty()
-                {
-                    debug!("Received {} samples", queue_data.samples.len());
+                let mut samples = Vec::new();
+                let mut pd_events = None;
+                let mut pd_status = None;
+                let mut pd_trace = None;
+                for payload in packet.into_payloads() {
+                    match payload {
+                        PayloadData::AdcQueue(queue) if samples.is_empty() => samples = queue.samples,
+                        PayloadData::PdEvents(stream) if pd_events.is_none() => pd_events = Some(stream),
+                        PayloadData::PdStatus(status) if pd_status.is_none() => pd_status = Some(status),
+                        PayloadData::PdTrace(trace) if pd_trace.is_none() => pd_trace = Some(trace),
+                        _ => {}
+                    }
+                }
+
+                if acquiring && !samples.is_empty() {
+                    debug!("Received {} samples", samples.len());
                     last_samples = Instant::now();
-                    if tx.send(SessionEvent::Samples(queue_data.samples.clone())).is_err() {
+                    if tx.send(SessionEvent::Samples(samples)).is_err() {
                         warn!("UI closed, stopping");
                         break;
                     }
@@ -589,17 +601,17 @@ async fn stream(
                     last_samples = Instant::now();
                 }
 
-                if let Some(stream) = packet.get_pd_events() {
+                if let Some(stream) = pd_events {
                     let _ = tx.send(SessionEvent::PdStatusUpdate(stream.preamble));
-                    let _ = tx.send(SessionEvent::PdEvents(stream.events.clone()));
+                    let _ = tx.send(SessionEvent::PdEvents(stream.events));
                 }
-                if let Some(status) = packet.get_pd_status() {
-                    let _ = tx.send(SessionEvent::PdStatusUpdate(*status));
+                if let Some(status) = pd_status {
+                    let _ = tx.send(SessionEvent::PdStatusUpdate(status));
                 }
-                if let Some(trace) = packet.get_pd_trace()
+                if let Some(trace) = pd_trace
                     && (!trace.state_events.is_empty() || !trace.protocol_events.is_empty())
                 {
-                    let _ = tx.send(SessionEvent::PdTrace(trace.clone()));
+                    let _ = tx.send(SessionEvent::PdTrace(trace));
                 }
             }
             Err(e) => {

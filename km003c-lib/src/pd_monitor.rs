@@ -88,7 +88,7 @@ mod tests {
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: Sop::Sop,
-                wire_data: hex::decode(wire_hex).unwrap(),
+                wire_data: hex::decode(wire_hex).unwrap().into(),
             },
         }
     }

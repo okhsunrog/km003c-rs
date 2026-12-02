@@ -92,7 +92,7 @@ pub async fn capture(device: &mut KM003C, args: CaptureArgs) -> Result {
                 if let Some(adc) = adc.as_mut() {
                     adc.observe(&packet, capture_s)?;
                 }
-                if let Some(stream) = KM003C::extract_pd_events(&packet) {
+                if let Some(stream) = packet.get_pd_events() {
                     if args.adc && !stream.events.is_empty() {
                         println!("[capture +{capture_s:.3}s] PD batch");
                     }

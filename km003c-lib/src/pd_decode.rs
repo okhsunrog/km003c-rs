@@ -5,6 +5,7 @@
 //! `usbpd` crate while retaining the source capabilities and extended-message
 //! assembly state needed across events.
 
+use bytes::Bytes;
 use thiserror::Error;
 use usbpd::protocol_layer::message::data::Data;
 use usbpd::protocol_layer::message::data::source_capabilities::SourceCapabilities;
@@ -58,7 +59,7 @@ pub struct PdDecodeFailure {
     pub timestamp: DeviceTime,
     pub sop: Sop,
     pub error: PdDecodeError,
-    pub wire_data: Vec<u8>,
+    pub wire_data: Bytes,
 }
 
 /// Result of decoding one KM003C PD event.
@@ -82,7 +83,7 @@ pub enum DecodedPdEvent {
     UnknownStatus {
         timestamp: DeviceTime,
         code: u8,
-        raw: Vec<u8>,
+        raw: Bytes,
     },
     Message(DecodedPdMessage),
     Chunk(PdChunkStatus),
@@ -169,7 +170,7 @@ impl PdSessionDecoder {
         timestamp: DeviceTime,
         sop: Sop,
         sent_by_meter: bool,
-        wire_data: &[u8],
+        wire_data: &Bytes,
     ) -> DecodedPdEvent {
         if wire_data.is_empty() {
             return self.failure(timestamp, sop, PdDecodeError::EmptyMessage, wire_data);
@@ -214,7 +215,7 @@ impl PdSessionDecoder {
         timestamp: DeviceTime,
         sop: Sop,
         sent_by_meter: bool,
-        wire_data: &[u8],
+        wire_data: &Bytes,
         chunk: ChunkDescriptor,
     ) -> DecodedPdEvent {
         if chunk.request {
@@ -280,12 +281,12 @@ impl PdSessionDecoder {
         }
     }
 
-    fn failure(&self, timestamp: DeviceTime, sop: Sop, error: PdDecodeError, wire_data: &[u8]) -> DecodedPdEvent {
+    fn failure(&self, timestamp: DeviceTime, sop: Sop, error: PdDecodeError, wire_data: &Bytes) -> DecodedPdEvent {
         DecodedPdEvent::Error(PdDecodeFailure {
             timestamp,
             sop,
             error,
-            wire_data: wire_data.to_vec(),
+            wire_data: wire_data.clone(),
         })
     }
 }

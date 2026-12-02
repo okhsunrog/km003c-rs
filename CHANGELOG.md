@@ -147,9 +147,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   returns it.
 - `PdLogEntry::raw` holds the wire message or unknown status record behind an
   entry, and `pd_log::format_hex` prints bytes as `45 34 12`.
+- `Packet::into_payloads` and an `into_*` twin for each `get_*` accessor
+  (`into_pd_events`, `into_settings`, ...) move payloads out of a packet.
 
 ### Changed
 
+- Packet and PD byte fields are `bytes::Bytes` (re-exported as
+  `km003c_lib::bytes`): `RawPacket` and `LogicalPacket` payloads,
+  `PayloadData::Unknown::data`, `PdEventData` `wire_data` and `raw`,
+  `PdDecodeFailure::wire_data` and `PdLogEntry::raw`. Parsing slices them out
+  of the received buffer instead of copying each one, and the session moves
+  samples and PD events out of the packet instead of cloning them. Python
+  still sees `bytes`.
 - `PdContract::observe` takes a `DecodedPdEvent` (as `PdLogger::decode_and_log`
   returns it) and keeps the offered PDOs itself, instead of reading the
   request back out of the log entry's `RDO:` text.
@@ -397,6 +406,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `KM003C::extract_pd_status` and `extract_pd_events`; use
+  `Packet::get_pd_status` and `get_pd_events`.
 - `Attribute::AdcQueue10k` and Python's `ATT_ADC_QUEUE_10K`. The firmware
   serves no such attribute: asked for it alone, it answers with no logical
   packets, and no 10 kSPS rate exists.

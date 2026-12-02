@@ -10,6 +10,7 @@ mod extended;
 mod format;
 mod request;
 
+use bytes::Bytes;
 use usbpd::protocol_layer::message::Payload;
 use usbpd::protocol_layer::message::data::Data;
 use usbpd::protocol_layer::message::extended::Extended;
@@ -87,7 +88,7 @@ pub struct PdLogEntry {
     pub details: Vec<String>,
     /// The bytes behind the entry: a wire message as captured, or the record
     /// of an unknown status event. Empty for connection and link events.
-    pub raw: Vec<u8>,
+    pub raw: Bytes,
 }
 
 impl PdLogEntry {
@@ -119,7 +120,7 @@ impl PdLogEntry {
             title: title.into(),
             header: None,
             details: Vec::new(),
-            raw: Vec::new(),
+            raw: Bytes::new(),
         }
     }
 }
@@ -157,7 +158,7 @@ impl PdLogger {
         entry.raw = match &event.data {
             PdEventData::PdMessage { wire_data, .. } => wire_data.clone(),
             PdEventData::UnknownStatus { raw, .. } => raw.clone(),
-            PdEventData::Connect { .. } | PdEventData::Disconnect { .. } | PdEventData::Link(_) => Vec::new(),
+            PdEventData::Connect { .. } | PdEventData::Disconnect { .. } | PdEventData::Link(_) => Bytes::new(),
         };
         (decoded, entry)
     }
@@ -335,7 +336,7 @@ mod tests {
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: crate::pd::Sop::from_index(0),
-                wire_data: hex::decode(wire_hex.replace('_', "")).unwrap(),
+                wire_data: hex::decode(wire_hex.replace('_', "")).unwrap().into(),
             },
         }
     }
@@ -403,7 +404,9 @@ mod tests {
         let mut bytes = vec![0; crate::constants::PD_STATUS_SIZE];
         bytes.extend(raw);
         let stream = crate::pd::PdEventStream::from_bytes(bytes.into()).unwrap();
-        assert!(matches!(&stream.events[0].data, PdEventData::UnknownStatus { code: 2, raw: saved } if saved == &raw));
+        assert!(
+            matches!(&stream.events[0].data, PdEventData::UnknownStatus { code: 2, raw: saved } if saved[..] == raw)
+        );
         assert_eq!(stream.events[0].timestamp.as_millis(), 4660);
         let mut logger = PdLogger::new();
         logger.log_event(&message(0, SOURCE_CAPS));
@@ -414,7 +417,7 @@ mod tests {
             "the record's first byte, not a timestamp byte"
         );
         assert_eq!(entry.details[1], "Raw: 45 34 12 00 00 02");
-        assert_eq!(entry.raw, raw);
+        assert_eq!(entry.raw, &raw[..]);
         let request = logger.log_event(&message(5_000, REQUEST));
         assert!(request.details[0].contains("Fixed 9V"));
         assert_eq!(logger.log_event(&message(6_000, "")).category, PdLogCategory::Error);
