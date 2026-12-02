@@ -71,6 +71,7 @@ impl Recorder {
         if self.data.len().saturating_add(samples.len()) > MAX_ROWS {
             let message = "Browser recording memory limit reached; saving collected samples".to_string();
             self.interrupted = Some(message.clone());
+            self.request_finish();
             return Err(RecordingError(message));
         }
         for sample in samples {

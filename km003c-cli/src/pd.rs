@@ -406,7 +406,11 @@ fn print_request(request: &data::request::PowerSource, source_caps: Option<&Sour
             let current = request.operating_current().get::<ampere>();
             let max_current = request.max_operating_current().get::<ampere>();
             let position = request.object_position();
-            if let Some(pdo) = source_caps.and_then(|caps| caps.pdos().get(position as usize - 1)) {
+            if let Some(pdo) = source_caps.and_then(|caps| {
+                (position as usize)
+                    .checked_sub(1)
+                    .and_then(|index| caps.pdos().get(index))
+            }) {
                 println!("             RDO: PDO#{position} ({}) @ {current:.1}A", format_pdo(pdo));
             } else {
                 println!("             RDO: PDO#{position} @ {current:.1}A (Max {max_current:.1}A)");
@@ -432,7 +436,11 @@ fn print_request(request: &data::request::PowerSource, source_caps: Option<&Sour
         PowerSource::EprRequest(request) => print_epr_request(request.rdo, &request.pdo),
         PowerSource::Unknown(raw) => {
             let position = raw.object_position();
-            if let Some(pdo) = source_caps.and_then(|caps| caps.pdos().get(position as usize - 1)) {
+            if let Some(pdo) = source_caps.and_then(|caps| {
+                (position as usize)
+                    .checked_sub(1)
+                    .and_then(|index| caps.pdos().get(index))
+            }) {
                 let request = data::request::FixedVariableSupply(raw.0);
                 println!(
                     "             RDO: Requesting PDO#{position} ({}) @ {:.1}A",

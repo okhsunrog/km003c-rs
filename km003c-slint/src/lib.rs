@@ -297,7 +297,13 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         app.on_pd_clear(move || pd_rows.set_vec(Vec::new()));
     }
     app.on_pd_row_toggled(move |index| {
-        let source = visible_rows.unfiltered_row(index as usize);
+        let Ok(index) = usize::try_from(index) else {
+            return;
+        };
+        if index >= visible_rows.row_count() {
+            return;
+        }
+        let source = visible_rows.unfiltered_row(index);
         if let Some(mut row) = pd_rows.row_data(source) {
             row.expanded = !row.expanded;
             pd_rows.set_row_data(source, row);
@@ -434,7 +440,13 @@ fn install_renderer(app: &App, buffers: Buffers) {
                         continue;
                     }
                     rendered = true;
-                    let texture = slint::Image::try_from(output.texture).unwrap();
+                    let texture = match slint::Image::try_from(output.texture) {
+                        Ok(texture) => texture,
+                        Err(error) => {
+                            tracing::warn!("Plot texture could not be wrapped: {error:?}");
+                            continue;
+                        }
+                    };
                     let divisions = output.y_divisions as i32;
                     match chart {
                         0 => {
@@ -458,8 +470,9 @@ fn install_renderer(app: &App, buffers: Buffers) {
                     }
                 }
 
-                // Keep redrawing while live; when paused, stop once settled.
-                if !app.get_paused() || rendered {
+                // Draw again only while the plots change: new samples request
+                // a frame from the readout timer, so an idle window stays idle.
+                if rendered {
                     app.window().request_redraw();
                 }
             }

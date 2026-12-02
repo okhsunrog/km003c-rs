@@ -16,6 +16,20 @@ use num_enum::FromPrimitive;
 use zerocopy::{FromBytes, IntoBytes};
 
 const PD_MONITOR_ENABLED_PARAMETER: u16 = 1;
+/// The extended header's 10-bit size field.
+const MAX_LOGICAL_PAYLOAD: usize = 0x3ff;
+
+/// A logical packet's size field for a payload of `len` bytes.
+fn logical_size(len: usize) -> Result<u16, KMError> {
+    u16::try_from(len)
+        .ok()
+        .filter(|&size| usize::from(size) <= MAX_LOGICAL_PAYLOAD)
+        .ok_or(KMError::FieldOverflow {
+            field: "logical packet size",
+            value: len as u64,
+            max: MAX_LOGICAL_PAYLOAD as u64,
+        })
+}
 const PD_MONITOR_DISABLED_PARAMETER: u16 = 0;
 
 /// Represents parsed payload data from logical packets
@@ -413,11 +427,20 @@ impl Packet {
                             return Err(KMError::UnsupportedSerialization { packet: "AdcQueue" });
                         }
                         PayloadData::AdcQueueRaw(queue) => {
+                            // AdcQueue's chunk field counts the samples and its
+                            // size field is one sample's size.
+                            let count = queue.samples.len();
                             logical_packets.push(LogicalPacket {
                                 attribute: Attribute::AdcQueue,
                                 next: false,
-                                chunk: 0,
-                                size: 20,
+                                chunk: u8::try_from(count).ok().filter(|&n| n <= 0x3f).ok_or(
+                                    KMError::FieldOverflow {
+                                        field: "AdcQueue sample count",
+                                        value: count as u64,
+                                        max: 0x3f,
+                                    },
+                                )?,
+                                size: AdcQueueRawData::SAMPLE_SIZE as u16,
                                 payload: queue.to_bytes(),
                             });
                         }
@@ -455,7 +478,7 @@ impl Packet {
                                 attribute: Attribute::LogMetadata,
                                 next: false,
                                 chunk: 0,
-                                size: payload.len() as u16,
+                                size: logical_size(payload.len())?,
                                 payload,
                             });
                         }
@@ -464,7 +487,7 @@ impl Packet {
                                 attribute,
                                 next: false, // Will be fixed below
                                 chunk: 0,
-                                size: data.len() as u16,
+                                size: logical_size(data.len())?,
                                 payload: data,
                             });
                         }
@@ -488,14 +511,17 @@ impl Packet {
                 let obj_count_words = if logical_packets.is_empty() {
                     0
                 } else {
-                    ((4 + total_size) / 4).saturating_sub(3) as u16
+                    ((4 + total_size) / 4).saturating_sub(3)
                 };
-
                 let header = DataHeader::new()
                     .with_packet_type(PacketType::PutData.into())
-                    .with_reserved_flag(false)
                     .with_id(id)
-                    .with_obj_count_words(obj_count_words);
+                    .with_obj_count_words_checked(u16::try_from(obj_count_words).unwrap_or(u16::MAX))
+                    .map_err(|_| KMError::FieldOverflow {
+                        field: "PutData word count",
+                        value: obj_count_words as u64,
+                        max: 0x3ff,
+                    })?;
 
                 RawPacket::Data {
                     header,
@@ -606,8 +632,9 @@ impl Packet {
                     .with_reserved_flag(false)
                     .with_id(auth::STREAMING_AUTH_RESPONSE_ID)
                     .with_attribute(result.attribute);
-                RawPacket::Ctrl {
-                    header: CtrlHeader::from_bytes(auth_header.into_bytes()),
+                // 0x4C is a data type, so the frame parses back as SimpleData.
+                RawPacket::SimpleData {
+                    header: DataHeader::from_bytes(auth_header.into_bytes()),
                     payload: encrypted_payload.to_vec(),
                 }
             }

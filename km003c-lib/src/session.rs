@@ -240,6 +240,12 @@ pub async fn run(tx: mpsc::UnboundedSender<SessionEvent>, mut cmd_rx: mpsc::Unbo
             SessionCommand::AwaitIdle(reply) => {
                 let _ = reply.send(());
             }
+            SessionCommand::RequestOfflineCatalog | SessionCommand::DownloadOfflineLog(_) => {
+                // A UI waits for an answer to these; never drop them silently.
+                let _ = tx.send(SessionEvent::OfflineOperationFailed(
+                    "the meter is not connected".to_string(),
+                ));
+            }
             command => debug!("Ignoring command while disconnected: {command:?}"),
         }
     }
@@ -331,6 +337,11 @@ async fn discover_and_open(
                     selector = selected;
                 }
                 Some(SessionCommand::SetSampleRate(new_rate)) => rate = new_rate,
+                Some(SessionCommand::RequestOfflineCatalog | SessionCommand::DownloadOfflineLog(_)) => {
+                    let _ = tx.send(SessionEvent::OfflineOperationFailed(
+                        "the meter is not connected yet".to_string(),
+                    ));
+                }
                 Some(_) => {}
             },
             _ = tx.closed() => return None,
@@ -365,7 +376,15 @@ async fn discover_and_open(
 
 /// Report the connected device, or refuse one that cannot stream.
 fn announce(device: KM003C, tx: &mpsc::UnboundedSender<SessionEvent>) -> Option<KM003C> {
-    let state = device.state().expect("device in Full mode");
+    let Some(state) = device.state() else {
+        // The session opens the vendor interface, which always initializes.
+        error!("Connected device has no state");
+        let _ = tx.send(SessionEvent::ConnectionFailed {
+            error: "the meter did not initialize".to_string(),
+            retry_when_present: false,
+        });
+        return None;
+    };
     info!("Connected to {} (FW {})", state.model(), state.firmware_version());
 
     if !state.adcqueue_enabled {

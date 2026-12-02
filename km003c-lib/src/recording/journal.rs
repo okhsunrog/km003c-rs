@@ -22,6 +22,8 @@ use super::{RecordingFormat, RecordingMetadata};
 
 const MAGIC: &[u8; 8] = b"KM3CJRN2";
 pub(crate) const EXTENSION: &str = "km003c-journal";
+/// A journal being created, before it is locked and renamed.
+const PENDING_EXTENSION: &str = "km003c-journal-new";
 
 /// What the journal is recorded for.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,15 +119,21 @@ impl JournalWriter {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let file = File::create_new(&path)?;
+        // Created and locked under a name recovery ignores, then renamed: a
+        // concurrent recovery never sees a journal that is not yet locked.
+        let pending = path.with_extension(PENDING_EXTENSION);
+        let file = File::create_new(&pending)?;
         match file.try_lock() {
             // Some file systems cannot lock; the capture still works.
             Ok(()) | Err(TryLockError::Error(_)) => {}
-            Err(TryLockError::WouldBlock) => unreachable!("the journal was just created"),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, "a new journal is already locked").into());
+            }
         }
         let mut file = BufWriter::new(file);
         file.write_all(&header)?;
         file.flush()?;
+        std::fs::rename(&pending, &path)?;
         Ok(Self {
             file,
             path,

@@ -130,8 +130,25 @@ impl Preferences {
         }
     }
 
+    /// Read `path`. A field this version cannot read, such as an enum value
+    /// from a newer version, keeps its default instead of discarding every
+    /// other setting.
     pub fn try_load(path: &Path) -> Result<Self, PreferencesError> {
-        Ok(serde_json::from_slice(&std::fs::read(path)?)?)
+        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        let serde_json::Value::Object(fields) = stored else {
+            return Ok(serde_json::from_value(stored)?);
+        };
+        let mut merged = serde_json::to_value(Self::default())?;
+        for (key, value) in fields {
+            let mut candidate = merged.clone();
+            candidate[key.as_str()] = value;
+            if serde_json::from_value::<Self>(candidate.clone()).is_ok() {
+                merged = candidate;
+            } else {
+                warn!("Ignoring unreadable preference {key:?}");
+            }
+        }
+        Ok(serde_json::from_value(merged)?)
     }
 
     /// Write `path`, creating its directory. The file is replaced whole, so a
@@ -141,8 +158,15 @@ impl Preferences {
             std::fs::create_dir_all(parent)?;
         }
         let mut partial = path.as_os_str().to_os_string();
-        partial.push(".partial");
-        std::fs::write(&partial, serde_json::to_vec_pretty(self)?)?;
+        partial.push(format!(".{}.partial", std::process::id()));
+        {
+            use std::io::Write;
+            let mut file = std::fs::File::create(&partial)?;
+            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            // On disk before the rename, so a power loss cannot leave an
+            // empty file under the real name.
+            file.sync_all()?;
+        }
         std::fs::rename(&partial, path)?;
         Ok(())
     }
@@ -199,6 +223,22 @@ mod tests {
 
         assert_eq!(preferences.sample_rate, SampleRate::Sps10);
         assert_eq!(preferences.plot_metrics, Preferences::default().plot_metrics);
+    }
+
+    #[test]
+    fn one_unreadable_field_keeps_the_others() {
+        let path = std::env::temp_dir().join(format!("km003c-newer-preferences-{}.json", std::process::id()));
+        std::fs::write(
+            &path,
+            r#"{"sample_rate": "Sps10", "theme": "AddedLater", "pd_hide_good_crc": false}"#,
+        )
+        .unwrap();
+
+        let preferences = Preferences::try_load(&path).unwrap();
+        assert_eq!(preferences.sample_rate, SampleRate::Sps10);
+        assert_eq!(preferences.theme, Preferences::default().theme);
+        assert!(!preferences.pd_hide_good_crc);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

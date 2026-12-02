@@ -656,7 +656,18 @@ impl KM003C {
     ///
     /// This is a low-level protocol-research API. Prefer command-specific methods
     /// such as [`Self::request_data`] and [`Self::read_memory_block`] for normal use.
+    ///
+    /// StartGraph and StopGraph update the rate used to decode AdcQueue, as
+    /// the dedicated methods do, and MemoryRead is refused while streaming.
     pub async fn send(&mut self, command: Command) -> Result<(), KMError> {
+        match &command {
+            Command::MemoryRead { .. } if self.parse_context.graph_rate.is_some() => {
+                return Err(KMError::StreamingActive);
+            }
+            Command::StartGraph { rate } => self.parse_context.graph_rate = Some(*rate),
+            Command::StopGraph => self.parse_context.graph_rate = None,
+            _ => {}
+        }
         self.send_tracked(command).await.map(|_| ())
     }
 
@@ -1003,15 +1014,16 @@ impl KM003C {
         const MAX_CONNECT_RETRIES: u8 = 3;
         let mut last_error = None;
         for attempt in 1..=MAX_CONNECT_RETRIES {
-            match self.send_tracked(Command::Connect).await {
-                Err(err) => last_error = Some(format!("Connect send failed: {err:?}")),
-                Ok(id) => match self.expect_accept(id, "Connect").await {
-                    Ok(()) => {
-                        last_error = None;
-                        break;
-                    }
-                    Err(err) => last_error = Some(format!("Connect receive failed: {err:?}")),
-                },
+            let result = match self.send_tracked(Command::Connect).await {
+                Ok(id) => self.expect_accept(id, "Connect").await,
+                Err(err) => Err(err),
+            };
+            match result {
+                Ok(()) => {
+                    last_error = None;
+                    break;
+                }
+                Err(err) => last_error = Some(err),
             }
             if attempt < MAX_CONNECT_RETRIES {
                 debug!("Connect attempt {} failed, retrying...", attempt);
@@ -1019,10 +1031,11 @@ impl KM003C {
             }
         }
         if let Some(err) = last_error {
-            return Err(KMError::Protocol(err));
+            return Err(err);
         }
 
-        let info = self.read_device_info_blocks().await;
+        // Identity is informative; authentication below decides success.
+        let info = self.read_device_info_blocks().await.unwrap_or_default();
 
         // 5. Read HardwareID. A short read must fail rather than authenticate
         // with a zero-filled credential.
@@ -1197,11 +1210,7 @@ impl KM003C {
     /// mode is active returns an error instead of corrupting the read.
     pub async fn read_memory_block(&mut self, address: u32, size: u32) -> Result<Vec<u8>, KMError> {
         if self.parse_context.graph_rate.is_some() {
-            return Err(KMError::Protocol(
-                "Device memory cannot be read while AdcQueue streaming is active; \
-                 call stop_graph_mode() first"
-                    .to_string(),
-            ));
+            return Err(KMError::StreamingActive);
         }
 
         crate::memory::read(self, address, size).await
@@ -1227,28 +1236,35 @@ impl KM003C {
     /// # Ok(())
     /// # }
     /// ```
+    ///
+    /// Fails only when none of the three blocks can be read; a block that
+    /// fails alone leaves its fields empty and is logged.
     pub async fn get_device_info(&mut self) -> Result<crate::auth::DeviceInfo, KMError> {
-        Ok(self.read_device_info_blocks().await)
+        self.read_device_info_blocks().await
     }
 
     /// Internal: Read DeviceInfo, FirmwareInfo, and CalibrationData blocks
     ///
     /// Used by both `run_init()` and `get_device_info()`. Non-critical reads
     /// are logged as warnings on failure but don't prevent initialization.
-    async fn read_device_info_blocks(&mut self) -> crate::auth::DeviceInfo {
+    async fn read_device_info_blocks(&mut self) -> Result<crate::auth::DeviceInfo, KMError> {
         use crate::auth::{
             CALIBRATION_ADDRESS, DEVICE_INFO_ADDRESS, DeviceInfo, FIRMWARE_INFO_ADDRESS, INFO_BLOCK_SIZE,
         };
         use tracing::warn;
 
         let mut info = DeviceInfo::default();
+        let mut failures = Vec::new();
 
         match self
             .read_memory_block(DEVICE_INFO_ADDRESS, INFO_BLOCK_SIZE as u32)
             .await
         {
             Ok(data) => info.parse_device_info(&data),
-            Err(e) => warn!("Failed to read DeviceInfo at 0x{:08X}: {}", DEVICE_INFO_ADDRESS, e),
+            Err(e) => {
+                warn!("Failed to read DeviceInfo at 0x{:08X}: {}", DEVICE_INFO_ADDRESS, e);
+                failures.push(e);
+            }
         }
 
         match self
@@ -1256,7 +1272,10 @@ impl KM003C {
             .await
         {
             Ok(data) => info.parse_firmware_info(&data),
-            Err(e) => warn!("Failed to read FirmwareInfo at 0x{:08X}: {}", FIRMWARE_INFO_ADDRESS, e),
+            Err(e) => {
+                warn!("Failed to read FirmwareInfo at 0x{:08X}: {}", FIRMWARE_INFO_ADDRESS, e);
+                failures.push(e);
+            }
         }
 
         match self
@@ -1264,10 +1283,16 @@ impl KM003C {
             .await
         {
             Ok(data) => info.parse_calibration(&data),
-            Err(e) => warn!("Failed to read CalibrationData at 0x{:08X}: {}", CALIBRATION_ADDRESS, e),
+            Err(e) => {
+                warn!("Failed to read CalibrationData at 0x{:08X}: {}", CALIBRATION_ADDRESS, e);
+                failures.push(e);
+            }
         }
 
-        info
+        match failures.len() {
+            3 => Err(failures.pop().expect("three failures")),
+            _ => Ok(info),
+        }
     }
 
     /// Start AdcQueue graph/streaming mode with specified sample rate

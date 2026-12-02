@@ -198,8 +198,8 @@ async fn try_read(device: &mut KM003C, address: u32, size: u32) -> ReadResult {
     match device.read_memory_block(address, size).await {
         Ok(data) => ReadResult::Data(data.len()),
         Err(KMError::Timeout(_)) => ReadResult::Timeout,
-        Err(KMError::Protocol(message)) if message.contains("not readable") => ReadResult::NotReadable,
-        Err(KMError::Protocol(message)) if message.contains("rejected") => ReadResult::Reject,
+        Err(KMError::NotReadable { .. }) => ReadResult::NotReadable,
+        Err(KMError::Rejected { .. }) => ReadResult::Reject,
         Err(error) => ReadResult::Error(error.to_string()),
     }
 }

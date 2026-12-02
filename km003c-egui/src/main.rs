@@ -186,6 +186,14 @@ impl TimeWindow {
     }
 }
 
+/// What a save dialog's path is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SaveTarget {
+    Live,
+    Buffer,
+    Offline,
+}
+
 struct PowerMonitorApp {
     firmware: firmware_ui::FirmwareUi,
     /// Complete live samples retained for plotting
@@ -245,6 +253,8 @@ struct PowerMonitorApp {
     recording_format: RecordingFormat,
     /// Active or finalizing background recorder
     recorder: Option<Recorder>,
+    /// A save dialog open in the background, and what its path is for.
+    pending_save: Option<(SaveTarget, tokio::sync::oneshot::Receiver<Option<std::path::PathBuf>>)>,
     /// Last recorder status shown to the user
     recording_status: String,
     /// Summary of the last completed recording
@@ -407,6 +417,7 @@ impl PowerMonitorApp {
             #[cfg(not(target_arch = "wasm32"))]
             usb_reset: !cfg!(target_os = "macos"),
             connection_attempt_in_flight: !cfg!(target_arch = "wasm32"),
+            pending_save: None,
             #[cfg(target_arch = "wasm32")]
             chooser: None,
             #[cfg(target_arch = "wasm32")]
@@ -741,6 +752,7 @@ impl PowerMonitorApp {
         self.retry_connection_if_due(Instant::now());
         self.pd_connection.update(Instant::now());
         self.pd_contract.observe_sink(self.pd_connection.connected());
+        self.poll_save_dialog();
         self.poll_recording();
         self.poll_offline_export();
         #[cfg(not(target_arch = "wasm32"))]
@@ -800,6 +812,18 @@ impl PowerMonitorApp {
     }
 
     fn start_recording(&mut self) {
+        if self.device_state.is_none() {
+            self.recording_status = "Connect the KM003C before starting a recording".to_string();
+            return;
+        }
+        if self.recorder.is_some() {
+            return;
+        }
+
+        self.request_save_path(SaveTarget::Live, "km003c-live", "Save KM003C live recording");
+    }
+
+    fn start_recording_at(&mut self, path: std::path::PathBuf) {
         let Some(state) = &self.device_state else {
             self.recording_status = "Connect the KM003C before starting a recording".to_string();
             return;
@@ -807,11 +831,7 @@ impl PowerMonitorApp {
         if self.recorder.is_some() {
             return;
         }
-
         let metadata = RecordingMetadata::from(state.as_ref());
-        let Some(path) = self.select_recording_path("km003c-live", "Save KM003C live recording") else {
-            return;
-        };
         match Recorder::start(
             path.clone(),
             self.recording_format,
@@ -829,6 +849,18 @@ impl PowerMonitorApp {
     }
 
     fn export_buffer(&mut self) {
+        if self.measurement_source.is_none() {
+            self.recording_status = "No live measurement source is available".to_string();
+            return;
+        }
+        if self.data_points.is_empty() {
+            self.recording_status = "The plot buffer is empty".to_string();
+            return;
+        }
+        self.request_save_path(SaveTarget::Buffer, "km003c-buffer", "Export KM003C plot buffer");
+    }
+
+    fn export_buffer_to(&mut self, path: std::path::PathBuf) {
         let Some(state) = &self.measurement_source else {
             self.recording_status = "No live measurement source is available".to_string();
             return;
@@ -838,10 +870,6 @@ impl PowerMonitorApp {
             return;
         };
         let metadata = RecordingMetadata::from(state.as_ref());
-        let Some(path) = self.select_recording_path("km003c-buffer", "Export KM003C plot buffer") else {
-            return;
-        };
-
         match Recorder::start(
             path.clone(),
             self.recording_format,
@@ -865,25 +893,64 @@ impl PowerMonitorApp {
         }
     }
 
-    fn select_recording_path(&self, prefix: &str, title: &str) -> Option<std::path::PathBuf> {
+    /// Ask where to save, then hand the path to the action for `target`. On
+    /// desktop the dialog runs in the background so the UI keeps drawing;
+    /// the browser saves through a download with the suggested name.
+    fn request_save_path(&mut self, target: SaveTarget, prefix: &str, title: &str) {
+        if self.pending_save.is_some() {
+            return;
+        }
         let unix_seconds = km003c_lib::runtime::SystemTime::now()
             .duration_since(km003c_lib::runtime::SystemTime::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
-        let filename = format!("{prefix}-{unix_seconds}.{}", self.recording_format.extension());
+        let extension = self.recording_format.extension();
+        let filename = format!("{prefix}-{unix_seconds}.{extension}");
         #[cfg(target_arch = "wasm32")]
         {
             let _ = title;
-            Some(filename.into())
+            self.save_to(target, filename.into());
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            let mut path = rfd::FileDialog::new()
+            let dialog = rfd::AsyncFileDialog::new()
                 .set_title(title)
-                .add_filter(self.recording_format.label(), &[self.recording_format.extension()])
-                .set_file_name(filename)
-                .save_file()?;
-            path.set_extension(self.recording_format.extension());
-            Some(path)
+                .add_filter(self.recording_format.label(), &[extension])
+                .set_file_name(filename);
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            km003c_lib::runtime::spawn(async move {
+                let path = dialog.save_file().await.map(|file| {
+                    let mut path = file.path().to_owned();
+                    path.set_extension(extension);
+                    path
+                });
+                let _ = tx.send(path);
+            });
+            self.pending_save = Some((target, rx));
+        }
+    }
+
+    fn poll_save_dialog(&mut self) {
+        let Some((target, rx)) = &mut self.pending_save else {
+            return;
+        };
+        let target = *target;
+        match rx.try_recv() {
+            Ok(path) => {
+                self.pending_save = None;
+                if let Some(path) = path {
+                    self.save_to(target, path);
+                }
+            }
+            Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.pending_save = None,
+        }
+    }
+
+    fn save_to(&mut self, target: SaveTarget, path: std::path::PathBuf) {
+        match target {
+            SaveTarget::Live => self.start_recording_at(path),
+            SaveTarget::Buffer => self.export_buffer_to(path),
+            SaveTarget::Offline => self.export_offline_log_to(path),
         }
     }
 
@@ -980,7 +1047,7 @@ impl PowerMonitorApp {
         if self.offline_export.is_some() {
             return;
         }
-        let (Some(view), Some(device)) = (&self.offline_view, &self.offline_device_metadata) else {
+        let (Some(view), Some(_)) = (&self.offline_view, &self.offline_device_metadata) else {
             self.offline_status = "Download an offline recording before exporting it".to_string();
             return;
         };
@@ -990,7 +1057,16 @@ impl PowerMonitorApp {
             .and_then(|name| name.to_str())
             .filter(|name| !name.is_empty())
             .unwrap_or("offline-log");
-        let Some(path) = self.select_recording_path(prefix, "Export KM003C offline recording") else {
+        let prefix = prefix.to_string();
+        self.request_save_path(SaveTarget::Offline, &prefix, "Export KM003C offline recording");
+    }
+
+    fn export_offline_log_to(&mut self, path: std::path::PathBuf) {
+        if self.offline_export.is_some() {
+            return;
+        }
+        let (Some(view), Some(device)) = (&self.offline_view, &self.offline_device_metadata) else {
+            self.offline_status = "Download an offline recording before exporting it".to_string();
             return;
         };
         match OfflineExport::start(path.clone(), self.recording_format, device.clone(), Arc::clone(view)) {
@@ -1708,7 +1784,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             configure_appearance(&cc.egui_ctx, &app.saved_preferences);
             app.init_gpu(cc);
             // Open USB only after window initialization succeeds.
-            let _ = app.session.connect(app.current_rate.to_graph_rate(), app.usb_reset);
+            if let Err(error) = app.session.connect(app.current_rate.to_graph_rate(), app.usb_reset) {
+                // Otherwise the Start button would wait for an attempt that
+                // never began.
+                app.connection_attempt_in_flight = false;
+                app.status = error.to_string();
+            }
             Ok(Box::new(app))
         }),
     )

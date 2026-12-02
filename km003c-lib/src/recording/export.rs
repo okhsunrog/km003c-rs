@@ -1,7 +1,6 @@
 //! DataFrames in the recording schema, and the files written from them.
 
 use std::fs::File;
-use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -172,8 +171,8 @@ pub(crate) fn parquet_metadata(
 
 /// A Parquet or CSV file written batch by batch.
 pub(crate) enum OutputFile {
-    Parquet(Box<polars::io::parquet::write::BatchedWriter<BufWriter<File>>>),
-    Csv(polars::io::csv::write::BatchedWriter<BufWriter<File>>),
+    Parquet(Box<polars::io::parquet::write::BatchedWriter<File>>),
+    Csv(polars::io::csv::write::BatchedWriter<File>),
 }
 
 impl OutputFile {
@@ -182,7 +181,10 @@ impl OutputFile {
         format: RecordingFormat,
         parquet_metadata: Vec<(String, String)>,
     ) -> Result<Self, RecordingError> {
-        let file = BufWriter::new(File::create(path)?);
+        // No BufWriter: the writers buffer internally, and a BufWriter's last
+        // flush would happen on drop, where an error is lost while the file
+        // is then synced and renamed as complete.
+        let file = File::create(path)?;
         let schema = recording_schema();
         Ok(match format {
             RecordingFormat::Parquet => Self::Parquet(Box::new(
