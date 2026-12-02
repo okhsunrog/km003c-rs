@@ -14,7 +14,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("Record interval: {} s", settings.record_interval().get::<second>());
     println!("Record sample limit: {}", settings.record_max_samples());
     println!("Screen orientation: {}", settings.screen_orientation());
-    println!("Mtools device mode: {}", settings.mtools_device_mode());
+    println!("Saved sample rate: {}", settings.saved_sample_rate());
+    println!("Auto-rotate: {}", settings.auto_rotate());
     println!("Selected main page: {}", settings.selected_main_page());
 
     Ok(())

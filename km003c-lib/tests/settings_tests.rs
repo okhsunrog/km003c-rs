@@ -43,7 +43,8 @@ fn parses_confirmed_fields_from_captured_settings() {
 
     assert_eq!(settings.settings_b_flags(), 0x43);
     assert_eq!(settings.screen_orientation(), 3);
-    assert_eq!(settings.mtools_device_mode(), 0);
+    assert_eq!(settings.saved_sample_rate(), km003c_lib::SampleRate::Sps2);
+    assert!(settings.auto_rotate());
     assert_eq!(settings.selected_main_page(), 1);
     assert_eq!(settings.device_name(), Some("POWER-Z"));
     assert_eq!(settings.to_bytes().as_slice(), captured);

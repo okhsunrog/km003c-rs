@@ -5,6 +5,7 @@ use uom::si::f64::{ElectricCurrent, Ratio, Time};
 use uom::si::ratio::percent;
 use uom::si::time::{millisecond, second};
 
+use crate::adcqueue::SampleRate;
 use crate::error::KMError;
 
 /// Size of the first independently checksummed settings block.
@@ -53,15 +54,16 @@ mod fields {
         __: B2,
         pub theme_color: B3,
         pub record_interval_seconds: B8,
+        pub auto_rotate: bool,
         #[skip]
-        __: B5,
+        __: B4,
     }
 
     #[bitfield(bytes = 4)]
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub(super) struct SettingsBFields {
         pub screen_orientation: B2,
-        pub mtools_device_mode: B2,
+        pub saved_sample_rate: B2,
         #[skip]
         __: B2,
         pub selected_main_page: B4,
@@ -261,9 +263,17 @@ impl Settings {
         self.settings_b_fields().screen_orientation()
     }
 
-    /// Mtools device-mode index stored by firmware, in the range 0..=3.
-    pub fn mtools_device_mode(&self) -> u8 {
-        self.settings_b_fields().mtools_device_mode()
+    /// The AdcQueue sample rate the meter restores at boot (V1.9.9 passes
+    /// these bits to the rate setter at `0x3b6a8`; its menu cycles them).
+    pub fn saved_sample_rate(&self) -> SampleRate {
+        SampleRate::from_index_bits(self.settings_b_fields().saved_sample_rate())
+    }
+
+    /// Whether the screen follows the accelerometer instead of the saved
+    /// orientation (settings-A bit 27; V1.9.9 `0x1f5aa`, `0x3b692`). ADC
+    /// reply byte 39 on firmware 2.x is updated only while it is on.
+    pub fn auto_rotate(&self) -> bool {
+        self.settings_a_fields().auto_rotate()
     }
 
     /// Persisted main-page index, in the range 0..=15.
@@ -350,7 +360,8 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
         dict.set_item("record_file_letter", self.record_file_letter().to_string())?;
         dict.set_item("record_data_offset", self.record_data_offset())?;
         dict.set_item("screen_orientation", self.screen_orientation())?;
-        dict.set_item("mtools_device_mode", self.mtools_device_mode())?;
+        dict.set_item("saved_sample_rate_index", self.saved_sample_rate().index())?;
+        dict.set_item("auto_rotate", self.auto_rotate())?;
         dict.set_item("selected_main_page", self.selected_main_page())?;
         dict.set_item("device_name", self.device_name())?;
         dict.set_item("settings_a_checksum", self.settings_a_checksum())?;

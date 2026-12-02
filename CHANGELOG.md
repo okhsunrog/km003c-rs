@@ -229,6 +229,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `Settings::mtools_device_mode` was the meter's saved AdcQueue sample rate
+  (the firmware passes settings-B bits 2-3 to the rate setter at boot) and is
+  now `saved_sample_rate`. New `auto_rotate` for settings-A bit 27, which makes
+  the screen follow the accelerometer. Both as open-powerz observed on the
+  meter.
+
 - Reading settings failed on firmware 2.x after StreamingAuth: the meter
   stores its clock base at settings-A offset 0x10 at run time without updating
   the block's CRC. `Settings` no longer rejects the reply; it reports
