@@ -14,28 +14,44 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+  # CI never reads debug info, and it made linking the test binaries the
+  # largest part of each test build and the target directory several times
+  # larger. Panic messages still name the file and line. Local builds keep
+  # the default profile.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+# Every job pins 1.99.1, the toolchain rust-toolchain.toml selects anyway, and
+# removes the runner image's stable before rust-cache runs: rust-cache hashes
+# every installed toolchain into its key, and the image's stable (1.100.0 or
+# 1.100.1, depending on which image a runner has) changed the key and missed
+# the cache.
+#
+# Caches are written only from main: the repository cache limit is 10 GB, and
+# pull request caches pushed the main caches out. Pull requests restore the
+# main caches.
 
 jobs:
-  quality:
-    name: Format, test, lint, docs
+  lint:
+    name: Format, lint, docs
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
-      - uses: dtolnay/rust-toolchain@stable
+        uses: ./.github/actions/apt-install
         with:
+          packages: libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
           components: clippy, rustfmt
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --all -- --check
-      - run: cargo test --workspace --all-targets --locked
-      - run: cargo test --workspace --all-targets --all-features --locked
-      - name: Test shared GPU renderer and egui texture integration
-        env:
-          WGPU_BACKEND: vulkan
-        run: |
-          cargo test -p realtime-plot --locked -- --ignored
-          cargo test -p km003c-egui gpu_plot::tests::gpu_cache --locked -- --ignored
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
       - run: cargo doc --workspace --all-features --no-deps --locked
@@ -45,6 +61,54 @@ jobs:
       # git branch: crates.io rejects git-only dependencies. Restore it once the
       # Discover Identity work is in a usbpd release.
 
+  test:
+    name: Test default features and GPU renderer
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev mesa-vulkan-drivers
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --all-targets --locked
+      - name: Test shared GPU renderer and egui texture integration
+        env:
+          WGPU_BACKEND: vulkan
+        run: |
+          cargo test -p realtime-plot --locked -- --ignored
+          cargo test -p km003c-egui gpu_plot::tests::gpu_cache --locked -- --ignored
+
+  test-all-features:
+    name: Test all features
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # No Vulkan driver: every test that needs a GPU adapter is #[ignore]d and
+      # runs only in the GPU step of the job above.
+      - name: Install Linux build dependencies
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --all-targets --all-features --locked
+
   msrv:
     name: Rust 1.99.1 compatibility
     env:
@@ -53,13 +117,19 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-1.99.1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets --locked
       - run: cargo check --workspace --all-targets --all-features --locked
 
@@ -71,7 +141,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies
-        run: sudo apt-get update && sudo apt-get install --yes libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev
+        uses: ./.github/actions/apt-install
+        with:
+          packages: libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
@@ -79,10 +151,14 @@ jobs:
       - uses: astral-sh/setup-uv@v9.0.0
         with:
           python-version: "3.13"
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: km003c-slint -> target
           key: slint-rust-1.99.1
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo fmt --manifest-path km003c-slint/Cargo.toml --all --check
       - run: cargo test --manifest-path km003c-slint/Cargo.toml --all-targets --features mcp --locked
       - run: cargo clippy --manifest-path km003c-slint/Cargo.toml --all-targets --features mcp --locked -- -D warnings
@@ -104,17 +180,44 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      # On Windows, unpacking the cache and running cargo on the C: drive is
+      # slow; a ReFS Dev Drive holding the checkout, CARGO_HOME and the
+      # toolchain avoids most of that.
+      - uses: samypr100/setup-dev-drive@v4
+        if: runner.os == 'Windows'
+        with:
+          drive-size: 10GB
+          workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+            RUSTUP_HOME,{{ DEV_DRIVE }}/.rustup
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets --all-features --locked
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
 
   python:
     name: Python bindings
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: astral-sh/setup-uv@v9.0.0
         with:
           enable-cache: true
@@ -132,16 +235,26 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: wasm32-unknown-unknown
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm-egui
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        run: echo "version=$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
+      # Prebuilt release binaries. Building them with `cargo install` took
+      # 4 to 6 minutes whenever the cache missed.
+      - name: Install the browser test runner matching Cargo.lock, and Trunk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},trunk@0.21.14
       - run: cargo check -p km003c-egui --target wasm32-unknown-unknown --locked
-      - name: Install the browser test runner matching Cargo.lock
-        run: cargo install wasm-bindgen-cli --version "$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" --locked
       - name: Test browser recording and navigation protection
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
           CHROMEDRIVER: /usr/local/share/chromedriver-linux64/chromedriver
         run: cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_recording --locked
-      - run: cargo install trunk --version 0.21.14 --locked
       - run: trunk build --release
