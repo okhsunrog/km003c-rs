@@ -293,18 +293,18 @@ pub fn describe_displayport_status(status: DisplayPortStatus) -> String {
         connection,
         format!("HPD {}", if status.hpd_high() { "high" } else { "low" }),
     ];
-    for (set, name) in [
-        (status.irq_hpd(), "IRQ_HPD"),
-        (status.enabled(), "enabled"),
-        (status.power_low(), "low power"),
-        (status.multi_function_preferred(), "multi-function preferred"),
-        (status.usb_configuration_request(), "USB configuration requested"),
-        (status.exit_dp_mode_request(), "exit requested"),
-    ] {
-        if set {
-            flags.push(name.to_string());
-        }
-    }
+    flags.extend(
+        crate::pd_log::set_flags([
+            (status.irq_hpd(), "IRQ_HPD"),
+            (status.enabled(), "enabled"),
+            (status.power_low(), "low power"),
+            (status.multi_function_preferred(), "multi-function preferred"),
+            (status.usb_configuration_request(), "USB configuration requested"),
+            (status.exit_dp_mode_request(), "exit requested"),
+        ])
+        .into_iter()
+        .map(str::to_string),
+    );
     format!("DisplayPort status: {}", flags.join(", "))
 }
 
@@ -373,16 +373,11 @@ pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {
         ConnectorType::Legacy => "not stated",
         ConnectorType::Reserved => "reserved",
     };
-    let mut capable = Vec::new();
-    if ack.id_header.usb_host_capable() {
-        capable.push("USB host");
-    }
-    if ack.id_header.usb_device_capable() {
-        capable.push("USB device");
-    }
-    if ack.id_header.modal_operation_supported() {
-        capable.push("alternate modes");
-    }
+    let capable = crate::pd_log::set_flags([
+        (ack.id_header.usb_host_capable(), "USB host"),
+        (ack.id_header.usb_device_capable(), "USB device"),
+        (ack.id_header.modal_operation_supported(), "alternate modes"),
+    ]);
     lines.push(if capable.is_empty() {
         format!("Connector: {connector}")
     } else {

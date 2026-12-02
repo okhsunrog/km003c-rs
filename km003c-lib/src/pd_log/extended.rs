@@ -8,6 +8,7 @@ use usbpd::protocol_layer::message::extended::manufacturer_info::{
 use usbpd::protocol_layer::message::extended::source_capabilities_extended::SourceCapabilitiesExtended;
 use usbpd::protocol_layer::message::extended::status::{PpsStatus, Status, TemperatureStatus};
 
+use super::format::set_flags;
 use crate::pd::Sop;
 
 /// Detail lines for the extended messages this module describes, or `None`
@@ -95,8 +96,7 @@ pub fn describe_source_capabilities_extended(caps: &SourceCapabilitiesExtended) 
             ));
         }
     }
-    let mut flags = Vec::new();
-    for (set, name) in [
+    let flags = set_flags([
         (caps.lps_compliant(), "LPS"),
         (caps.ps1_compliant(), "PS1"),
         (caps.ps2_compliant(), "PS2"),
@@ -105,11 +105,7 @@ pub fn describe_source_capabilities_extended(caps: &SourceCapabilitiesExtended) 
         (caps.ground_pin_protective_earth(), "protective earth"),
         (caps.external_supply(), "external supply"),
         (caps.internal_battery(), "internal battery"),
-    ] {
-        if set {
-            flags.push(name);
-        }
-    }
+    ]);
     if !flags.is_empty() {
         lines.push(flags.join(", "));
     }

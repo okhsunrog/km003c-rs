@@ -20,6 +20,7 @@ pub use extended::{
     describe_extended, describe_get_manufacturer_info, describe_manufacturer_info, describe_pps_status,
     describe_revision, describe_source_capabilities_extended, describe_status,
 };
+pub(crate) use format::set_flags;
 pub use format::{format_header, format_hex, format_pdo, message_type_name};
 pub use request::PdRequest;
 
