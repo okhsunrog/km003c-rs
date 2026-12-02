@@ -1784,7 +1784,7 @@ mod tests {
             timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
-                sop: 0,
+                sop: km003c_lib::Sop::Sop,
                 wire_data: hex::decode(hex_data).unwrap(),
             },
         })

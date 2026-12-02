@@ -83,7 +83,7 @@ fn parses_recorded_pd_message_stream() {
         assert_eq!(
             event.data,
             PdEventData::PdMessage {
-                sop: 0,
+                sop: km003c_lib::Sop::from_index(0),
                 wire_data: hex::decode(wire_hex).unwrap(),
             }
         );
@@ -234,7 +234,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
         timestamp: km003c_lib::DeviceTime::from_millis(1),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
-            sop: 0,
+            sop: km003c_lib::Sop::from_index(0),
             wire_data: chunks[0].clone(),
         },
     };
@@ -253,7 +253,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
         timestamp: km003c_lib::DeviceTime::from_millis(2),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
-            sop: 0,
+            sop: km003c_lib::Sop::from_index(0),
             wire_data: chunks[1].clone(),
         },
     };
@@ -273,7 +273,7 @@ fn reports_short_wire_messages_without_panicking() {
         timestamp: km003c_lib::DeviceTime::from_millis(1),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
-            sop: 0,
+            sop: km003c_lib::Sop::from_index(0),
             wire_data: vec![0x01],
         },
     };
@@ -302,12 +302,13 @@ fn marks_records_the_meter_sent() {
     let stream = PdEventStream::from_bytes(Bytes::from(hex::decode(EMARKER_RECORDS).unwrap())).unwrap();
     let sent: Vec<bool> = stream.events.iter().map(|event| event.sent_by_meter).collect();
     assert_eq!(sent, [true, false, false, true]);
-    assert!(
-        stream
-            .events
-            .iter()
-            .all(|event| matches!(event.data, PdEventData::PdMessage { sop: 1, .. }))
-    );
+    assert!(stream.events.iter().all(|event| matches!(
+        event.data,
+        PdEventData::PdMessage {
+            sop: km003c_lib::Sop::SopPrime,
+            ..
+        }
+    )));
 }
 
 #[cfg(feature = "usbpd")]
@@ -321,13 +322,13 @@ fn log_names_the_meter_as_sender() {
         .map(|event| logger.log_event(event).summary())
         .collect();
     assert!(
-        summaries[0].contains("SOP1 (sent by meter): Vendor_Defined"),
+        summaries[0].contains("SOP' (sent by meter): Vendor_Defined"),
         "{}",
         summaries[0]
     );
-    assert!(summaries[1].contains("SOP1: GoodCRC"), "{}", summaries[1]);
+    assert!(summaries[1].contains("SOP': GoodCRC"), "{}", summaries[1]);
     assert!(
-        summaries[3].contains("SOP1 (sent by meter): GoodCRC"),
+        summaries[3].contains("SOP' (sent by meter): GoodCRC"),
         "{}",
         summaries[3]
     );

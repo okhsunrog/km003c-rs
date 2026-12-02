@@ -331,18 +331,25 @@ fn format_document(ui: &egui::Ui, timeline: Vec<TimelineEntry<'_>>, font: &FontI
 #[cfg(test)]
 mod tests {
     use super::*;
+    use km003c_lib::Sop;
+    use km003c_lib::pd_log::PdLogKind;
+    use km003c_lib::usbpd::protocol_layer::message::header::{ControlMessageType, MessageType};
     #[test]
     fn pd_timeline_filters_and_orders_both_sources() {
-        let wire = |title: &str| PdLogEntry {
+        let wire = |kind: ControlMessageType, title: &str| PdLogEntry {
             timestamp_seconds: 12.25,
+            kind: PdLogKind::Message(MessageType::Control(kind)),
             category: PdLogCategory::Control,
-            sop: Some(0),
+            sop: Some(Sop::Sop),
             sent_by_meter: false,
             title: title.to_string(),
             header: None,
             details: Vec::new(),
         };
-        let protocol_log = VecDeque::from([wire("Accept").into(), wire("GoodCRC").into()]);
+        let protocol_log = VecDeque::from([
+            wire(ControlMessageType::Accept, "Accept").into(),
+            wire(ControlMessageType::GoodCRC, "GoodCRC").into(),
+        ]);
         let trace = km003c_lib::PdTrace {
             layout: km003c_lib::FirmwareLayout::V1,
             state_events: vec![km003c_lib::PdTraceStateEvent {
@@ -380,6 +387,7 @@ mod tests {
     fn diagnostic(time: f64, raw: &str) -> PdLogEntry {
         PdLogEntry {
             timestamp_seconds: time,
+            kind: PdLogKind::UnknownStatus { code: 0x02 },
             category: PdLogCategory::Diagnostic,
             sop: None,
             sent_by_meter: false,
@@ -431,8 +439,9 @@ mod tests {
         let mut log = VecDeque::new();
         let error = |time, raw: &str| PdLogEntry {
             timestamp_seconds: time,
+            kind: PdLogKind::ParseError,
             category: PdLogCategory::Error,
-            sop: Some(0),
+            sop: Some(Sop::Sop),
             sent_by_meter: false,
             title: "Parse error".into(),
             header: None,

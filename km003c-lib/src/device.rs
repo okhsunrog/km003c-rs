@@ -31,7 +31,10 @@
 //! - **Latency**: ~3.8 ms (measured)
 //! - **Linux Driver**: `usbhid`
 //! - **Use Case**: Most compatible, no driver installation needed
-//! - **Note**: Works on all platforms without custom drivers
+//! - **Note**: Works on all platforms without custom drivers. Requests whose
+//!   reply exceeds one 64-byte report are unsafe: the meter has been reported
+//!   to reboot, so use it for ADC polling only (a PD reply with events grows
+//!   past 64 bytes).
 //!
 //! ## Performance Comparison
 //! Based on real device measurements:
@@ -207,11 +210,11 @@ pub enum TransferType {
 
 /// Connection mode determined by interface type
 ///
-/// - **Basic**: HID interface - ADC/PD polling only, no initialization needed
+/// - **Basic**: HID interface - ADC polling only, no initialization needed
 /// - **Full**: Vendor interface - all features including AdcQueue streaming
 #[derive(Debug, Clone)]
 pub enum ConnectionMode {
-    /// Basic mode (HID interface) - ADC/PD polling only
+    /// Basic mode (HID interface) - ADC polling only
     Basic,
     /// Full mode (Vendor interface) - all features, includes device state
     Full(DeviceState),
@@ -233,7 +236,7 @@ fn ensure_adcqueue_available(mode: &ConnectionMode) -> Result<(), KMError> {
 ///
 /// Specifies which USB interface to use. The interface determines the connection mode:
 /// - **Vendor** (Interface 0): Full mode - all features including AdcQueue
-/// - **HID** (Interface 3): Basic mode - ADC/PD polling only
+/// - **HID** (Interface 3): Basic mode - ADC polling only
 ///
 /// # Examples
 ///
@@ -244,7 +247,7 @@ fn ensure_adcqueue_available(mode: &ConnectionMode) -> Result<(), KMError> {
 /// // Full mode with vendor interface (fastest, all features)
 /// let device = KM003C::new(DeviceConfig::vendor()).await?;
 ///
-/// // Basic mode with HID interface (most compatible, ADC/PD only)
+/// // Basic mode with HID interface (most compatible, ADC only)
 /// let device = KM003C::new(DeviceConfig::hid()).await?;
 ///
 /// // With options
@@ -342,16 +345,18 @@ impl DeviceConfig {
         }
     }
 
-    /// HID interface (Interface 3) - Basic mode for ADC/PD polling
+    /// HID interface (Interface 3) - Basic mode for ADC polling
     ///
     /// This is the **most compatible option** that works on all platforms
-    /// without custom drivers. Only supports basic ADC and PD polling.
+    /// without custom drivers. Keep requests to ADC: a reply longer than one
+    /// 64-byte report has been reported to reboot the meter, and PD replies
+    /// carrying events are longer.
     ///
     /// **Performance**:
     /// - Latency: ~3.8 ms per request
     /// - Throughput: ~60 KB/s
     ///
-    /// **Features**: Basic mode - ADC and PD polling only (no AdcQueue, no device info)
+    /// **Features**: Basic mode - ADC polling (no AdcQueue, no device info)
     ///
     /// **Advantages**:
     /// - Works without driver installation on Windows/Mac/Linux

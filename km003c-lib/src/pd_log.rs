@@ -25,7 +25,7 @@ use usbpd::protocol_layer::message::header::{
 };
 use usbpd::units::{ElectricCurrent, ElectricPotential, Power};
 
-use crate::pd::{CcLine, PdEvent, PdLinkEvent};
+use crate::pd::{CcLine, PdEvent, PdLinkEvent, Sop};
 use crate::pd_decode::{
     DecodedPdEvent, DecodedPdMessage, PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder,
 };
@@ -76,14 +76,37 @@ pub enum PdLogCategory {
     Diagnostic,
 }
 
+/// What a log entry records, for code that acts on entries rather than
+/// showing them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PdLogKind {
+    Connect {
+        cc: CcLine,
+    },
+    Disconnect {
+        cc: CcLine,
+    },
+    Link(PdLinkEvent),
+    UnknownStatus {
+        code: u8,
+    },
+    /// A decoded wire message of this type.
+    Message(MessageType),
+    /// Progress of a chunked extended message.
+    Chunk(ExtendedMessageType),
+    /// A wire message that failed to decode.
+    ParseError,
+}
+
 /// One PD event described for display.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PdLogEntry {
     /// Device time of the event.
     pub timestamp_seconds: f64,
+    pub kind: PdLogKind,
     pub category: PdLogCategory,
-    /// SOP type of a wire message; `None` for connection and link events.
-    pub sop: Option<u8>,
+    /// Recipient of a wire message; `None` for connection and link events.
+    pub sop: Option<Sop>,
     /// The meter transmitted this message or reset itself rather than
     /// receiving it, as in eMarker mode, where it queries the cable.
     pub sent_by_meter: bool,
@@ -96,22 +119,22 @@ pub struct PdLogEntry {
 }
 
 impl PdLogEntry {
-    /// The entry as a single line: `[12.345s] SOP0: Accept (ID=3, Source/Dfp)`,
-    /// with `SOP1 (sent by meter)` for a message the meter transmitted.
+    /// The entry as a single line: `[12.345s] SOP: Accept (ID=3, Source/Dfp)`,
+    /// with `SOP' (sent by meter)` for a message the meter transmitted.
     pub fn summary(&self) -> String {
         let time = format!("[{:.3}s]", self.timestamp_seconds);
         let origin = if self.sent_by_meter { " (sent by meter)" } else { "" };
         match (self.sop, &self.header) {
             (None, _) => format!("{time} ** {} **{origin}", self.title.to_uppercase()),
-            (Some(sop), None) => format!("{time} SOP{sop}{origin}: {}", self.title),
-            (Some(sop), Some(header)) => format!("{time} SOP{sop}{origin}: {} ({header})", self.title),
+            (Some(sop), None) => format!("{time} {sop}{origin}: {}", self.title),
+            (Some(sop), Some(header)) => format!("{time} {sop}{origin}: {} ({header})", self.title),
         }
     }
 
     /// Whether this is a GoodCRC acknowledgement, which follows nearly every
     /// message and is usually hidden.
     pub fn is_good_crc(&self) -> bool {
-        self.title == "GoodCRC"
+        self.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GoodCRC))
     }
 }
 
@@ -147,6 +170,7 @@ impl PdLogger {
             } => link_entry(timestamp.as_seconds(), sent_by_meter, event),
             DecodedPdEvent::UnknownStatus { timestamp, code, raw } => PdLogEntry {
                 timestamp_seconds: timestamp.as_seconds(),
+                kind: PdLogKind::UnknownStatus { code },
                 category: PdLogCategory::Diagnostic,
                 sop: None,
                 sent_by_meter: false,
@@ -209,6 +233,7 @@ impl PdLogger {
 
         PdLogEntry {
             timestamp_seconds: decoded.timestamp.as_seconds(),
+            kind: PdLogKind::Message(message.header.message_type()),
             category,
             sop: Some(decoded.sop),
             sent_by_meter: decoded.sent_by_meter,
@@ -222,6 +247,11 @@ impl PdLogger {
 fn connection_entry(timestamp_seconds: f64, connected: bool, cc: CcLine) -> PdLogEntry {
     PdLogEntry {
         timestamp_seconds,
+        kind: if connected {
+            PdLogKind::Connect { cc }
+        } else {
+            PdLogKind::Disconnect { cc }
+        },
         category: if connected {
             PdLogCategory::Connect
         } else {
@@ -253,6 +283,7 @@ fn link_entry(timestamp_seconds: f64, sent_by_meter: bool, event: PdLinkEvent) -
     };
     PdLogEntry {
         timestamp_seconds,
+        kind: PdLogKind::Link(event),
         category,
         sop: None,
         sent_by_meter: sent_by_meter && matches!(event, PdLinkEvent::HardReset | PdLinkEvent::CableReset),
@@ -264,11 +295,11 @@ fn link_entry(timestamp_seconds: f64, sent_by_meter: bool, event: PdLinkEvent) -
 
 /// The message ID and who sent the message, as `ID=0, Source/Dfp`.
 ///
-/// On SOP' and SOP'' (`sop` 1 and 2) bit 8 of the header tells whether a port
+/// On SOP' and SOP'' bit 8 of the header tells whether a port
 /// or a cable plug sent the message and bit 5 is reserved, so the power and
 /// data roles only apply on SOP (PD 3.2 Table 6.1).
-pub fn format_header(sop: u8, header: &Header) -> String {
-    if sop == 0 {
+pub fn format_header(sop: Sop, header: &Header) -> String {
+    if sop.is_port() {
         format!(
             "ID={}, {:?}/{:?}",
             header.message_id(),
@@ -302,6 +333,7 @@ fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
 
     PdLogEntry {
         timestamp_seconds: status.timestamp.as_seconds(),
+        kind: PdLogKind::Chunk(status.message_type),
         category: PdLogCategory::Extended,
         sop: Some(status.sop),
         sent_by_meter: false,
@@ -314,6 +346,7 @@ fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
 fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
     PdLogEntry {
         timestamp_seconds: failure.timestamp.as_seconds(),
+        kind: PdLogKind::ParseError,
         category: PdLogCategory::Error,
         sop: Some(failure.sop),
         sent_by_meter: false,
@@ -327,7 +360,7 @@ fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
 /// for the others: Source_Capabilities_Extended, Status (read as a port's
 /// on SOP and a cable plug's on SOP'/SOP''), PPS_Status and the manufacturer
 /// info messages.
-pub fn describe_extended(sop: u8, extended: &Extended) -> Option<Vec<String>> {
+pub fn describe_extended(sop: Sop, extended: &Extended) -> Option<Vec<String>> {
     Some(match extended {
         Extended::SourceCapabilitiesExtended(caps) => describe_source_capabilities_extended(caps),
         Extended::Status(status) => vec![describe_status(sop, status)],
@@ -430,8 +463,8 @@ pub fn describe_source_capabilities_extended(caps: &SourceCapabilitiesExtended) 
 }
 
 /// One line for a Status message seen on `sop`.
-pub fn describe_status(sop: u8, status: &Status) -> String {
-    if sop != 0 {
+pub fn describe_status(sop: Sop, status: &Status) -> String {
+    if !sop.is_port() {
         return match status.cable_plug() {
             Some(plug) => format!(
                 "Cable plug: {}{}",
@@ -780,7 +813,7 @@ mod tests {
             timestamp: crate::DeviceTime::from_millis(timestamp_ms),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
-                sop: 0,
+                sop: crate::pd::Sop::from_index(0),
                 wire_data: hex::decode(wire_hex.replace('_', "")).unwrap(),
             },
         }
@@ -796,13 +829,13 @@ mod tests {
 
         assert_eq!(entry.category, PdLogCategory::SourceCaps);
         assert_eq!(entry.title, "Source_Capabilities");
-        assert_eq!(entry.sop, Some(0));
+        assert_eq!(entry.sop, Some(Sop::Sop));
         assert_eq!(entry.details[0], "[SPR Source Capabilities]");
         assert_eq!(entry.details.len(), 7);
         assert!(entry.details[1].starts_with("PDO[1]: Fixed 5V @ 3.0A (15W)"));
         // Fractional volts survive: usbpd's u32 storage used to cut 3.3 V to 3.
         assert!(entry.details[6].starts_with("PDO[6]: PPS 3.3-"), "{}", entry.details[6]);
-        assert!(entry.summary().starts_with("[1.500s] SOP0: Source_Capabilities (ID="));
+        assert!(entry.summary().starts_with("[1.500s] SOP: Source_Capabilities (ID="));
     }
 
     #[test]
@@ -871,7 +904,7 @@ mod tests {
 
     fn on_sop_prime(mut event: PdEvent) -> PdEvent {
         if let PdEventData::PdMessage { sop, .. } = &mut event.data {
-            *sop = 1;
+            *sop = Sop::SopPrime;
         }
         event
     }
@@ -886,7 +919,7 @@ mod tests {
         let entry = PdLogger::new().log_event(&on_sop_prime(message(3_000, CABLE_IDENTITY_ACK)));
 
         assert_eq!(entry.title, "Vendor_Defined");
-        assert_eq!(entry.sop, Some(1));
+        assert_eq!(entry.sop, Some(Sop::SopPrime));
         assert_eq!(entry.header.as_deref(), Some("ID=0, from cable plug"));
         assert_eq!(
             entry.details,

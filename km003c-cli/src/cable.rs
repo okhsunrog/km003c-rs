@@ -1,6 +1,7 @@
 use std::time::{Duration, Instant};
 
 use clap::Args;
+use km003c_lib::Sop;
 use km003c_lib::packet::{Attribute, AttributeSet};
 use km003c_lib::pd::PdEventData;
 use km003c_lib::pd_vdm::{self, discover_identity_from_wire};
@@ -27,7 +28,7 @@ pub struct CableArgs {
 
 /// The first Discover Identity ACK from a cable plug (SOP' or SOP'').
 struct CableIdentity {
-    sop: u8,
+    sop: Sop,
     ack: DiscoverIdentityAck,
 }
 
@@ -91,18 +92,14 @@ fn cable_identity(event: &PdEvent) -> Option<CableIdentity> {
     };
     // The cable plug answers on SOP'/SOP''; the meter's own requests there
     // are never its identity.
-    if *sop == 0 || event.sent_by_meter {
+    if sop.is_port() || event.sent_by_meter {
         return None;
     }
     discover_identity_from_wire(*sop, wire_data).map(|ack| CableIdentity { sop: *sop, ack })
 }
 
-fn sop_name(sop: u8) -> String {
-    format!("SOP{}", "'".repeat(usize::from(sop)))
-}
-
 fn print_identity(identity: &CableIdentity) {
-    println!("Cable identity ({}):", sop_name(identity.sop));
+    println!("Cable identity ({}):", identity.sop);
     for line in pd_vdm::describe_identity(&identity.ack) {
         println!("  {line}");
     }
@@ -123,7 +120,7 @@ fn identity_json(identity: &CableIdentity) -> Value {
         _ => Value::Null,
     };
     json!({
-        "sop": identity.sop,
+        "sop": identity.sop.to_string(),
         "product_type": pd_vdm::product_type_name(ack),
         "vendor_id": format!("0x{:04X}", ack.id_header.usb_vendor_id()),
         "product_id": format!("0x{:04X}", ack.product.usb_product_id()),
@@ -206,8 +203,8 @@ mod tests {
     fn json_names_the_fields_of_a_captured_cable() {
         let wire = hex::decode("8f5141a000ff3e16001800010000b602e90c41480800").unwrap();
         let identity = CableIdentity {
-            sop: 1,
-            ack: discover_identity_from_wire(1, &wire).unwrap(),
+            sop: Sop::SopPrime,
+            ack: discover_identity_from_wire(Sop::SopPrime, &wire).unwrap(),
         };
         let value = identity_json(&identity);
 
@@ -221,7 +218,7 @@ mod tests {
         assert_eq!(value["cable"]["vconn_required"], true);
         assert_eq!(value["cable"]["epr_capable"], false);
         assert_eq!(value["vdos"][3], "0x00084841");
-        assert_eq!(sop_name(identity.sop), "SOP'");
+        assert_eq!(identity.sop.to_string(), "SOP'");
         print_identity(&identity);
     }
 
@@ -231,7 +228,7 @@ mod tests {
             timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
-                sop: 0,
+                sop: Sop::Sop,
                 wire_data: hex::decode("8f5141a000ff3e16001800010000b602e90c41480800").unwrap(),
             },
         };
