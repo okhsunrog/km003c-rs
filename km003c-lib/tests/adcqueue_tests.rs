@@ -187,3 +187,22 @@ fn test_adcqueue_sequence_steps_follow_sample_rate() {
     assert_eq!(GraphSampleRate::Sps50.missing_samples(100, 140), 1);
     assert_eq!(sequence_elapsed(65_300, 264).get::<millisecond>(), 500.0);
 }
+
+#[test]
+fn marker_and_sequence_form_the_device_time() {
+    // A sample from a KM003C (firmware 2.0.7) 9.4 hours after power-on: the
+    // PD status of the same response read 33 765 560 ms.
+    let raw = km003c_lib::AdcQueueSampleRaw {
+        sequence: 0x38b8,
+        marker: 0x0203,
+        vbus_uv: 0,
+        ibus_ua: 0,
+        cc1_raw: 0,
+        cc2_raw: 0,
+        vdp_raw: 0,
+        vdm_raw: 0,
+    };
+    assert_eq!(raw.timestamp_ms(), 33_765_560);
+    let sample = km003c_lib::AdcQueueSample::from_raw(raw, km003c_lib::GraphSampleRate::Sps1000);
+    assert_eq!(sample.timestamp_ms(), 33_765_560);
+}

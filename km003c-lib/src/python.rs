@@ -169,7 +169,6 @@ pub fn parse_raw_packet(data: &[u8]) -> PyResult<RawPacket> {
 ///     # 10 SPS: 10 Hz
 ///     # 50 SPS: 50 Hz
 ///     # 1 kSPS: 1000 Hz
-///     # 10 kSPS: 10000 Hz
 ///     ```
 #[pyfunction]
 pub fn get_sample_rates() -> Vec<SampleRate> {
@@ -178,7 +177,6 @@ pub fn get_sample_rates() -> Vec<SampleRate> {
         SampleRate::Sps10,
         SampleRate::Sps50,
         SampleRate::Sps1000,
-        SampleRate::Sps10000,
     ]
 }
 

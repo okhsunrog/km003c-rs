@@ -23,9 +23,9 @@ def test_sample_rates():
     for rate in rates:
         print(f"  {rate.name} = {rate.hz} Hz")
 
-    assert len(rates) == 5
+    assert len(rates) == 4
     assert rates[0].hz == 2
-    assert rates[-1].hz == 10000
+    assert rates[-1].hz == 1000
     print("✓ Sample rates test passed")
 
 
@@ -144,11 +144,12 @@ def test_raw_adc_parsing():
     # vbus_uv: I32, ibus_ua: I32, vbus_avg_uv: I32, ibus_avg_ua: I32,
     # vbus_ori_avg_raw: I32, ibus_ori_avg_raw: I32, temp_raw: I16,
     # vcc1_tenth_mv: U16, vcc2_raw: U16, vdp_mv: U16, vdm_mv: U16,
-    # internal_vdd_raw: U16, rate_raw: u8, reserved: u8,
-    # vcc2_avg_raw: U16, vdp_avg_mv: U16, vdm_avg_mv: U16
+    # internal_vdd_raw: U16, status_word: U16,
+    # vcc2_avg_and_rate: U16 (CC2 average in mV, rate index in the low two bits),
+    # vdp_avg_mv: U16, vdm_avg_mv: U16
 
     dummy_data = struct.pack(
-        "<iiiiiihHHHHHbbHHH",
+        "<iiiiiihHHHHHHHHH",
         5000000,  # vbus_uv (5V in microvolts)
         1000000,  # ibus_ua (1A in microamps)
         5000000,  # vbus_avg_uv
@@ -161,9 +162,8 @@ def test_raw_adc_parsing():
         0,  # vdp_mv
         0,  # vdm_mv
         33000,  # internal_vdd_raw (3.3V in 0.1mV)
-        3,  # rate_raw (1kSPS)
-        0,  # reserved
-        50000,  # vcc2_avg_raw
+        0x8000,  # status_word
+        50000 | 3,  # vcc2_avg_and_rate: 50 V placeholder, 1 kSPS
         0,  # vdp_avg_mv
         0,  # vdm_avg_mv
     )

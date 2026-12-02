@@ -75,7 +75,7 @@ class AdcData:
     internal_vdd_v: float
     sample_rate: SampleRate | None
     sample_rate_raw: int
-    vendor_flags: int
+    status_word: int
     vbus_uncalibrated_average_raw: int
     ibus_uncalibrated_average_raw: int
     def __repr__(self) -> str: ...

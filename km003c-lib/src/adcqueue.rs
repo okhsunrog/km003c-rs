@@ -141,13 +141,19 @@ struct AdcQueueSampleWire {
 
 /// Lossless raw AdcQueue sample.
 ///
-/// The four auxiliary-line fields are device counts rather than voltages.
-/// Converting them requires the sample rate selected by `StartGraph`.
+/// The firmware stamps each sample with the low 32 bits of its millisecond
+/// uptime counter, the clock of the PD timestamps too: `sequence` holds bits
+/// 0-15 and `marker` bits 16-31, so [`timestamp_ms`](Self::timestamp_ms) is
+/// the full device time. The four auxiliary-line fields are device counts
+/// rather than voltages; converting them requires the sample rate selected
+/// by `StartGraph`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(get_all, skip_from_py_object))]
 pub struct AdcQueueSampleRaw {
+    /// Device time in milliseconds, bits 0-15.
     pub sequence: u16,
+    /// Device time in milliseconds, bits 16-31 (historically called a marker).
     pub marker: u16,
     pub vbus_uv: i32,
     pub ibus_ua: i32,
@@ -262,8 +268,9 @@ impl AdcQueueRawData {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "AdcQueueSample"))]
 pub struct AdcQueueSample {
+    /// Device time in milliseconds, bits 0-15.
     pub sequence: u16,
-    /// Opaque device marker/flags preserved from the wire sample.
+    /// Device time in milliseconds, bits 16-31 (historically called a marker).
     pub marker: u16,
     pub vbus: ElectricPotential,
     pub ibus: ElectricCurrent,
@@ -274,7 +281,21 @@ pub struct AdcQueueSample {
     pub vdm: ElectricPotential,
 }
 
+impl AdcQueueSampleRaw {
+    /// The sample's device time in milliseconds: the low 32 bits of the
+    /// firmware's uptime counter, on the clock of the PD timestamps.
+    pub const fn timestamp_ms(&self) -> u32 {
+        (self.marker as u32) << 16 | self.sequence as u32
+    }
+}
+
 impl AdcQueueSample {
+    /// The sample's device time in milliseconds: the low 32 bits of the
+    /// firmware's uptime counter, on the clock of the PD timestamps.
+    pub const fn timestamp_ms(&self) -> u32 {
+        (self.marker as u32) << 16 | self.sequence as u32
+    }
+
     /// Convert a raw sample using the units for the configured graph rate.
     pub fn from_raw(raw: AdcQueueSampleRaw, rate: GraphSampleRate) -> Self {
         let vbus = ElectricPotential::new::<microvolt>(f64::from(raw.vbus_uv));

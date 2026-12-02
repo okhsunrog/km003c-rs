@@ -26,7 +26,7 @@ use usbpd::protocol_layer::message::header::{
 };
 use usbpd::units::{ElectricCurrent, ElectricPotential, Power};
 
-use crate::pd::PdEvent;
+use crate::pd::{CcLine, PdEvent};
 use crate::pd_decode::{
     DecodedPdEvent, DecodedPdMessage, PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder,
 };
@@ -132,8 +132,8 @@ impl PdLogger {
 
     pub fn log_event(&mut self, event: &PdEvent) -> PdLogEntry {
         match self.session.decode_event(event) {
-            DecodedPdEvent::Connect { timestamp } => connection_entry(timestamp.get::<second>(), true),
-            DecodedPdEvent::Disconnect { timestamp } => connection_entry(timestamp.get::<second>(), false),
+            DecodedPdEvent::Connect { timestamp, cc } => connection_entry(timestamp.get::<second>(), true, cc),
+            DecodedPdEvent::Disconnect { timestamp, cc } => connection_entry(timestamp.get::<second>(), false, cc),
             DecodedPdEvent::DeviceStatus { timestamp, code, raw } => PdLogEntry {
                 timestamp_seconds: timestamp.get::<second>(),
                 category: PdLogCategory::Diagnostic,
@@ -206,7 +206,7 @@ impl PdLogger {
     }
 }
 
-fn connection_entry(timestamp_seconds: f64, connected: bool) -> PdLogEntry {
+fn connection_entry(timestamp_seconds: f64, connected: bool, cc: CcLine) -> PdLogEntry {
     PdLogEntry {
         timestamp_seconds,
         category: if connected {
@@ -217,7 +217,7 @@ fn connection_entry(timestamp_seconds: f64, connected: bool) -> PdLogEntry {
         sop: None,
         title: if connected { "Connect" } else { "Disconnect" }.to_string(),
         header: None,
-        details: Vec::new(),
+        details: vec![format!("{cc} active")],
     }
 }
 
@@ -781,17 +781,19 @@ mod tests {
     fn connection_events_have_no_sop() {
         let entry = PdLogger::new().log_event(&PdEvent {
             timestamp: Time::new::<millisecond>(2_000.0),
-            data: PdEventData::Connect,
+            data: PdEventData::Connect { cc: CcLine::Cc2 },
         });
 
         assert_eq!(entry.category, PdLogCategory::Connect);
+        assert_eq!(entry.details, ["CC2 active"]);
         assert_eq!(entry.sop, None);
         assert_eq!(entry.summary(), "[2.000s] ** CONNECT **");
     }
 
     #[test]
     fn unknown_device_status_is_diagnostic_and_preserves_decoder_context() {
-        let raw = [0x45, 0x34, 0x12, 0, 0x80, 0x02];
+        // Event 2 without a CC line is not a disconnection the firmware writes.
+        let raw = [0x45, 0x34, 0x12, 0, 0, 0x02];
         let mut bytes = vec![0; crate::constants::PD_STATUS_SIZE];
         bytes.extend(raw);
         let stream = crate::pd::PdEventStream::from_bytes(bytes.into()).unwrap();
@@ -801,7 +803,7 @@ mod tests {
         logger.log_event(&message(0.0, SOURCE_CAPS));
         let entry = logger.log_event(&stream.events[0]);
         assert_eq!(entry.category, PdLogCategory::Diagnostic);
-        assert!(entry.details[1].contains("45, 34, 12, 00, 80, 02"));
+        assert!(entry.details[1].contains("45, 34, 12, 00, 00, 02"));
         let request = logger.log_event(&message(5_000.0, REQUEST));
         assert!(request.details[0].contains("Fixed 9V"));
         assert_eq!(logger.log_event(&message(6_000.0, "")).category, PdLogCategory::Error);

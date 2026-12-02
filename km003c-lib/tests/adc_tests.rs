@@ -172,12 +172,15 @@ fn test_adc_response_parsing_real_data() {
                         adc_data.power_abs().get::<watt>()
                     );
 
-                    // Test sample rate
+                    // Bytes 38-39 are 0x0002: a 0 mV CC2 average (matching the
+                    // instantaneous CC2) with rate index 2 in the low bits.
                     assert_eq!(
                         adc_data.sample_rate,
-                        Some(SampleRate::Sps2),
-                        "Sample rate should be 2 SPS"
+                        Some(SampleRate::Sps50),
+                        "Sample rate should be 50 SPS"
                     );
+                    assert_eq!(adc_data.cc2_average.get::<volt>(), 0.0);
+                    assert_eq!(adc_data.status_word, 0x8000);
 
                     // Test USB data lines (should be ~0.000V)
                     assert!(

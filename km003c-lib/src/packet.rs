@@ -154,6 +154,9 @@ pub enum Attribute {
     None = 0,
     Adc = 0x1,
     AdcQueue = 0x2,
+    /// Named "AttributeAdcQueue10K" in the vendor's PC app, which offers a
+    /// 10 kSPS button but never handles it. Firmware V1.9.9 does not answer it
+    /// and StartGraph accepts rate indexes 0-3 only, so no 10 kSPS mode exists.
     AdcQueue10k = 0x4,
     Settings = 0x8,
     /// PD protocol data. Response is either 12-byte PdStatus (measurements only)

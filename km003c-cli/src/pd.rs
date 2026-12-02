@@ -277,11 +277,17 @@ fn print_raw(timestamp_ms: f64, wire_data: &[u8]) {
 
 fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabilities>) {
     match decoded {
-        DecodedPdEvent::Connect { timestamp } => {
-            println!("[{:>8.3}s] ** CONNECT **", timestamp.get::<millisecond>() / 1000.0);
+        DecodedPdEvent::Connect { timestamp, cc } => {
+            println!(
+                "[{:>8.3}s] ** CONNECT ({cc}) **",
+                timestamp.get::<millisecond>() / 1000.0
+            );
         }
-        DecodedPdEvent::Disconnect { timestamp } => {
-            println!("[{:>8.3}s] ** DISCONNECT **", timestamp.get::<millisecond>() / 1000.0);
+        DecodedPdEvent::Disconnect { timestamp, cc } => {
+            println!(
+                "[{:>8.3}s] ** DISCONNECT ({cc}) **",
+                timestamp.get::<millisecond>() / 1000.0
+            );
         }
         DecodedPdEvent::DeviceStatus { timestamp, code, raw } => {
             println!(

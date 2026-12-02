@@ -127,7 +127,7 @@ impl fmt::Display for PdContract {
 mod tests {
     use super::*;
     use crate::PdLogger;
-    use crate::pd::{PdEvent, PdEventData};
+    use crate::pd::{CcLine, PdEvent, PdEventData};
     use uom::si::f64::Time;
     use uom::si::time::millisecond;
 
@@ -201,7 +201,7 @@ mod tests {
             &mut logger,
             &[PdEvent {
                 timestamp: Time::new::<millisecond>(0.0),
-                data: PdEventData::Disconnect,
+                data: PdEventData::Disconnect { cc: CcLine::Cc1 },
             }],
         );
 

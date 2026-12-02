@@ -134,14 +134,23 @@ fn semantic_adc_response_uses_recorded_header_encoding() {
 }
 
 #[test]
-fn unknown_adc_sample_rate_is_preserved_without_a_fallback() {
+fn adc_rate_lives_in_the_low_bits_of_the_cc2_average() {
+    // Payload bytes 36-37 are a status word; bytes 38-39 hold the CC2 average
+    // in millivolts with the AdcQueue rate index in their low two bits.
     let mut recorded = REAL_ADC_RESPONSE.to_vec();
     recorded[8 + 36] = 0xfe;
+    let cc2_with_rate = u16::from_le_bytes([recorded[8 + 38], recorded[8 + 39]]) & !0b11 | 0b10;
+    recorded[8 + 38..8 + 40].copy_from_slice(&cc2_with_rate.to_le_bytes());
 
     let packet = Packet::try_from(RawPacket::try_from(Bytes::from(recorded.clone())).unwrap()).unwrap();
     let adc = packet.get_adc().unwrap();
-    assert_eq!(adc.sample_rate, None);
-    assert_eq!(adc.sample_rate_raw, 0xfe);
+    assert_eq!(adc.sample_rate, Some(km003c_lib::adc::SampleRate::Sps50));
+    assert_eq!(adc.sample_rate_raw, 2);
+    assert_eq!(adc.status_word & 0xff, 0xfe);
+    assert_eq!(
+        adc.cc2_average.get::<uom::si::electric_potential::millivolt>(),
+        f64::from(cc2_with_rate & !0b11)
+    );
 
     let serialized = Bytes::from(packet.to_raw_packet(0).unwrap());
     assert_eq!(serialized.as_ref(), recorded);

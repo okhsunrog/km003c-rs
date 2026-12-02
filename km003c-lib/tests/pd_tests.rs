@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use km003c_lib::{Packet, PayloadData, PdEventData, PdEventStream, RawPacket};
+use km003c_lib::{CcLine, Packet, PayloadData, PdEventData, PdEventStream, RawPacket};
 use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::volt;
 use uom::si::time::millisecond;
@@ -92,24 +92,49 @@ fn parses_recorded_pd_message_stream() {
 }
 
 #[test]
-fn recognizes_legacy_recorded_connection_events() {
+fn connection_events_on_cc1_carry_code_1x() {
     // Source: usb_master_dataset.parquet, orig_with_pd.13, frames 666 and 1298.
+    // The preamble shows CC1 pulled up (0x0674 = 1652 mV) at the connection.
     let connect = parse_pd_events("419dc20010008004def81200000000007406020045d4f8120011");
     let disconnect = parse_pd_events("413bc20010008004eb0d1300f1130000a80c7f0045cc0d130012");
 
     assert_milliseconds(connect.events[0].timestamp, 1_243_348.0);
-    assert_eq!(connect.events[0].data, PdEventData::Connect);
+    assert_eq!(connect.events[0].data, PdEventData::Connect { cc: CcLine::Cc1 });
     assert_milliseconds(disconnect.events[0].timestamp, 1_248_716.0);
-    assert_eq!(disconnect.events[0].data, PdEventData::Disconnect);
+    assert_eq!(disconnect.events[0].data, PdEventData::Disconnect { cc: CcLine::Cc1 });
 }
 
 #[test]
-fn recognizes_current_recorded_connection_event() {
-    // Source: usb_master_dataset.parquet, pd_epr0.9, frame 887.
+fn connection_events_on_cc2_carry_code_2x() {
+    // Source: usb_master_dataset.parquet, pd_epr0.9, frame 887; CC2 at 1568 mV.
     let connect = parse_pd_events("4194c20010008004fba90100030000000000200645efa9010021");
 
     assert_milliseconds(connect.events[0].timestamp, 109_039.0);
-    assert_eq!(connect.events[0].data, PdEventData::Connect);
+    assert_eq!(connect.events[0].data, PdEventData::Connect { cc: CcLine::Cc2 });
+}
+
+#[test]
+fn status_records_carry_a_full_32_bit_timestamp() {
+    // A phone connected to a KM003C (firmware 2.0.7) that had been running for
+    // 9.4 hours: preamble at 33 765 560 ms, then `45 b6 38 03 02 11`. Bytes 1-4
+    // are one u32; reading only three of them gave 211 124 ms.
+    let bytes = hex::decode("b838030200000000bb06000045b638030211").unwrap();
+    let stream = PdEventStream::from_bytes(bytes.into()).unwrap();
+
+    assert_milliseconds(stream.preamble.timestamp, 33_765_560.0);
+    assert_milliseconds(stream.events[0].timestamp, 33_765_558.0);
+    assert_eq!(stream.events[0].data, PdEventData::Connect { cc: CcLine::Cc1 });
+}
+
+#[test]
+fn status_records_without_the_0x40_flag_are_still_status_records() {
+    // The firmware writes 0x05 instead of 0x45 as the first byte on some paths.
+    let mut bytes = vec![0; 12];
+    bytes.extend([0x05, 0x10, 0x27, 0x00, 0x00, 0x22]);
+    let stream = PdEventStream::from_bytes(bytes.into()).unwrap();
+
+    assert_milliseconds(stream.events[0].timestamp, 10_000.0);
+    assert_eq!(stream.events[0].data, PdEventData::Disconnect { cc: CcLine::Cc2 });
 }
 
 #[test]
@@ -171,7 +196,7 @@ fn connection_events_reset_semantic_decoder_state() {
 
     let connect = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1_250_000.0),
-        data: PdEventData::Connect,
+        data: PdEventData::Connect { cc: CcLine::Cc1 },
     };
     assert!(matches!(decoder.decode_event(&connect), DecodedPdEvent::Connect { .. }));
     assert!(decoder.source_capabilities().is_none());
@@ -180,7 +205,7 @@ fn connection_events_reset_semantic_decoder_state() {
     assert!(decoder.source_capabilities().is_some());
     let disconnect = PdEvent {
         timestamp: uom::si::f64::Time::new::<millisecond>(1_250_001.0),
-        data: PdEventData::Disconnect,
+        data: PdEventData::Disconnect { cc: CcLine::Cc1 },
     };
     assert!(matches!(
         decoder.decode_event(&disconnect),

@@ -104,12 +104,52 @@ impl PdStatus {
     }
 }
 
+/// The CC line the meter found active when a connection changed: the high
+/// nibble of a status record's code, set by the firmware's orientation check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum CcLine {
+    Cc1,
+    Cc2,
+}
+
+impl CcLine {
+    /// The line a code's high nibble names, if it is 1 or 2.
+    pub const fn from_nibble(nibble: u8) -> Option<Self> {
+        match nibble {
+            1 => Some(Self::Cc1),
+            2 => Some(Self::Cc2),
+            _ => None,
+        }
+    }
+
+    /// 1 for CC1, 2 for CC2.
+    pub const fn number(self) -> u8 {
+        match self {
+            Self::Cc1 => 1,
+            Self::Cc2 => 2,
+        }
+    }
+}
+
+impl std::fmt::Display for CcLine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CC{}", self.number())
+    }
+}
+
 /// Event data types that can appear in PD stream
 #[derive(Debug, Clone, PartialEq)]
 pub enum PdEventData {
-    Connect,
-    Disconnect,
-    /// An unrecognized firmware connection/status event, not a PD wire message.
+    /// The meter saw a connection, with the active CC line.
+    Connect {
+        cc: CcLine,
+    },
+    /// The meter saw a disconnection, with the CC line that was active.
+    Disconnect {
+        cc: CcLine,
+    },
+    /// Another firmware status record, not a PD wire message.
     DeviceStatus {
         code: u8,
         raw: Vec<u8>,
@@ -131,8 +171,16 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
 
         let dict = PyDict::new(py);
         match self {
-            Self::Connect => dict.set_item("Connect", py.None())?,
-            Self::Disconnect => dict.set_item("Disconnect", py.None())?,
+            Self::Connect { cc } => {
+                let inner = PyDict::new(py);
+                inner.set_item("cc", cc.number())?;
+                dict.set_item("Connect", inner)?;
+            }
+            Self::Disconnect { cc } => {
+                let inner = PyDict::new(py);
+                inner.set_item("cc", cc.number())?;
+                dict.set_item("Disconnect", inner)?;
+            }
             Self::DeviceStatus { code, raw } => {
                 let inner = PyDict::new(py);
                 inner.set_item("code", code)?;
@@ -200,20 +248,22 @@ impl PdEventStream {
 
             let size_flag = bytes[offset];
 
-            // Connection/status event (0x45): 6-byte header with ts24 + code
-            if size_flag == PD_EVENT_TYPE_CONNECTION {
-                let ts24 = u32::from_le_bytes([bytes[offset + 1], bytes[offset + 2], bytes[offset + 3], 0]);
-                let event_code = bytes[offset + 5];
-                let data = match event_code {
-                    PD_CONNECTION_CONNECT | PD_CONNECTION_CONNECT_LEGACY => PdEventData::Connect,
-                    PD_CONNECTION_DISCONNECT | PD_CONNECTION_DISCONNECT_LEGACY => PdEventData::Disconnect,
+            // Status record: [flag][u32 timestamp][code]. The code's low nibble
+            // is the event, its high nibble the CC line of a connection change.
+            if size_flag & PD_EVENT_MESSAGE_FLAG == 0 && size_flag & PD_EVENT_SIZE_MASK == PD_EVENT_SIZE_OFFSET {
+                let record = &bytes[offset..offset + PD_EVENT_HEADER_SIZE];
+                let timestamp_ms = u32::from_le_bytes([record[1], record[2], record[3], record[4]]);
+                let code = record[5];
+                let data = match (code & 0x0F, CcLine::from_nibble(code >> 4)) {
+                    (PD_EVENT_CODE_CONNECT, Some(cc)) => PdEventData::Connect { cc },
+                    (PD_EVENT_CODE_DISCONNECT, Some(cc)) => PdEventData::Disconnect { cc },
                     _ => PdEventData::DeviceStatus {
-                        code: event_code,
-                        raw: bytes[offset..offset + PD_EVENT_HEADER_SIZE].to_vec(),
+                        code,
+                        raw: record.to_vec(),
                     },
                 };
                 events.push(PdEvent {
-                    timestamp: Time::new::<millisecond>(f64::from(ts24)),
+                    timestamp: Time::new::<millisecond>(f64::from(timestamp_ms)),
                     data,
                 });
                 offset += PD_EVENT_HEADER_SIZE;
@@ -276,8 +326,8 @@ impl PdEventStream {
     /// Helper: get connection state changes
     pub fn connection_events(&self) -> impl Iterator<Item = (&Time, bool)> {
         self.events.iter().filter_map(|e| match &e.data {
-            PdEventData::Connect => Some((&e.timestamp, true)),
-            PdEventData::Disconnect => Some((&e.timestamp, false)),
+            PdEventData::Connect { .. } => Some((&e.timestamp, true)),
+            PdEventData::Disconnect { .. } => Some((&e.timestamp, false)),
             _ => None,
         })
     }
@@ -298,12 +348,12 @@ impl PdEvent {
 
     fn __repr__(&self) -> String {
         match &self.data {
-            PdEventData::Connect => format!(
-                "PdEvent(timestamp={}ms, type=connect)",
+            PdEventData::Connect { cc } => format!(
+                "PdEvent(timestamp={}ms, type=connect, cc={cc})",
                 self.timestamp.get::<millisecond>()
             ),
-            PdEventData::Disconnect => format!(
-                "PdEvent(timestamp={}ms, type=disconnect)",
+            PdEventData::Disconnect { cc } => format!(
+                "PdEvent(timestamp={}ms, type=disconnect, cc={cc})",
                 self.timestamp.get::<millisecond>()
             ),
             PdEventData::DeviceStatus { code, raw } => format!(
