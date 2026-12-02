@@ -138,9 +138,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A `preferences` feature with `Preferences`, the settings the GUIs share,
   saved as JSON.
 - `Metric` implements serde's traits with the `serde` feature.
+- `PdMonitor` follows a meter's PD activity for a front end: it describes
+  each event for the log, detects an attached sink and tracks the contract.
+  The egui and Slint apps use it instead of wiring `PdLogger`,
+  `PdConnectionTracker` and `PdContract` together themselves.
+- `PdRequest` is a Request or EPR_Request with the PDO it selects. It prints
+  the `RDO:` line of the log and the contract line; `PdContract::request`
+  returns it.
+- `PdLogEntry::raw` holds the wire message or unknown status record behind an
+  entry, and `pd_log::format_hex` prints bytes as `45 34 12`.
 
 ### Changed
 
+- `PdContract::observe` takes a `DecodedPdEvent` (as `PdLogger::decode_and_log`
+  returns it) and keeps the offered PDOs itself, instead of reading the
+  request back out of the log entry's `RDO:` text.
+- `PdLogEntry::timestamp` and `PdTraceEntry::timestamp` are `DeviceTime`
+  (were `timestamp_seconds: f64`). `PdTraceEntry::layout` and `time_label`
+  print trace stamps at the firmware's resolution: whole seconds on 1.x,
+  milliseconds on 2.x, where the Slint app showed whole seconds for both.
+- Requests in the log and the contract line drop the word `Requesting`
+  (`Battery PDO#1 @ 15W`), and raw bytes print as `45 34 12` rather than as
+  a Rust list.
+- `km003c pd capture` prints through `PdLogger`, so its request lines keep
+  fractional amperes (2.2 A printed as 2.0 A), and `km003c pd trace` names
+  states as the installed firmware does.
+- The egui PD timeline groups repeated errors by their bytes and repeated
+  unknown status records by their flags byte, rather than by detail text.
+- `pd_log` is split into submodules; its public functions stay at
+  `km003c_lib::pd_log`.
 - `KM003C::send` takes a `Command` (Connect, GetData, StartGraph, MemoryRead,
   StreamingAuth and the other host commands) instead of any `Packet`, so a
   reply cannot be sent to the meter. `Packet` stays the wire model for both

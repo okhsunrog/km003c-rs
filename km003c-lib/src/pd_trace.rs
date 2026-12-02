@@ -213,7 +213,8 @@ impl PdTrace {
                 Some(name) => (PdTraceCategory::TypeCState, format!("{name} (0x{code:02x})")),
             };
             PdTraceEntry {
-                timestamp_seconds: event.timestamp.as_seconds(),
+                timestamp: event.timestamp,
+                layout: self.layout,
                 category,
                 source: "Type-C state",
                 label,
@@ -226,14 +227,17 @@ impl PdTrace {
                 kind => (PdTraceCategory::ProtocolEvent, format!("{kind:?} (0x{code:02x})")),
             };
             PdTraceEntry {
-                timestamp_seconds: event.timestamp.as_seconds(),
+                timestamp: event.timestamp,
+                layout: self.layout,
                 category,
                 source: "Protocol trace",
                 label,
             }
         });
         let mut entries = states.chain(protocol).collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.timestamp_seconds.total_cmp(&right.timestamp_seconds));
+        // Sorting by the raw clock misorders events across its 49.7-day wrap,
+        // which one trace read never spans in practice.
+        entries.sort_by_key(|entry| entry.timestamp.as_millis());
         entries
     }
 }
@@ -252,8 +256,11 @@ pub enum PdTraceCategory {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PdTraceEntry {
-    /// Device uptime; whole seconds on firmware 1.x.
-    pub timestamp_seconds: f64,
+    /// Device time of the event; firmware 1.x stamps whole seconds.
+    pub timestamp: DeviceTime,
+    /// The firmware layout the trace was read with, which sets the stamp
+    /// resolution.
+    pub layout: FirmwareLayout,
     pub category: PdTraceCategory,
     /// The queue the event came from: `"Type-C state"` or `"Protocol trace"`.
     pub source: &'static str,
@@ -262,12 +269,18 @@ pub struct PdTraceEntry {
 }
 
 impl PdTraceEntry {
+    /// The time at the resolution the firmware stamps: `12 s` on 1.x,
+    /// `12.345 s` on 2.x.
+    pub fn time_label(&self) -> String {
+        match self.layout {
+            FirmwareLayout::V1 => format!("{} s", self.timestamp.as_millis() / 1000),
+            FirmwareLayout::V2 => self.timestamp.to_string(),
+        }
+    }
+
     /// The entry on one line.
     pub fn summary(&self) -> String {
-        format!(
-            "[uptime {:>8.0}s] {}: {}",
-            self.timestamp_seconds, self.source, self.label
-        )
+        format!("[uptime {}] {}: {}", self.time_label(), self.source, self.label)
     }
 }
 

@@ -1,6 +1,7 @@
 //! The bounded USB PD log and its selectable, optionally paused view.
 use eframe::egui::{self, Align, Color32, FontId, TextEdit, TextStyle, text::LayoutJob};
-use km003c_lib::{PdLogCategory, PdLogEntry, PdTraceCategory, PdTraceEntry};
+use km003c_lib::pd_log::format_hex;
+use km003c_lib::{DeviceTime, PdLogCategory, PdLogEntry, PdTraceCategory, PdTraceEntry};
 use std::{collections::VecDeque, ops::Deref};
 
 use crate::readable_color;
@@ -8,15 +9,16 @@ use crate::readable_color;
 #[derive(Clone)]
 pub struct PdLogRow {
     pub entry: PdLogEntry,
-    pub first_timestamp: f64,
+    pub first_timestamp: DeviceTime,
     pub count: u64,
-    pub latest_raw: Option<String>,
+    /// The record of the latest repeat of a grouped diagnostic.
+    pub latest_raw: Option<Vec<u8>>,
 }
 
 impl From<PdLogEntry> for PdLogRow {
     fn from(entry: PdLogEntry) -> Self {
         Self {
-            first_timestamp: entry.timestamp_seconds,
+            first_timestamp: entry.timestamp,
             entry,
             count: 1,
             latest_raw: None,
@@ -40,32 +42,44 @@ impl PdLogRow {
                 "{} · ×{} since {:.3}s",
                 self.entry.summary(),
                 self.count,
-                self.first_timestamp
+                self.first_timestamp.as_seconds()
             )
         }
     }
 }
 
+/// Errors and diagnostics repeating within this time join the earlier row.
+const REPEAT_WINDOW_MS: u32 = 2_000;
+
+/// Whether `entry` repeats the error or diagnostic in `row`: the same event,
+/// with the same bytes for an error and the same flags byte for an unknown
+/// status record, whose other bytes vary.
+fn repeats(row: &PdLogRow, entry: &PdLogEntry) -> bool {
+    let same_bytes = if entry.category == PdLogCategory::Diagnostic {
+        row.raw.first() == entry.raw.first()
+    } else {
+        row.raw == entry.raw
+    };
+    row.kind == entry.kind
+        && row.category == entry.category
+        && row.sop == entry.sop
+        && row.sent_by_meter == entry.sent_by_meter
+        && same_bytes
+        && entry
+            .timestamp
+            .since(row.timestamp)
+            .is_some_and(|elapsed| elapsed <= REPEAT_WINDOW_MS)
+}
+
 pub fn push(log: &mut VecDeque<PdLogRow>, entry: PdLogEntry, capacity: usize) {
     if matches!(entry.category, PdLogCategory::Error | PdLogCategory::Diagnostic)
-        && let Some(row) = log.iter_mut().rev().take(64).find(|row| {
-            row.category == entry.category
-                && row.sop == entry.sop
-                && row.title == entry.title
-                && (if entry.category == PdLogCategory::Diagnostic {
-                    row.details.first() == entry.details.first()
-                } else {
-                    row.details == entry.details
-                })
-                && row.header == entry.header
-                && (0.0..=2.0).contains(&(entry.timestamp_seconds - row.timestamp_seconds))
-        })
+        && let Some(row) = log.iter_mut().rev().take(64).find(|row| repeats(row, &entry))
     {
         row.count += 1;
+        row.entry.timestamp = entry.timestamp;
         if entry.category == PdLogCategory::Diagnostic {
-            row.latest_raw = entry.details.get(1).cloned();
+            row.latest_raw = Some(entry.raw);
         }
-        row.entry.timestamp_seconds = entry.timestamp_seconds;
         return;
     }
     log.push_back(entry.into());
@@ -80,10 +94,10 @@ enum TimelineEntry<'a> {
 }
 
 impl TimelineEntry<'_> {
-    fn timestamp_seconds(&self) -> f64 {
+    fn timestamp(&self) -> DeviceTime {
         match self {
-            Self::Protocol(entry) => entry.timestamp_seconds,
-            Self::FirmwareTrace(entry) => entry.timestamp_seconds,
+            Self::Protocol(entry) => entry.timestamp,
+            Self::FirmwareTrace(entry) => entry.timestamp,
         }
     }
 }
@@ -116,7 +130,7 @@ fn entries<'a>(
     if filter.trace {
         timeline.extend(trace_log.iter().map(TimelineEntry::FirmwareTrace));
     }
-    timeline.sort_by(|left, right| left.timestamp_seconds().total_cmp(&right.timestamp_seconds()));
+    timeline.sort_by_key(|entry| entry.timestamp().as_millis());
     timeline
 }
 
@@ -311,8 +325,11 @@ fn format_document(ui: &egui::Ui, timeline: Vec<TimelineEntry<'_>>, font: &FontI
                 };
                 let color = readable_color(ui, color);
                 append(&format!("[WIRE] {}", entry.summary()), color);
-                for detail in entry.details.iter().chain(entry.latest_raw.iter()) {
+                for detail in &entry.details {
                     append(&format!("       {detail}"), color);
+                }
+                if let Some(raw) = &entry.latest_raw {
+                    append(&format!("       Latest: {}", format_hex(raw)), color);
                 }
             }
             TimelineEntry::FirmwareTrace(entry) => {
@@ -337,7 +354,7 @@ mod tests {
     #[test]
     fn pd_timeline_filters_and_orders_both_sources() {
         let wire = |kind: ControlMessageType, title: &str| PdLogEntry {
-            timestamp_seconds: 12.25,
+            timestamp: DeviceTime::from_millis(12_250),
             kind: PdLogKind::Message(MessageType::Control(kind)),
             category: PdLogCategory::Control,
             sop: Some(Sop::Sop),
@@ -345,6 +362,7 @@ mod tests {
             title: title.to_string(),
             header: None,
             details: Vec::new(),
+            raw: Vec::new(),
         };
         let protocol_log = VecDeque::from([
             wire(ControlMessageType::Accept, "Accept").into(),
@@ -384,23 +402,24 @@ mod tests {
         );
     }
 
-    fn diagnostic(time: f64, raw: &str) -> PdLogEntry {
+    fn diagnostic(time_ms: u32, raw: &[u8]) -> PdLogEntry {
         PdLogEntry {
-            timestamp_seconds: time,
+            timestamp: DeviceTime::from_millis(time_ms),
             kind: PdLogKind::UnknownStatus { code: 0x02 },
             category: PdLogCategory::Diagnostic,
             sop: None,
             sent_by_meter: false,
             title: "Unknown status record 0x02".into(),
             header: None,
-            details: vec!["Flags: 00".into(), raw.into()],
+            details: vec![format!("Flags: {:02X}", raw[0]), format!("Raw: {}", format_hex(raw))],
+            raw: raw.to_vec(),
         }
     }
 
     #[test]
     fn paused_document_survives_live_buffer_eviction() {
         let mut view = TimelineView::default();
-        let mut protocol = VecDeque::from([diagnostic(1.0, "original payload").into()]);
+        let mut protocol = VecDeque::from([diagnostic(1_000, &[0x45, 0x01]).into()]);
         let trace = VecDeque::new();
         let filter = TimelineFilter {
             protocol: true,
@@ -411,10 +430,10 @@ mod tests {
 
         let output = egui::Context::default().run_ui(Default::default(), |ui| {
             let original = view.document(ui, &protocol, &trace, filter).text.clone();
-            assert!(original.contains("\n       original payload"));
+            assert!(original.contains("\n       Raw: 45 01"));
             view.pause(&protocol, &trace);
 
-            push(&mut protocol, diagnostic(4.0, "new payload"), 1);
+            push(&mut protocol, diagnostic(4_000, &[0x45, 0x02]), 1);
             view.invalidate_live();
             assert_eq!(view.document(ui, &protocol, &trace, filter).text, original);
             let hidden = TimelineFilter {
@@ -428,7 +447,7 @@ mod tests {
             assert!(
                 view.document(ui, &protocol, &trace, filter)
                     .text
-                    .contains("\n       new payload")
+                    .contains("\n       Raw: 45 02")
             );
         });
         // The frame's font atlas update has nowhere to go in a test.
@@ -437,43 +456,40 @@ mod tests {
     #[test]
     fn errors_only_group_when_the_original_payload_matches() {
         let mut log = VecDeque::new();
-        let error = |time, raw: &str| PdLogEntry {
-            timestamp_seconds: time,
+        let error = |time_ms, raw: &[u8]| PdLogEntry {
+            timestamp: DeviceTime::from_millis(time_ms),
             kind: PdLogKind::ParseError,
             category: PdLogCategory::Error,
             sop: Some(Sop::Sop),
             sent_by_meter: false,
             title: "Parse error".into(),
             header: None,
-            details: vec![raw.into()],
+            details: vec![format!("Hex: {}", format_hex(raw))],
+            raw: raw.to_vec(),
         };
-        push(&mut log, error(0.0, "01 02"), 10);
-        push(&mut log, error(0.1, "01 02"), 10);
-        push(&mut log, error(0.2, "01 03"), 10);
-        assert_eq!(log.len(), 2);
+        push(&mut log, error(0, &[1, 2]), 10);
+        push(&mut log, error(100, &[1, 2]), 10);
+        push(&mut log, error(200, &[1, 3]), 10);
+        push(&mut log, error(2_300, &[1, 3]), 10);
+        assert_eq!(log.len(), 3, "a repeat after the window starts a new row");
         assert_eq!(log[0].count, 2);
-        assert_eq!(log[1].details, ["01 03"]);
+        assert_eq!(log[1].raw, [1, 3]);
     }
 
     #[test]
     fn repeated_diagnostics_keep_counts_time_span_and_distinct_raw_payloads() {
         let mut log = VecDeque::new();
-        for i in 0..1000 {
-            push(
-                &mut log,
-                diagnostic(i as f64 / 10.0, &format!("45 {i} 00 00 00 02")),
-                100,
-            );
+        for i in 0..1000u32 {
+            let [low, high, ..] = i.to_le_bytes();
+            push(&mut log, diagnostic(i * 100, &[0x45, low, high, 0, 0, 0x02]), 100);
         }
         assert_eq!(log.len(), 1);
         assert_eq!(log[0].count, 1000);
-        assert_eq!(log[0].first_timestamp, 0.0);
-        assert_eq!(log[0].timestamp_seconds, 99.9);
-        assert_eq!(log[0].latest_raw.as_deref(), Some("45 999 00 00 00 02"));
-        assert_eq!(log[0].details[1], "45 0 00 00 00 02");
-        let mut different = diagnostic(100.0, "45 01 00 00 80 02");
-        different.details[0] = "Flags: 80".into();
-        push(&mut log, different, 100);
+        assert_eq!(log[0].first_timestamp, DeviceTime::from_millis(0));
+        assert_eq!(log[0].timestamp, DeviceTime::from_millis(99_900));
+        assert_eq!(log[0].latest_raw.as_deref(), Some(&[0x45, 0xE7, 0x03, 0, 0, 0x02][..]));
+        assert_eq!(log[0].raw, [0x45, 0, 0, 0, 0, 0x02]);
+        push(&mut log, diagnostic(100_000, &[0x80, 0x01, 0, 0, 0, 0x02]), 100);
         assert_eq!(log.len(), 2, "different raw payloads must not be lost");
     }
 }
