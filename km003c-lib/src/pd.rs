@@ -416,11 +416,11 @@ impl PdEventStream {
     /// Expected format: 12-byte preamble + repeated (6-byte header + wire data) events
     pub fn from_bytes(bytes: Bytes) -> Result<Self, KMError> {
         if bytes.len() < PD_STATUS_SIZE {
-            return Err(KMError::InvalidPacket(format!(
-                "PD event stream too short for preamble: need {}, got {}",
-                PD_STATUS_SIZE,
-                bytes.len()
-            )));
+            return Err(KMError::Truncated {
+                what: "PD event stream preamble",
+                expected: PD_STATUS_SIZE,
+                actual: bytes.len(),
+            });
         }
 
         // Parse preamble
@@ -434,12 +434,11 @@ impl PdEventStream {
         // Parse events
         while offset < bytes.len() {
             if bytes.len() - offset < PD_EVENT_HEADER_SIZE {
-                return Err(KMError::InvalidPacket(format!(
-                    "Incomplete PD event header at offset {}: need {}, got {}",
-                    offset,
-                    PD_EVENT_HEADER_SIZE,
-                    bytes.len() - offset
-                )));
+                return Err(KMError::Truncated {
+                    what: "PD event record header",
+                    expected: PD_EVENT_HEADER_SIZE,
+                    actual: bytes.len() - offset,
+                });
             }
 
             let size_flag = bytes[offset];
@@ -492,11 +491,11 @@ impl PdEventStream {
             offset += PD_EVENT_HEADER_SIZE;
 
             if bytes.len() - offset < wire_len {
-                return Err(KMError::InvalidPacket(format!(
-                    "Insufficient bytes for wire data: expected {}, got {}",
-                    wire_len,
-                    bytes.len() - offset
-                )));
+                return Err(KMError::Truncated {
+                    what: "PD message",
+                    expected: wire_len,
+                    actual: bytes.len() - offset,
+                });
             }
 
             let wire_data = if wire_len > 0 {

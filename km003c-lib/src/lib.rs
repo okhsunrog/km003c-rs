@@ -44,7 +44,7 @@ pub use device::{ConnectionMode, DeviceConfig, DeviceSelector, DeviceState, KM00
 pub use device_time::DeviceTime;
 pub use firmware_version::{FirmwareLayout, FirmwareVersion, ParseContext};
 pub use measurement::{MeasurementAccumulator, MeasurementSample, Metric};
-pub use message::{Packet, PayloadData};
+pub use message::{Command, Packet, PayloadData};
 pub use offline::{LogMetadata, LogMetadataResponse, OfflineLog, OfflineLogSample, OfflineLogSampleRaw};
 pub use offline_view::{OfflineRecordingView, OfflineViewSample};
 pub use packet::{Attribute, AttributeSet, LogicalPacket, PacketPeek, RawPacket};

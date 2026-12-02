@@ -53,7 +53,7 @@ use crate::auth::{
 };
 use crate::error::KMError;
 use crate::firmware_version::{FirmwareVersion, ParseContext};
-use crate::message::Packet;
+use crate::message::{Command, Packet};
 use crate::offline::{LogMetadata, LogMetadataResponse, OfflineLog};
 use crate::packet::{Attribute, AttributeSet, PacketPeek, PacketType, RawPacket};
 use crate::pd::{PdEventStream, PdStatus};
@@ -222,9 +222,9 @@ pub enum ConnectionMode {
 
 fn ensure_adcqueue_available(mode: &ConnectionMode) -> Result<(), KMError> {
     match mode {
-        ConnectionMode::Basic => Err(KMError::Protocol(
-            "AdcQueue streaming requires Full mode (vendor interface)".to_string(),
-        )),
+        ConnectionMode::Basic => Err(KMError::RequiresFullMode {
+            operation: "AdcQueue streaming",
+        }),
         ConnectionMode::Full(state) if !state.adcqueue_enabled => Err(KMError::Protocol(
             "StreamingAuth did not enable AdcQueue streaming".to_string(),
         )),
@@ -656,8 +656,8 @@ impl KM003C {
     ///
     /// This is a low-level protocol-research API. Prefer command-specific methods
     /// such as [`Self::request_data`] and [`Self::read_memory_block`] for normal use.
-    pub async fn send(&mut self, packet: Packet) -> Result<(), KMError> {
-        self.send_tracked(packet).await.map(|_| ())
+    pub async fn send(&mut self, command: Command) -> Result<(), KMError> {
+        self.send_tracked(command).await.map(|_| ())
     }
 
     /// Send a high-level packet and return the transaction ID placed on the wire.
@@ -665,9 +665,9 @@ impl KM003C {
     /// `MemoryRead` and `StreamingAuth` need no special casing here: their
     /// vendor header layout is produced by `Packet::to_raw_packet` like every
     /// other command.
-    pub(crate) async fn send_tracked(&mut self, packet: Packet) -> Result<u8, KMError> {
+    pub(crate) async fn send_tracked(&mut self, command: Command) -> Result<u8, KMError> {
         let id = self.next_transaction_id();
-        let raw_packet = packet.to_raw_packet(id)?;
+        let raw_packet = command.to_raw_packet(id)?;
         self.send_raw_packet(raw_packet).await?;
         Ok(id)
     }
@@ -854,20 +854,21 @@ impl KM003C {
         Self::parse_response(raw_bytes, self.parse_context)
     }
 
-    pub(crate) async fn expect_accept(&mut self, id: u8, command: &str) -> Result<(), KMError> {
+    pub(crate) async fn expect_accept(&mut self, id: u8, command: &'static str) -> Result<(), KMError> {
         match self.receive_control_response(id).await? {
             Packet::Accept { .. } => Ok(()),
-            Packet::Reject { .. } => Err(KMError::Protocol(format!("{command} was rejected by the device"))),
-            Packet::NotReadable { .. } => Err(KMError::Protocol(format!("{command} is not readable"))),
-            other => Err(KMError::Protocol(format!(
-                "Expected Accept for {command}, got {other:?}"
-            ))),
+            Packet::Reject { .. } => Err(KMError::Rejected { command }),
+            Packet::NotReadable { .. } => Err(KMError::Rejected { command }),
+            other => Err(KMError::UnexpectedResponse {
+                expected: "Accept",
+                got: format!("{other:?}"),
+            }),
         }
     }
 
     /// Request data with a specific attribute set
     pub async fn request_data(&mut self, mask: AttributeSet) -> Result<Packet, KMError> {
-        let id = self.send_tracked(Packet::GetData { attributes: mask }).await?;
+        let id = self.send_tracked(Command::GetData { attributes: mask }).await?;
         let raw_bytes = self
             .receive_matching_raw(|bytes| response_matches(bytes, id, PacketType::PutData))
             .await?;
@@ -879,28 +880,25 @@ impl KM003C {
     /// Request ADC data only
     pub async fn request_adc_data(&mut self) -> Result<AdcDataSimple, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::Adc)).await?;
-        packet
-            .get_adc()
-            .cloned()
-            .ok_or_else(|| KMError::Protocol("No ADC data in response".to_string()))
+        packet.get_adc().cloned().ok_or(KMError::MissingPayload {
+            attribute: Attribute::Adc,
+        })
     }
 
     /// Request and parse the two read-only settings blocks.
     pub async fn request_settings(&mut self) -> Result<Settings, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::Settings)).await?;
-        packet
-            .get_settings()
-            .cloned()
-            .ok_or_else(|| KMError::Protocol("No Settings data in response".to_string()))
+        packet.get_settings().cloned().ok_or(KMError::MissingPayload {
+            attribute: Attribute::Settings,
+        })
     }
 
     /// Request and drain the internal USB PD state-machine trace queues.
     pub async fn request_pd_trace(&mut self) -> Result<crate::pd_trace::PdTrace, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::PdTrace)).await?;
-        packet
-            .get_pd_trace()
-            .cloned()
-            .ok_or_else(|| KMError::Protocol("No PD trace data in response".to_string()))
+        packet.get_pd_trace().cloned().ok_or(KMError::MissingPayload {
+            attribute: Attribute::PdTrace,
+        })
     }
 
     /// Request metadata for the offline log currently selected on the device.
@@ -911,7 +909,9 @@ impl KM003C {
         match packet.get_log_metadata() {
             Some(LogMetadataResponse::Empty) => Ok(Vec::new()),
             Some(LogMetadataResponse::Available(metadata)) => Ok(metadata.clone()),
-            None => Err(KMError::Protocol("No LogMetadata data in response".to_string())),
+            None => Err(KMError::MissingPayload {
+                attribute: Attribute::LogMetadata,
+            }),
         }
     }
 
@@ -971,7 +971,7 @@ impl KM003C {
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn enable_pd_monitor(&mut self) -> Result<(), KMError> {
-        let id = self.send_tracked(Packet::EnablePdMonitor).await?;
+        let id = self.send_tracked(Command::EnablePdMonitor).await?;
         self.expect_accept(id, "EnablePdMonitor").await
     }
 
@@ -981,7 +981,7 @@ impl KM003C {
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn disable_pd_monitor(&mut self) -> Result<(), KMError> {
-        let id = self.send_tracked(Packet::DisablePdMonitor).await?;
+        let id = self.send_tracked(Command::DisablePdMonitor).await?;
         self.expect_accept(id, "DisablePdMonitor").await
     }
 
@@ -1003,7 +1003,7 @@ impl KM003C {
         const MAX_CONNECT_RETRIES: u8 = 3;
         let mut last_error = None;
         for attempt in 1..=MAX_CONNECT_RETRIES {
-            match self.send_tracked(Packet::Connect).await {
+            match self.send_tracked(Command::Connect).await {
                 Err(err) => last_error = Some(format!("Connect send failed: {err:?}")),
                 Ok(id) => match self.expect_accept(id, "Connect").await {
                     Ok(()) => {
@@ -1077,7 +1077,7 @@ impl KM003C {
     }
 
     async fn perform_streaming_auth(&mut self, credential: AuthCredential) -> Result<StreamingAuthResult, KMError> {
-        self.send_tracked(Packet::StreamingAuth { credential }).await?;
+        self.send_tracked(Command::StreamingAuth { credential }).await?;
         let response = self
             // StreamingAuth is the documented exception to normal transaction
             // correlation: captured device responses always carry ID 0.
@@ -1305,7 +1305,7 @@ impl KM003C {
     pub async fn start_graph_mode(&mut self, rate: SampleRate) -> Result<(), KMError> {
         ensure_adcqueue_available(&self.mode)?;
 
-        let id = self.send_tracked(Packet::StartGraph { rate }).await?;
+        let id = self.send_tracked(Command::StartGraph { rate }).await?;
         self.expect_accept(id, "StartGraph").await?;
         self.parse_context.graph_rate = Some(rate);
         Ok(())
@@ -1322,12 +1322,12 @@ impl KM003C {
     /// treated as already stopped.
     pub async fn stop_graph_mode(&mut self) -> Result<(), KMError> {
         if self.is_basic_mode() {
-            return Err(KMError::Protocol(
-                "AdcQueue streaming requires Full mode (vendor interface)".to_string(),
-            ));
+            return Err(KMError::RequiresFullMode {
+                operation: "AdcQueue streaming",
+            });
         }
 
-        let id = self.send_tracked(Packet::StopGraph).await?;
+        let id = self.send_tracked(Command::StopGraph).await?;
         match self.receive_control_response(id).await? {
             Packet::Accept { .. } => {}
             Packet::Reject { .. } => debug!("StopGraph rejected, the device was not streaming"),
@@ -1344,7 +1344,7 @@ impl KM003C {
 
 impl crate::memory::MemoryReadIo for KM003C {
     async fn begin_read(&mut self, address: u32, size: u32) -> Result<(u8, RawPacket), KMError> {
-        let id = self.send_tracked(Packet::MemoryRead { address, size }).await?;
+        let id = self.send_tracked(Command::MemoryRead { address, size }).await?;
         let bytes = self
             .receive_matching_raw(|bytes| memory_confirmation_matches(bytes, id))
             .await?;

@@ -42,14 +42,10 @@ pub(crate) async fn read(io: &mut impl MemoryReadIo, address: u32, size: u32) ->
         let (id, confirmation) = io.begin_read(chunk_address, requested).await?;
         match confirmation.packet_type() {
             PacketType::Rejected => {
-                return Err(KMError::Protocol(format!(
-                    "MemoryRead at 0x{chunk_address:08X} was rejected"
-                )));
+                return Err(KMError::Rejected { command: "MemoryRead" });
             }
             PacketType::NotReadable => {
-                return Err(KMError::Protocol(format!(
-                    "Memory address 0x{chunk_address:08X} is not readable"
-                )));
+                return Err(KMError::NotReadable { address: chunk_address });
             }
             _ => {}
         }

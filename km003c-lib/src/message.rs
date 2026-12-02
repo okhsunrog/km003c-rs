@@ -33,6 +33,75 @@ pub enum PayloadData {
     Unknown { attribute: Attribute, data: Vec<u8> },
 }
 
+/// A command the host sends to the meter: the only packets
+/// [`KM003C::send`](crate::KM003C::send) accepts.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Connect,
+    Disconnect,
+    GetData {
+        attributes: AttributeSet,
+    },
+    /// Start AdcQueue streaming at a rate.
+    StartGraph {
+        rate: SampleRate,
+    },
+    StopGraph,
+    EnablePdMonitor,
+    DisablePdMonitor,
+    /// Read device memory; the request payload is encrypted.
+    MemoryRead {
+        address: u32,
+        size: u32,
+    },
+    StreamingAuth {
+        credential: AuthCredential,
+    },
+}
+
+impl Command {
+    /// The command's name, for messages.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::Connect => "Connect",
+            Self::Disconnect => "Disconnect",
+            Self::GetData { .. } => "GetData",
+            Self::StartGraph { .. } => "StartGraph",
+            Self::StopGraph => "StopGraph",
+            Self::EnablePdMonitor => "EnablePdMonitor",
+            Self::DisablePdMonitor => "DisablePdMonitor",
+            Self::MemoryRead { .. } => "MemoryRead",
+            Self::StreamingAuth { .. } => "StreamingAuth",
+        }
+    }
+
+    /// Frame the command with a transaction ID.
+    pub fn to_raw_packet(self, id: u8) -> Result<RawPacket, KMError> {
+        Packet::from(self).to_raw_packet(id)
+    }
+}
+
+impl From<Command> for Packet {
+    fn from(command: Command) -> Self {
+        match command {
+            Command::Connect => Self::Connect,
+            Command::Disconnect => Self::Disconnect,
+            Command::GetData { attributes } => Self::GetData { attributes },
+            Command::StartGraph { rate } => Self::StartGraph { rate },
+            Command::StopGraph => Self::StopGraph,
+            Command::EnablePdMonitor => Self::EnablePdMonitor,
+            Command::DisablePdMonitor => Self::DisablePdMonitor,
+            Command::MemoryRead { address, size } => Self::MemoryRead { address, size },
+            Command::StreamingAuth { credential } => Self::StreamingAuth { credential },
+        }
+    }
+}
+
+/// A packet in either direction, as the wire format describes it.
+///
+/// Commands and replies share one header format, so captures and other
+/// direction-agnostic parsing produce a `Packet`; code that talks to a meter
+/// sends [`Command`]s.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Packet {
     /// Data response with parsed payload data
@@ -237,11 +306,11 @@ impl Packet {
                         Attribute::Adc => {
                             // Parse ADC data (44 bytes)
                             if lp.payload.len() < ADC_DATA_SIZE {
-                                return Err(KMError::InvalidPacket(format!(
-                                    "ADC payload too small: expected {}, got {}",
-                                    ADC_DATA_SIZE,
-                                    lp.payload.len()
-                                )));
+                                return Err(KMError::Truncated {
+                                    what: "ADC payload",
+                                    expected: ADC_DATA_SIZE,
+                                    actual: lp.payload.len(),
+                                });
                             }
 
                             let adc_data_raw = AdcDataRaw::ref_from_bytes(&lp.payload[..ADC_DATA_SIZE])
@@ -279,11 +348,11 @@ impl Packet {
                                 PayloadData::LogMetadata(LogMetadataResponse::Empty)
                             } else {
                                 if !lp.payload.len().is_multiple_of(crate::offline::LOG_METADATA_SIZE) {
-                                    return Err(KMError::InvalidPacket(format!(
-                                        "LogMetadata payload length must be a multiple of {}, got {}",
-                                        crate::offline::LOG_METADATA_SIZE,
-                                        lp.payload.len()
-                                    )));
+                                    return Err(KMError::NotAMultiple {
+                                        what: "LogMetadata payload",
+                                        unit: crate::offline::LOG_METADATA_SIZE,
+                                        actual: lp.payload.len(),
+                                    });
                                 }
                                 let entries = lp
                                     .payload

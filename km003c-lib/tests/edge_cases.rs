@@ -19,16 +19,13 @@ fn test_packet_too_short_for_header() {
         let result = RawPacket::try_from(bytes);
 
         match result {
-            Err(KMError::InvalidPacket(msg)) => {
-                assert!(
-                    msg.contains("too short"),
-                    "{}: Expected 'too short' error, got: {}",
-                    description,
-                    msg
-                );
-            }
+            Err(KMError::Truncated {
+                what: "packet header",
+                expected: 4,
+                ..
+            }) => {}
             Ok(_) => panic!("{}: Expected error but got Ok", description),
-            Err(other) => panic!("{}: Expected InvalidPacket error, got: {:?}", description, other),
+            Err(other) => panic!("{}: Expected a truncated header, got: {:?}", description, other),
         }
     }
 }

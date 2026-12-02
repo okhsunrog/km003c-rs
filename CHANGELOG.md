@@ -141,6 +141,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `KM003C::send` takes a `Command` (Connect, GetData, StartGraph, MemoryRead,
+  StreamingAuth and the other host commands) instead of any `Packet`, so a
+  reply cannot be sent to the meter. `Packet` stays the wire model for both
+  directions; `Command` converts into it.
+- Errors carry structure instead of only text: `Truncated`, `WrongLength`
+  and `NotAMultiple` for malformed payloads, `Rejected { command }`,
+  `NotReadable { address }`, `UnexpectedResponse`, `MissingPayload` and
+  `RequiresFullMode`. `InsufficientData` and the unused `ParseError` are gone;
+  `Protocol` and `InvalidPacket` remain for the other cases.
+
 - Firmware installation makes no backup by default, in the CLI and the GUI:
   official releases can be downloaded again. `--backup PATH` (an unchecked
   option in the GUI) still saves the installed application first.

@@ -572,10 +572,11 @@ pub fn aes_ecb_decrypt_block(ciphertext: &[u8; 16], key: &[u8; 16]) -> [u8; 16] 
 /// Decrypted data, or error if ciphertext length is not a multiple of 16
 pub fn aes_ecb_decrypt_blocks(ciphertext: &[u8], key: &[u8; 16]) -> Result<Vec<u8>, crate::error::KMError> {
     if !ciphertext.len().is_multiple_of(AES_BLOCK_SIZE) {
-        return Err(crate::error::KMError::InvalidPacket(format!(
-            "AES ciphertext must be a multiple of {AES_BLOCK_SIZE} bytes, got {}",
-            ciphertext.len()
-        )));
+        return Err(crate::error::KMError::NotAMultiple {
+            what: "AES ciphertext",
+            unit: AES_BLOCK_SIZE,
+            actual: ciphertext.len(),
+        });
     }
 
     let cipher = Aes128::new(key.into());

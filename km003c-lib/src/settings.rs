@@ -115,11 +115,10 @@ impl Settings {
     /// which covers the block as last saved. [`Self::settings_a_checksum_matches`]
     /// and [`Self::settings_b_checksum_matches`] report the comparison.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KMError> {
-        let bytes: [u8; SETTINGS_SIZE] = bytes.try_into().map_err(|_| {
-            KMError::InvalidPacket(format!(
-                "Settings payload must be exactly {SETTINGS_SIZE} bytes, got {}",
-                bytes.len()
-            ))
+        let bytes: [u8; SETTINGS_SIZE] = bytes.try_into().map_err(|_| KMError::WrongLength {
+            what: "Settings payload",
+            expected: SETTINGS_SIZE,
+            actual: bytes.len(),
         })?;
         Ok(Self { bytes })
     }
