@@ -136,10 +136,11 @@ pub(crate) fn captured_test_view() -> OfflineRecordingView {
         OfflineLog::from_bytes(
             LogMetadata {
                 filename_raw,
-                unknown_0x10: 0x0a45,
+                completion_marker: crate::offline::LOG_METADATA_FINISHED,
                 sample_count: 3,
                 interval: Time::new::<millisecond>(10_000.0),
-                flags: 0,
+                max_samples: 10_000,
+                reserved_0x16: 0,
                 recorded_duration: Time::new::<second>(20.0),
                 final_charge: ElectricCharge::new::<microampere_hour>(-810_335.0),
                 final_energy: Energy::new::<microwatt_hour>(-5_747_232.0),

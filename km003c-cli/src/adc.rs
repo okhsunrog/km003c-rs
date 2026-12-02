@@ -7,7 +7,7 @@ use km003c_lib::uom::si::frequency::hertz;
 use km003c_lib::uom::si::power::watt;
 use km003c_lib::uom::si::thermodynamic_temperature::degree_celsius;
 use km003c_lib::{
-    GraphSampleRate, KM003C,
+    GraphSampleRate, KM003C, device_elapsed_ms,
     packet::{Attribute, AttributeSet},
 };
 use std::time::Duration;
@@ -112,33 +112,58 @@ pub async fn read(device: &mut KM003C) -> Result {
     Ok(())
 }
 
+/// Delivery statistics on the device clock that stamps samples.
 #[derive(Debug, Default)]
-struct SequenceStatistics {
-    previous: Option<u16>,
+struct TimeStatistics {
+    previous_ms: Option<u32>,
     intervals: u64,
-    elapsed_ticks: u64,
+    elapsed_ms: u64,
     missing_samples: u64,
+    repeats: u64,
 }
 
-impl SequenceStatistics {
-    fn observe(&mut self, rate: GraphSampleRate, sequence: u16) -> u16 {
-        let Some(previous) = self.previous.replace(sequence) else {
-            return 0;
-        };
+/// What one sample's time says about the stream.
+#[derive(Debug, PartialEq, Eq)]
+enum Arrival {
+    /// The next sample, after `missing` skipped ones.
+    New { missing: u32 },
+    /// A sample at or before the last one: the meter sent it again.
+    Repeat,
+}
 
-        let elapsed_ticks = sequence.wrapping_sub(previous);
-        let missing = rate.missing_samples(previous, sequence);
-        self.intervals += 1;
-        self.elapsed_ticks += u64::from(elapsed_ticks);
-        self.missing_samples += u64::from(missing);
-        missing
+impl TimeStatistics {
+    fn observe(&mut self, rate: GraphSampleRate, timestamp_ms: u32) -> Arrival {
+        let Some(previous_ms) = self.previous_ms else {
+            self.previous_ms = Some(timestamp_ms);
+            return Arrival::New { missing: 0 };
+        };
+        match device_elapsed_ms(previous_ms, timestamp_ms) {
+            Some(elapsed) if elapsed > 0 => {
+                let missing = rate.missing_samples(previous_ms, timestamp_ms);
+                self.previous_ms = Some(timestamp_ms);
+                self.intervals += 1;
+                self.elapsed_ms += u64::from(elapsed);
+                self.missing_samples += u64::from(missing);
+                Arrival::New { missing }
+            }
+            // The ring holds 64 samples, so a repeat lies at most that far
+            // back; further back, the meter's clock started over.
+            None if previous_ms.wrapping_sub(timestamp_ms) > 64 * rate.step_ms() => {
+                self.previous_ms = Some(timestamp_ms);
+                Arrival::New { missing: 0 }
+            }
+            _ => {
+                self.repeats += 1;
+                Arrival::Repeat
+            }
+        }
     }
 
     fn delivered_sample_rate(&self) -> Option<Frequency> {
-        (self.elapsed_ticks > 0).then(|| {
+        (self.elapsed_ms > 0).then(|| {
             Frequency::new::<hertz>(
-                self.intervals as f64 * GraphSampleRate::sequence_counter_frequency().get::<hertz>()
-                    / self.elapsed_ticks as f64,
+                self.intervals as f64 * GraphSampleRate::device_clock_frequency().get::<hertz>()
+                    / self.elapsed_ms as f64,
             )
         })
     }
@@ -177,19 +202,19 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
 
     println!("{}", "=".repeat(90));
     println!(
-        "{:>6} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8} {:>8}",
-        "Seq", "VBUS", "IBUS", "Power", "CC1", "CC2", "D+", "D-"
+        "{:>10} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8} {:>8}",
+        "Time", "VBUS", "IBUS", "Power", "CC1", "CC2", "D+", "D-"
     );
     println!(
-        "{:>6} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8} {:>8}",
-        "", "(V)", "(A)", "(W)", "(V)", "(V)", "(V)", "(V)"
+        "{:>10} {:>10} {:>10} {:>10} {:>8} {:>8} {:>8} {:>8}",
+        "(ms)", "(V)", "(A)", "(W)", "(V)", "(V)", "(V)", "(V)"
     );
     println!("{}", "=".repeat(90));
 
     let start_time = std::time::Instant::now();
     let mut total_samples = 0;
     let mut packet_count = 0;
-    let mut sequence_statistics = SequenceStatistics::default();
+    let mut time_statistics = TimeStatistics::default();
 
     let interrupted = {
         let collect = async {
@@ -222,9 +247,9 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
 
                 packet_count += 1;
 
-                if let Some((first, last)) = queue_data.sequence_range() {
+                if let Some((first, last)) = queue_data.time_range() {
                     tracing::debug!(
-                        "Packet {} - {} samples, seq {}..{}",
+                        "Packet {} - {} samples, {} ms..{} ms",
                         packet_count,
                         queue_data.samples.len(),
                         first,
@@ -233,21 +258,23 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
                 }
 
                 for sample in &queue_data.samples {
-                    let previous = sequence_statistics.previous;
-                    let dropped = sequence_statistics.observe(rate, sample.sequence);
-                    if dropped > 0 {
-                        let gap = sample
-                            .sequence
-                            .wrapping_sub(previous.expect("a gap requires a previous sample"));
-                        tracing::warn!("{dropped} samples dropped (gap={gap})");
+                    match time_statistics.observe(rate, sample.timestamp_ms) {
+                        Arrival::Repeat => {
+                            tracing::debug!("Dropping a repeated sample at {} ms", sample.timestamp_ms);
+                            continue;
+                        }
+                        Arrival::New { missing } if missing > 0 => {
+                            tracing::warn!("{missing} samples missing before {} ms", sample.timestamp_ms);
+                        }
+                        Arrival::New { .. } => {}
                     }
 
                     total_samples += 1;
 
                     if (total_samples - 1) % print_interval == 0 {
                         println!(
-                            "{:>6} {:>10.3} {:>10.3} {:>10.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3}",
-                            sample.sequence,
+                            "{:>10} {:>10.3} {:>10.3} {:>10.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3}",
+                            sample.timestamp_ms,
                             sample.vbus.get::<volt>(),
                             sample.ibus.get::<ampere>(),
                             sample.power.get::<watt>(),
@@ -290,12 +317,13 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
             total_samples as f64 / packet_count as f64
         );
     }
-    if let Some(rate) = sequence_statistics.delivered_sample_rate() {
+    if let Some(rate) = time_statistics.delivered_sample_rate() {
         println!("  Delivered sample rate (device clock): {:.1} SPS", rate.get::<hertz>());
     } else {
         println!("  Delivered sample rate (device clock): insufficient samples");
     }
-    println!("  Missing samples: {}", sequence_statistics.missing_samples);
+    println!("  Missing samples: {}", time_statistics.missing_samples);
+    println!("  Repeats dropped: {}", time_statistics.repeats);
     println!("  Expected rate: {} SPS", rate.frequency().get::<hertz>());
 
     Ok(())
@@ -306,10 +334,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sequence_rate_uses_device_ticks() {
-        let mut statistics = SequenceStatistics::default();
-        for sequence in [100, 120, 140] {
-            statistics.observe(GraphSampleRate::Sps50, sequence);
+    fn rate_uses_the_device_clock() {
+        let mut statistics = TimeStatistics::default();
+        for time in [100, 120, 140] {
+            statistics.observe(GraphSampleRate::Sps50, time);
         }
 
         assert_eq!(statistics.delivered_sample_rate().unwrap().get::<hertz>(), 50.0);
@@ -317,16 +345,33 @@ mod tests {
     }
 
     #[test]
-    fn sequence_rate_handles_rollover_and_dropped_samples() {
-        let mut rollover = SequenceStatistics::default();
-        rollover.observe(GraphSampleRate::Sps2, 65_300);
-        rollover.observe(GraphSampleRate::Sps2, 264);
-        assert_eq!(rollover.delivered_sample_rate().unwrap().get::<hertz>(), 2.0);
+    fn rate_handles_the_counter_wrap_and_missing_samples() {
+        let mut wrap = TimeStatistics::default();
+        wrap.observe(GraphSampleRate::Sps2, u32::MAX - 235);
+        wrap.observe(GraphSampleRate::Sps2, 264);
+        assert_eq!(wrap.delivered_sample_rate().unwrap().get::<hertz>(), 2.0);
 
-        let mut dropped = SequenceStatistics::default();
-        dropped.observe(GraphSampleRate::Sps50, 100);
-        dropped.observe(GraphSampleRate::Sps50, 140);
-        assert_eq!(dropped.delivered_sample_rate().unwrap().get::<hertz>(), 25.0);
-        assert_eq!(dropped.missing_samples, 1);
+        let mut gap = TimeStatistics::default();
+        gap.observe(GraphSampleRate::Sps50, 100);
+        assert_eq!(gap.observe(GraphSampleRate::Sps50, 140), Arrival::New { missing: 1 });
+        assert_eq!(gap.delivered_sample_rate().unwrap().get::<hertz>(), 25.0);
+        assert_eq!(gap.missing_samples, 1);
+    }
+
+    #[test]
+    fn repeats_are_reported_and_not_counted() {
+        let mut statistics = TimeStatistics::default();
+        for time in 1_000..=1_010 {
+            statistics.observe(GraphSampleRate::Sps1000, time);
+        }
+        for time in 995..=1_010 {
+            assert_eq!(statistics.observe(GraphSampleRate::Sps1000, time), Arrival::Repeat);
+        }
+        assert_eq!(
+            statistics.observe(GraphSampleRate::Sps1000, 1_011),
+            Arrival::New { missing: 0 }
+        );
+        assert_eq!(statistics.repeats, 16);
+        assert_eq!(statistics.missing_samples, 0);
     }
 }

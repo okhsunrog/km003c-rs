@@ -31,10 +31,6 @@ fn test_adc() {
         RawPacket::Data { header, .. } => header.reserved_flag(),
     };
     assert!(!reserved_flag);
-
-    println!("ADC Packet: {:?}", packet);
-    println!("Logical packet: attr={:?}, size={}", lp.attribute, lp.size);
-    println!("Type: {:?}", packet.packet_type());
 }
 
 #[test]
@@ -60,8 +56,6 @@ fn test_adc_data_packet() {
 
                     // Check sample rate
                     assert_eq!(adc.sample_rate, Some(SampleRate::Sps2));
-
-                    println!("ADC Data: {}", adc);
                 }
                 _ => panic!("Expected ADC payload"),
             }
@@ -181,7 +175,7 @@ fn test_adc_response_parsing_real_data() {
                         "Sample rate should be 50 SPS"
                     );
                     assert_eq!(adc_data.cc2_average.get::<volt>(), 0.0);
-                    assert_eq!(adc_data.status_word, 0x8000);
+                    assert_eq!(adc_data.reserved_36, 0x8000);
 
                     // Test USB data lines (should be ~0.000V)
                     assert!(
@@ -206,8 +200,6 @@ fn test_adc_response_parsing_real_data() {
                         "CC2 should be ~0.001V, got {}",
                         adc_data.cc2.get::<volt>()
                     );
-
-                    println!("Successfully parsed ADC data: {}", adc_data);
                 }
                 _ => panic!("Expected ADC payload"),
             }

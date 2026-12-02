@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Settings` exposes the offline recorder's configuration and the display
+  timeouts, read from the firmware's settings accessors: `record_interval`,
+  `record_start_threshold`, `record_stop_threshold`, `record_max_samples`,
+  `record_file_letter`, `record_data_offset`, `auto_dim_timeout`,
+  `screen_saver_timeout` and `theme_color`.
 - `PdEvent::sent_by_meter` (bit 6 of a PD record's flag) tells what the
   meter sent from what it received: 0xC0 marks a message it transmitted
   itself, such as the Discover Identity requests and GoodCRCs of its eMarker
@@ -113,6 +118,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Names that described what fields were guessed to be now say what they are:
+  - AdcQueue samples carry one `timestamp_ms: u32`, the meter's time,
+    instead of `sequence` and `marker`; it is bytes 0-3 of the sample.
+    `sequence_range` is `time_range`, `GraphSampleRate::sequence_step` is
+    `step_ms`, `from_sequence_step` is `from_step_ms`,
+    `sequence_counter_frequency` is `device_clock_frequency`, and
+    `sequence_elapsed` is `device_elapsed` / `device_elapsed_ms` (which
+    return `None` for a sample before the previous one).
+    `MeasurementSample` has `timestamp_ms` too, and its
+    `discarded_sequence_samples` counters are `discarded_repeats` and
+    `cumulative_discarded_repeats`; `RecordingSummary` likewise.
+  - The recording schema is version 2 with 22 columns: `device_time_ms`
+    replaces `sequence` and `marker`, and the discard columns are
+    `discarded_repeats` / `cumulative_discarded_repeats`. `pd capture
+    --adc-output` writes `device_time_ms` as well. Crash journals written by
+    0.4 have to be recovered with 0.4.
+  - `PdEventData::DeviceStatus` and `DecodedPdEvent::DeviceStatus` are
+    `UnknownStatus`: with the known events decoded, only status records with
+    an unrecognised code remain. The PD log calls them `Unknown status record`.
+  - `AdcDataRaw::status_word` and `AdcDataSimple::status_word` are
+    `reserved_36`: a constant 0x8000 the firmware never reads.
+
 - `AdcDataSimple::temperature` is an `Option`: `None` when the meter reports
   raw -32768, which it does while streaming at 1000 SPS and for one sample
   period after a rate change, where -256 °C used to be shown. Python's
@@ -151,6 +178,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- `km003c adc stream` printed and counted the AdcQueue samples the meter
+  sends a second time. It now drops them, reports how many, and shows each
+  sample's device time in milliseconds instead of its low 16 bits.
+
+- PdTrace Type-C states had the wrong names: the table followed a string blob
+  rather than the firmware's pointer table (V1.9.9 image `0x69d10`). A
+  recorded disconnect now reads `Unattached` (was `AttachedResistance`) and a
+  connect `TryWaitSink`, `AttachWaitMonitor`, `AttachedMonitor`; code 0x25 is
+  `CableCross`.
+- `LogMetadata` read byte 0x10-0x11 as one unknown word and 0x14 as the
+  interval in milliseconds. Byte 0x10 is the completion marker (0x45 once a
+  recording stops, `is_finished`), byte 0x11 the interval in seconds, and 0x14
+  the sample limit (`max_samples`); 0x16 (`reserved_0x16`, formerly `flags`)
+  is never written. Durations were right only because recordings so far used
+  10 s and 10000 samples. Exports write `km003c.offline.max_samples` and
+  `km003c.offline.finished` instead of `km003c.offline.flags`.
+- `Settings::sample_interval` was the recording's sample limit and is
+  replaced by `record_max_samples`.
+- `enable_pd_monitor` documents what the command does: it discards buffered
+  PD events and is rejected when sent twice; capture does not need it.
 
 - The meter re-sends up to 63 AdcQueue samples when a poll drains its ring
   buffer in the same millisecond a sample is written (46 repeats were seen at

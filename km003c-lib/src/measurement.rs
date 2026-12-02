@@ -1,7 +1,7 @@
 //! Continuous measurement stream reconstructed from AdcQueue samples.
 //!
 //! The device timestamps AdcQueue samples with its 32-bit millisecond uptime
-//! counter (`marker << 16 | sequence`). [`MeasurementAccumulator`] turns those
+//! counter. [`MeasurementAccumulator`] turns those
 //! samples into a monotonic device-time series: it drops samples the device
 //! sent again, reports gaps, and integrates charge and energy over device time
 //! rather than host time.
@@ -39,10 +39,8 @@ pub struct MeasurementSample {
     pub elapsed_us: u64,
     /// Index among accepted samples.
     pub sample_index: u64,
-    /// Device time in milliseconds, bits 0-15.
-    pub sequence: u16,
-    /// Device time in milliseconds, bits 16-31.
-    pub marker: u16,
+    /// Device time in milliseconds, on the clock of the PD timestamps.
+    pub timestamp_ms: u32,
     pub sample_rate_hz: u16,
     /// Samples the device skipped just before this one.
     pub missing_samples: u16,
@@ -54,8 +52,8 @@ pub struct MeasurementSample {
     pub cumulative_missing_samples: u64,
     pub cumulative_interpolated_duration_us: u64,
     /// Samples dropped as repeats since the previous one.
-    pub discarded_sequence_samples: u32,
-    pub cumulative_discarded_sequence_samples: u64,
+    pub discarded_repeats: u32,
+    pub cumulative_discarded_repeats: u64,
     pub vbus_uv: i64,
     pub ibus_ua: i64,
     pub power_uw: i64,
@@ -86,8 +84,8 @@ pub struct MeasurementAccumulator {
     sample_index: u64,
     cumulative_missing_samples: u64,
     cumulative_interpolated_duration_us: u64,
-    cumulative_discarded_sequence_samples: u64,
-    pending_discarded_sequence_samples: u32,
+    cumulative_discarded_repeats: u64,
+    pending_discarded_repeats: u32,
     charge_twice_ua_us: i128,
     energy_twice_uw_us: i128,
     charge_throughput_twice_ua_us: i128,
@@ -113,8 +111,8 @@ impl MeasurementAccumulator {
         let vbus_uv = sample.vbus.get::<microvolt>().round() as i64;
         let ibus_ua = sample.ibus.get::<microampere>().round() as i64;
         let power_uw = sample.power.get::<microwatt>().round() as i64;
-        let timestamp_ms = sample.timestamp_ms();
-        let step_ms = u32::from(rate.sequence_step());
+        let timestamp_ms = sample.timestamp_ms;
+        let step_ms = rate.step_ms();
 
         // Wrapping differences keep working across the counter's 49.7-day wrap.
         let mut integrate = self.previous;
@@ -124,9 +122,8 @@ impl MeasurementAccumulator {
                 let forward_ms = timestamp_ms.wrapping_sub(previous.timestamp_ms);
                 let backward_ms = previous.timestamp_ms.wrapping_sub(timestamp_ms);
                 if forward_ms == 0 || (forward_ms > u32::MAX / 2 && backward_ms <= MAX_REPEAT_SAMPLES * step_ms) {
-                    self.cumulative_discarded_sequence_samples =
-                        self.cumulative_discarded_sequence_samples.saturating_add(1);
-                    self.pending_discarded_sequence_samples = self.pending_discarded_sequence_samples.saturating_add(1);
+                    self.cumulative_discarded_repeats = self.cumulative_discarded_repeats.saturating_add(1);
+                    self.pending_discarded_repeats = self.pending_discarded_repeats.saturating_add(1);
                     return None;
                 }
                 if forward_ms > u32::MAX / 2 {
@@ -166,16 +163,15 @@ impl MeasurementAccumulator {
         let decoded = MeasurementSample {
             elapsed_us: self.elapsed_us,
             sample_index: self.sample_index,
-            sequence: sample.sequence,
-            marker: sample.marker,
+            timestamp_ms,
             sample_rate_hz: rate.frequency().get::<hertz>() as u16,
             missing_samples,
             gap_duration_us,
             interpolated,
             cumulative_missing_samples: self.cumulative_missing_samples,
             cumulative_interpolated_duration_us: self.cumulative_interpolated_duration_us,
-            discarded_sequence_samples: self.pending_discarded_sequence_samples,
-            cumulative_discarded_sequence_samples: self.cumulative_discarded_sequence_samples,
+            discarded_repeats: self.pending_discarded_repeats,
+            cumulative_discarded_repeats: self.cumulative_discarded_repeats,
             vbus_uv,
             ibus_ua,
             power_uw,
@@ -195,7 +191,7 @@ impl MeasurementAccumulator {
             power_uw,
         });
         self.sample_index += 1;
-        self.pending_discarded_sequence_samples = 0;
+        self.pending_discarded_repeats = 0;
         Some(decoded)
     }
 
@@ -211,8 +207,8 @@ impl MeasurementAccumulator {
         *self = Self::default();
     }
 
-    pub const fn cumulative_discarded_sequence_samples(&self) -> u64 {
-        self.cumulative_discarded_sequence_samples
+    pub const fn cumulative_discarded_repeats(&self) -> u64 {
+        self.cumulative_discarded_repeats
     }
 }
 
@@ -318,8 +314,7 @@ mod tests {
         let vbus = ElectricPotential::new::<volt>(voltage_v);
         let ibus = ElectricCurrent::new::<ampere>(current_a);
         AdcQueueSample {
-            sequence: timestamp_ms as u16,
-            marker: (timestamp_ms >> 16) as u16,
+            timestamp_ms,
             vbus,
             ibus,
             power: vbus * ibus,
@@ -370,7 +365,7 @@ mod tests {
     }
 
     #[test]
-    fn discards_duplicate_and_out_of_order_sequence_samples() {
+    fn discards_repeated_and_out_of_order_samples() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
             .push(sample(1_000, 5.0, 1.0), GraphSampleRate::Sps1000)
@@ -391,13 +386,13 @@ mod tests {
             .push(sample(1_001, 5.0, 1.0), GraphSampleRate::Sps1000)
             .unwrap();
         assert_eq!(next.elapsed_us, 1_000);
-        assert_eq!(next.discarded_sequence_samples, 2);
-        assert_eq!(next.cumulative_discarded_sequence_samples, 2);
+        assert_eq!(next.discarded_repeats, 2);
+        assert_eq!(next.cumulative_discarded_repeats, 2);
         assert!((next.charge_uah - 0.277_777).abs() < 0.000_001);
     }
 
     #[test]
-    fn follows_the_full_32_bit_time_across_the_sequence_rollover() {
+    fn follows_the_full_32_bit_time_across_a_16_bit_boundary() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
             .push(sample(0x1_FFFF, 5.0, 1.0), GraphSampleRate::Sps1000)
@@ -407,8 +402,8 @@ mod tests {
             .unwrap();
 
         assert_eq!(after_rollover.elapsed_us, 1_000);
-        assert_eq!((after_rollover.marker, after_rollover.sequence), (2, 0));
-        assert_eq!(after_rollover.cumulative_discarded_sequence_samples, 0);
+        assert_eq!(after_rollover.timestamp_ms, 0x2_0000);
+        assert_eq!(after_rollover.cumulative_discarded_repeats, 0);
     }
 
     #[test]
@@ -436,7 +431,7 @@ mod tests {
         assert_eq!(after_gap.elapsed_us, 32_500_000);
         assert_eq!(after_gap.missing_samples, 64);
         assert!(after_gap.interpolated);
-        assert_eq!(after_gap.cumulative_discarded_sequence_samples, 0);
+        assert_eq!(after_gap.cumulative_discarded_repeats, 0);
     }
 
     #[test]
@@ -455,11 +450,11 @@ mod tests {
 
         let accepted: Vec<u32> = (base + 350..=base + 412)
             .filter_map(|time| accumulator.push(sample(time, 5.0, 1.0), GraphSampleRate::Sps1000))
-            .map(|measurement| u32::from(measurement.marker) << 16 | u32::from(measurement.sequence))
+            .map(|measurement| measurement.timestamp_ms)
             .collect();
 
         assert_eq!(accepted, (base + 396..=base + 412).collect::<Vec<_>>());
-        assert_eq!(accumulator.cumulative_discarded_sequence_samples(), 46);
+        assert_eq!(accumulator.cumulative_discarded_repeats(), 46);
     }
 
     #[test]

@@ -48,9 +48,9 @@ def test_adcqueue_helpers_use_rate_index():
     queue = km003c.parse_packet(raw)["DataResponse"]["payloads"][0]
 
     assert repr(queue).startswith("AdcQueueRawData")
-    assert queue.sequence_range() == (59405, 59905)
+    assert queue.time_range() == (8 << 16 | 59405, 8 << 16 | 59905)
     assert not queue.has_dropped_samples(km003c.RATE_2_SPS)
-    assert queue.samples[0].marker == 8
+    assert queue.samples[0].timestamp_ms == 8 << 16 | 59405
     assert queue.samples[0].cc1_raw == 16604
 
     decoded = queue.decode(km003c.RATE_2_SPS)
@@ -144,7 +144,7 @@ def test_raw_adc_parsing():
     # vbus_uv: I32, ibus_ua: I32, vbus_avg_uv: I32, ibus_avg_ua: I32,
     # vbus_ori_avg_raw: I32, ibus_ori_avg_raw: I32, temp_raw: I16,
     # vcc1_tenth_mv: U16, vcc2_raw: U16, vdp_mv: U16, vdm_mv: U16,
-    # internal_vdd_raw: U16, status_word: U16,
+    # internal_vdd_raw: U16, reserved_36: U16,
     # vcc2_avg_and_rate: U16 (CC2 average in mV, rate index in the low two bits),
     # vdp_avg_mv: U16, vdm_avg_mv: U16
 
@@ -162,7 +162,7 @@ def test_raw_adc_parsing():
         0,  # vdp_mv
         0,  # vdm_mv
         33000,  # internal_vdd_raw (3.3V in 0.1mV)
-        0x8000,  # status_word
+        0x8000,  # reserved_36
         50000 | 3,  # vcc2_avg_and_rate: 50 V placeholder, 1 kSPS
         0,  # vdp_avg_mv
         0,  # vdm_avg_mv

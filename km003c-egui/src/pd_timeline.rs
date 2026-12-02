@@ -382,7 +382,7 @@ mod tests {
             category: PdLogCategory::Diagnostic,
             sop: None,
             sent_by_meter: false,
-            title: "Device status 0x02".into(),
+            title: "Unknown status record 0x02".into(),
             header: None,
             details: vec!["Flags: 00".into(), raw.into()],
         }

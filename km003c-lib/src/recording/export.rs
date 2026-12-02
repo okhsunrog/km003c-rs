@@ -22,7 +22,7 @@ use crate::offline_view::OfflineRecordingView;
 
 const ROW_GROUP_SIZE: usize = 8_192;
 
-/// The 23 columns every recording and export has, with their types.
+/// The 22 columns every recording and export has, with their types.
 pub fn recording_schema() -> Schema {
     rows_to_dataframe(&[])
         .expect("an empty frame")
@@ -43,7 +43,7 @@ pub fn measurements_to_dataframe(samples: &[MeasurementSample]) -> PolarsResult<
 
 impl OfflineRecordingView {
     /// The recording as a frame in the recording schema. Columns the device
-    /// does not store (sequence, gap quality, CC1/CC2 and D+/D-) are null
+    /// does not store (device time, gap quality, CC1/CC2 and D+/D-) are null
     /// rather than zero.
     pub fn to_dataframe(&self) -> PolarsResult<DataFrame> {
         let rows = &self.samples;
@@ -53,16 +53,15 @@ impl OfflineRecordingView {
         df!(
             "elapsed_us" => rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
             "sample_index" => rows.iter().map(|row| row.sample_index).collect::<Vec<_>>(),
-            "sequence" => unavailable_u32.clone(),
-            "marker" => unavailable_u32.clone(),
+            "device_time_ms" => unavailable_u32.clone(),
             "sample_rate_hz" => unavailable_u32.clone(),
             "missing_samples" => unavailable_u32.clone(),
             "gap_duration_us" => unavailable_u64.clone(),
             "interpolated" => vec![None::<bool>; rows.len()],
             "cumulative_missing_samples" => unavailable_u64.clone(),
             "cumulative_interpolated_duration_us" => unavailable_u64.clone(),
-            "discarded_sequence_samples" => unavailable_u32,
-            "cumulative_discarded_sequence_samples" => unavailable_u64,
+            "discarded_repeats" => unavailable_u32,
+            "cumulative_discarded_repeats" => unavailable_u64,
             "vbus_uv" => rows.iter().map(|row| row.vbus_uv).collect::<Vec<_>>(),
             "ibus_ua" => rows.iter().map(|row| row.ibus_ua).collect::<Vec<_>>(),
             "power_uw" => rows.iter().map(|row| row.power_uw).collect::<Vec<_>>(),
@@ -110,8 +109,12 @@ pub fn write_offline_recording(
             view.log.metadata.interval.get::<microsecond>().round().to_string(),
         ),
         (
-            "km003c.offline.flags".to_string(),
-            format!("0x{:04x}", view.log.metadata.flags),
+            "km003c.offline.max_samples".to_string(),
+            view.log.metadata.max_samples.to_string(),
+        ),
+        (
+            "km003c.offline.finished".to_string(),
+            view.log.metadata.is_finished().to_string(),
         ),
     ]);
     write_atomically(path, |partial| {
@@ -125,16 +128,15 @@ pub(crate) fn rows_to_dataframe(rows: &[RecordingRow]) -> PolarsResult<DataFrame
     df!(
         "elapsed_us" => rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
         "sample_index" => rows.iter().map(|row| row.sample_index).collect::<Vec<_>>(),
-        "sequence" => rows.iter().map(|row| row.sequence).collect::<Vec<_>>(),
-        "marker" => rows.iter().map(|row| row.marker).collect::<Vec<_>>(),
+        "device_time_ms" => rows.iter().map(|row| row.device_time_ms).collect::<Vec<_>>(),
         "sample_rate_hz" => rows.iter().map(|row| row.sample_rate_hz).collect::<Vec<_>>(),
         "missing_samples" => rows.iter().map(|row| row.missing_samples).collect::<Vec<_>>(),
         "gap_duration_us" => rows.iter().map(|row| row.gap_duration_us).collect::<Vec<_>>(),
         "interpolated" => rows.iter().map(|row| row.interpolated).collect::<Vec<_>>(),
         "cumulative_missing_samples" => rows.iter().map(|row| row.cumulative_missing_samples).collect::<Vec<_>>(),
         "cumulative_interpolated_duration_us" => rows.iter().map(|row| row.cumulative_interpolated_duration_us).collect::<Vec<_>>(),
-        "discarded_sequence_samples" => rows.iter().map(|row| row.discarded_sequence_samples).collect::<Vec<_>>(),
-        "cumulative_discarded_sequence_samples" => rows.iter().map(|row| row.cumulative_discarded_sequence_samples).collect::<Vec<_>>(),
+        "discarded_repeats" => rows.iter().map(|row| row.discarded_repeats).collect::<Vec<_>>(),
+        "cumulative_discarded_repeats" => rows.iter().map(|row| row.cumulative_discarded_repeats).collect::<Vec<_>>(),
         "vbus_uv" => rows.iter().map(|row| row.vbus_uv).collect::<Vec<_>>(),
         "ibus_ua" => rows.iter().map(|row| row.ibus_ua).collect::<Vec<_>>(),
         "power_uw" => rows.iter().map(|row| row.power_uw).collect::<Vec<_>>(),
@@ -325,16 +327,16 @@ mod tests {
     #[test]
     fn the_schema_has_the_documented_columns() {
         let schema = recording_schema();
-        assert_eq!(schema.len(), 23);
+        assert_eq!(schema.len(), 22);
         assert_eq!(schema.get_at_index(0).unwrap().0.as_str(), "elapsed_us");
-        assert_eq!(schema.get_at_index(22).unwrap().0.as_str(), "dm_uv");
+        assert_eq!(schema.get_at_index(21).unwrap().0.as_str(), "dm_uv");
     }
 
     #[test]
     fn measurements_keep_their_own_timeline() {
         let frame = measurements_to_dataframe(&[test_sample(1_000, 0, 0)]).unwrap();
 
-        assert_eq!(frame.shape(), (1, 23));
+        assert_eq!(frame.shape(), (1, 22));
         assert_eq!(frame.column("elapsed_us").unwrap().u64().unwrap().get(0), Some(1_000));
         assert_eq!(frame.column("sample_index").unwrap().u64().unwrap().get(0), Some(100));
         assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(5_000_000));
@@ -344,8 +346,8 @@ mod tests {
     fn offline_frames_mark_unavailable_channels_null() {
         let frame = captured_test_view().to_dataframe().unwrap();
 
-        assert_eq!(frame.shape(), (3, 23));
-        assert_eq!(frame.column("sequence").unwrap().null_count(), 3);
+        assert_eq!(frame.shape(), (3, 22));
+        assert_eq!(frame.column("device_time_ms").unwrap().null_count(), 3);
         assert_eq!(frame.column("cc1_uv").unwrap().null_count(), 3);
         assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(4_999_553));
         assert_eq!(
@@ -365,8 +367,8 @@ mod tests {
             write_offline_recording(&path, format, &metadata, &view).unwrap();
             let frame = read_recording(&path).unwrap();
 
-            assert_eq!(frame.shape(), (3, 23));
-            assert_eq!(frame.column("sequence").unwrap().null_count(), 3);
+            assert_eq!(frame.shape(), (3, 22));
+            assert_eq!(frame.column("device_time_ms").unwrap().null_count(), 3);
             assert_eq!(
                 frame.column("charge_uah").unwrap().f64().unwrap().get(2),
                 Some(-810_335.0)

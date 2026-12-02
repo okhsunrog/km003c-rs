@@ -9,48 +9,55 @@ use crate::error::KMError;
 const TRACE_RECORD_SIZE: usize = 5;
 const MAX_QUEUE_BYTES: usize = 200;
 
-/// Type-C state codes embedded in the KM003C V1.9.9 firmware.
+/// Type-C state codes of the KM003C firmware's connection state machine.
+///
+/// The order is the firmware's own name table: V1.9.9 looks a code up in 38
+/// name pointers at image offset `0x69d10` (`0x1ce8c`), after `0xabb8` stores
+/// it at `pd+0x23` and queues it. It follows ON Semiconductor's FUSB30x
+/// `ConnectionState`, with monitor, cable, Lightning and resistance states
+/// added; 0x25 is spelled "Cable Cross".
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromPrimitive, IntoPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[repr(u8)]
 pub enum PdTypeCState {
     Disabled = 0x00,
-    DelayUnattached = 0x01,
-    AttachedResistance = 0x02,
-    TryResistance = 0x03,
-    AttachedDebSource = 0x04,
-    UnattachedDebSource = 0x05,
-    AttachWaitDebSource = 0x06,
-    TryDebSource = 0x07,
-    AttachedSource = 0x08,
-    UnattachedSource = 0x09,
-    AttachWaitSource = 0x0a,
-    TryWaitSource = 0x0b,
-    TrySource = 0x0c,
-    DebugAccessorySource = 0x0d,
-    AttachedCable = 0x0e,
-    IllegalCable = 0x0f,
-    AttachWaitCable = 0x10,
-    AttachWaitMonitorDefective = 0x11,
-    AttachedLightningPlug = 0x12,
-    AttachWaitLightningPlug = 0x13,
-    AttachedDebSink = 0x14,
-    AttachWaitDebSink = 0x15,
-    TryWaitDebSink = 0x16,
-    AttachedSink = 0x17,
-    AttachWaitSink = 0x18,
-    TryWaitSink = 0x19,
-    TrySink = 0x1a,
-    DebugAccessorySink = 0x1b,
-    AttachedMonitor = 0x1c,
-    AttachWaitMonitor = 0x1d,
-    CableCross = 0x1e,
-    CablePlugShortCircuit = 0x1f,
-    ErrorRecovery = 0x20,
-    PoweredAccessory = 0x21,
-    UnsupportedAccessory = 0x22,
-    AudioAccessory = 0x23,
-    AttachWaitAccessory = 0x24,
+    ErrorRecovery = 0x01,
+    Unattached = 0x02,
+    AttachWaitSink = 0x03,
+    AttachedSink = 0x04,
+    AttachWaitMonitor = 0x05,
+    AttachWaitMonitorDefective = 0x06,
+    AttachedMonitor = 0x07,
+    AttachWaitCable = 0x08,
+    AttachedCable = 0x09,
+    AttachWaitLightningPlug = 0x0a,
+    AttachedLightningPlug = 0x0b,
+    TryResistance = 0x0c,
+    AttachedResistance = 0x0d,
+    CablePlugShortCircuit = 0x0e,
+    AttachWaitSource = 0x0f,
+    AttachedSource = 0x10,
+    TrySource = 0x11,
+    TryWaitSink = 0x12,
+    TrySink = 0x13,
+    TryWaitSource = 0x14,
+    AudioAccessory = 0x15,
+    DebugAccessorySource = 0x16,
+    AttachWaitAccessory = 0x17,
+    PoweredAccessory = 0x18,
+    UnsupportedAccessory = 0x19,
+    DelayUnattached = 0x1a,
+    UnattachedSource = 0x1b,
+    DebugAccessorySink = 0x1c,
+    AttachWaitDebSink = 0x1d,
+    AttachedDebSink = 0x1e,
+    AttachWaitDebSource = 0x1f,
+    AttachedDebSource = 0x20,
+    TryDebSource = 0x21,
+    TryWaitDebSink = 0x22,
+    UnattachedDebSource = 0x23,
+    IllegalCable = 0x24,
+    CableCross = 0x25,
     #[num_enum(catch_all)]
     Unknown(u8),
 }

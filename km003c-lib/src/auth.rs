@@ -727,9 +727,6 @@ mod tests {
         // Extract size (bytes 4-7, little-endian)
         let size = u32::from_le_bytes([plaintext[4], plaintext[5], plaintext[6], plaintext[7]]);
 
-        println!("Decrypted MemoryRead: address=0x{:08X}, size={}", address, size);
-        println!("Plaintext: {:02x?}", plaintext);
-
         // The hardcoded packet actually reads from 0x420 with size 64 (different memory region)
         assert_eq!(address, 0x420, "Hardcoded reads from 0x420");
         assert_eq!(size, 64, "Hardcoded reads 64 bytes");
@@ -781,13 +778,6 @@ mod tests {
         let timestamp = u64::from_le_bytes(plaintext[0..8].try_into().unwrap());
         let hardware_id_bytes: [u8; 12] = plaintext[8..20].try_into().unwrap();
         let hardware_id = HardwareId::from_bytes(hardware_id_bytes);
-
-        println!("Decrypted StreamingAuth:");
-        println!("  Timestamp: {} ms", timestamp);
-        println!("  HardwareID: {}", hardware_id);
-        println!("  Serial prefix: {:?}", hardware_id.serial_prefix());
-        println!("  Device ID: {}", hardware_id.device_id());
-        println!("  Plaintext: {:02x?}", plaintext);
 
         // Verify the extracted HardwareID
         assert_eq!(hardware_id.serial_prefix(), Some("071KBP".to_string()));

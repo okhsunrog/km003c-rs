@@ -222,7 +222,7 @@ struct PowerMonitorApp {
     /// Dropped sample count
     dropped_samples: u64,
     /// Duplicate, stale, or invalid-sequence samples excluded from measurements
-    discarded_sequence_samples: u64,
+    discarded_repeats: u64,
     /// Current readings for display
     current_voltage: f64,
     current_current: f64,
@@ -360,7 +360,7 @@ impl PowerMonitorApp {
             max_points: 100000, // Safety cap for memory
             total_samples: 0,
             dropped_samples: 0,
-            discarded_sequence_samples: 0,
+            discarded_repeats: 0,
             current_voltage: 0.0,
             current_current: 0.0,
             current_power: 0.0,
@@ -600,8 +600,7 @@ impl PowerMonitorApp {
                         .into_iter()
                         .filter_map(|sample| self.measurement_accumulator.push(sample, rate))
                         .collect::<Vec<_>>();
-                    self.discarded_sequence_samples =
-                        self.measurement_accumulator.cumulative_discarded_sequence_samples();
+                    self.discarded_repeats = self.measurement_accumulator.cumulative_discarded_repeats();
 
                     for measurement in &measurements {
                         self.data_points.push_back(*measurement);
@@ -651,8 +650,9 @@ impl PowerMonitorApp {
                             PdEventData::Disconnect { .. } => {
                                 self.pd_connection.observe_event(false, Instant::now());
                             }
-                            PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::DeviceStatus { .. } => {
-                            }
+                            PdEventData::PdMessage { .. }
+                            | PdEventData::Link(_)
+                            | PdEventData::UnknownStatus { .. } => {}
                         }
 
                         let entry = self.pd_decoder.log_event(event);
@@ -786,7 +786,7 @@ impl PowerMonitorApp {
         }
         self.total_samples = 0;
         self.dropped_samples = 0;
-        self.discarded_sequence_samples = 0;
+        self.discarded_repeats = 0;
         self.measurement_accumulator.reset();
         info!("Data cleared");
     }
@@ -1376,12 +1376,12 @@ impl PowerMonitorApp {
                 let progress = recorder.summary();
                 ui.label(format!("Samples: {}", progress.rows));
                 ui.label(format!("Missing: {}", progress.missing_samples));
-                ui.label(format!("Discarded: {}", progress.discarded_sequence_samples));
+                ui.label(format!("Discarded: {}", progress.discarded_repeats));
                 ui.label(format!("Completeness: {:.6}%", progress.completeness_percent()));
             } else if let Some(summary) = &self.last_recording {
                 ui.label(format!("Last capture: {} samples", summary.rows));
                 ui.label(format!("Missing: {}", summary.missing_samples));
-                ui.label(format!("Discarded: {}", summary.discarded_sequence_samples));
+                ui.label(format!("Discarded: {}", summary.discarded_repeats));
                 ui.label(format!("Completeness: {:.6}%", summary.completeness_percent()));
             }
             ui.small(&self.recording_status);
@@ -1636,7 +1636,7 @@ impl PowerMonitorApp {
         egui::Panel::bottom("status").show(ui, |ui| {
             ui.small(format!(
                 "{} samples · {} missing · {} discarded · {}",
-                self.total_samples, self.dropped_samples, self.discarded_sequence_samples, self.recording_status
+                self.total_samples, self.dropped_samples, self.discarded_repeats, self.recording_status
             ));
         });
         egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
@@ -1755,10 +1755,11 @@ mod tests {
         OfflineLog::from_bytes(
             LogMetadata {
                 filename_raw,
-                unknown_0x10: 0x0a45,
+                completion_marker: km003c_lib::offline::LOG_METADATA_FINISHED,
                 sample_count: 3,
                 interval: Time::new::<millisecond>(10_000.0),
-                flags: 0,
+                max_samples: 10_000,
+                reserved_0x16: 0,
                 recorded_duration: Time::new::<second>(20.0),
                 final_charge: ElectricCharge::new::<microampere_hour>(-810_335.0),
                 final_energy: Energy::new::<microwatt_hour>(-5_747_232.0),
@@ -1821,11 +1822,10 @@ mod tests {
         })
     }
 
-    fn test_measurement(sequence: u16) -> km003c_lib::AdcQueueSample {
+    fn test_measurement(timestamp_ms: u32) -> km003c_lib::AdcQueueSample {
         km003c_lib::AdcQueueSample::from_raw(
             km003c_lib::AdcQueueSampleRaw {
-                sequence,
-                marker: 0,
+                timestamp_ms,
                 vbus_uv: 5_000_000,
                 ibus_ua: 1_000_000,
                 cc1_raw: 0,
@@ -1925,12 +1925,11 @@ mod tests {
             f64::{ElectricCurrent, ElectricPotential},
         };
         let (mut app, tx) = test_app();
-        let sample = |sequence| {
+        let sample = |timestamp_ms| {
             let vbus = ElectricPotential::new::<volt>(5.1);
             let ibus = ElectricCurrent::new::<ampere>(-0.5);
             AdcQueueSample {
-                sequence,
-                marker: 0,
+                timestamp_ms,
                 vbus,
                 ibus,
                 power: vbus * ibus,
@@ -2312,7 +2311,7 @@ mod tests {
                     };
                     assert_eq!(rows, expected_rows);
                     let dataframe = read_recording(&path).unwrap();
-                    assert_eq!(dataframe.shape(), (expected_rows, 23));
+                    assert_eq!(dataframe.shape(), (expected_rows, 22));
                     assert_eq!(
                         dataframe
                             .column("charge_uah")

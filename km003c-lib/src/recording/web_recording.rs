@@ -79,7 +79,7 @@ impl Recorder {
             self.summary.elapsed_us = row.elapsed_us;
             self.summary.missing_samples = row.cumulative_missing_samples;
             self.summary.interpolated_duration_us = row.cumulative_interpolated_duration_us;
-            self.summary.discarded_sequence_samples = row.cumulative_discarded_sequence_samples;
+            self.summary.discarded_repeats = row.cumulative_discarded_repeats;
             self.data.push(row);
         }
         Ok(())

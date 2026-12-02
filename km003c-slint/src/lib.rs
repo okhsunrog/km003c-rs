@@ -509,7 +509,7 @@ fn update_ui(app: &slint::Weak<App>, readout: Readout) {
                     sample.elapsed_seconds(),
                     sample.sample_index + 1,
                     sample.cumulative_missing_samples,
-                    sample.cumulative_discarded_sequence_samples
+                    sample.cumulative_discarded_repeats
                 )
                 .into(),
             );

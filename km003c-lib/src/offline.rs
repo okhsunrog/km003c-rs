@@ -29,15 +29,18 @@ pub const OFFLINE_LOG_ADDRESS: u32 = 0x9810_0000;
 pub const LOG_METADATA_SIZE: usize = 48;
 /// Size of one offline log sample.
 pub const OFFLINE_LOG_SAMPLE_SIZE: usize = 16;
+/// The `completion_marker` of a [`LogMetadata`] whose recording has stopped.
+pub const LOG_METADATA_FINISHED: u8 = 0x45;
 
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 struct LogMetadataWire {
     filename: [u8; 16],
-    unknown_0x10: U16,
+    completion_marker: u8,
+    interval_seconds: u8,
     sample_count: U16,
-    interval_ms: U16,
-    flags: U16,
+    max_samples: U16,
+    reserved_0x16: U16,
     recorded_duration_seconds: U32,
     final_charge_uah: I32,
     final_energy_uwh: I32,
@@ -47,17 +50,28 @@ struct LogMetadataWire {
 
 /// Metadata describing the offline log selected on the device.
 ///
-/// Fields whose meaning has not been established are preserved verbatim and
-/// deliberately named after their wire position rather than guessed.
+/// The recorder (firmware V1.9.9) clears the entry when recording starts,
+/// writes the interval and the sample limit, updates the count and totals,
+/// and sets the completion marker when it stops. Bytes it never writes are
+/// preserved verbatim and named after their wire position.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object))]
 pub struct LogMetadata {
     pub filename_raw: [u8; 16],
-    pub unknown_0x10: u16,
-    pub sample_count: u16,
+    /// Byte 0x10: [`LOG_METADATA_FINISHED`] once the recording stopped, 0
+    /// while it is still running.
+    pub completion_marker: u8,
+    /// Sample interval; byte 0x11 holds it in whole seconds.
     pub interval: Time,
-    pub flags: u16,
+    /// Samples stored. The firmware rewrites the entry every 16 samples, so
+    /// a running recording can show up to 15 fewer than it holds.
+    pub sample_count: u16,
+    /// Byte 0x14: the recording stops at this many samples, copied from the
+    /// meter's settings (10000 by default).
+    pub max_samples: u16,
+    /// Bytes 0x16-0x17, never written by the firmware.
+    pub reserved_0x16: u16,
     pub recorded_duration: Time,
     pub final_charge: ElectricCharge,
     pub final_energy: Energy,
@@ -80,10 +94,11 @@ impl LogMetadata {
 
         Ok(Self {
             filename_raw: wire.filename,
-            unknown_0x10: wire.unknown_0x10.get(),
+            completion_marker: wire.completion_marker,
+            interval: Time::new::<second>(f64::from(wire.interval_seconds)),
             sample_count: wire.sample_count.get(),
-            interval: Time::new::<millisecond>(f64::from(wire.interval_ms.get())),
-            flags: wire.flags.get(),
+            max_samples: wire.max_samples.get(),
+            reserved_0x16: wire.reserved_0x16.get(),
             recorded_duration: Time::new::<second>(f64::from(wire.recorded_duration_seconds.get())),
             final_charge: ElectricCharge::new::<microampere_hour>(f64::from(wire.final_charge_uah.get())),
             final_energy: Energy::new::<microwatt_hour>(f64::from(wire.final_energy_uwh.get())),
@@ -108,6 +123,11 @@ impl LogMetadata {
 
     pub fn filename_lossy(&self) -> Cow<'_, str> {
         String::from_utf8_lossy(self.filename_bytes())
+    }
+
+    /// Whether the recording has stopped and its entry is final.
+    pub const fn is_finished(&self) -> bool {
+        self.completion_marker == LOG_METADATA_FINISHED
     }
 
     pub const fn data_size(&self) -> u32 {
@@ -139,10 +159,11 @@ impl LogMetadata {
     pub fn to_bytes(&self) -> Vec<u8> {
         LogMetadataWire {
             filename: self.filename_raw,
-            unknown_0x10: U16::new(self.unknown_0x10),
+            completion_marker: self.completion_marker,
+            interval_seconds: self.interval.get::<second>().round() as u8,
             sample_count: U16::new(self.sample_count),
-            interval_ms: U16::new(self.interval.get::<millisecond>().round() as u16),
-            flags: U16::new(self.flags),
+            max_samples: U16::new(self.max_samples),
+            reserved_0x16: U16::new(self.reserved_0x16),
             recorded_duration_seconds: U32::new(self.recorded_duration.get::<second>().round() as u32),
             final_charge_uah: I32::new(self.final_charge_raw_uah()),
             final_energy_uwh: I32::new(self.final_energy_raw_uwh()),
@@ -168,8 +189,13 @@ impl LogMetadata {
     }
 
     #[getter]
-    fn unknown_0x10(&self) -> u16 {
-        self.unknown_0x10
+    fn completion_marker(&self) -> u8 {
+        self.completion_marker
+    }
+
+    #[getter(is_finished)]
+    fn py_is_finished(&self) -> bool {
+        self.is_finished()
     }
 
     #[getter]
@@ -183,8 +209,13 @@ impl LogMetadata {
     }
 
     #[getter]
-    fn flags(&self) -> u16 {
-        self.flags
+    fn max_samples(&self) -> u16 {
+        self.max_samples
+    }
+
+    #[getter]
+    fn reserved_0x16(&self) -> u16 {
+        self.reserved_0x16
     }
 
     #[getter]
@@ -486,10 +517,12 @@ mod tests {
         let metadata = LogMetadata::from_bytes(&bytes).unwrap();
 
         assert_eq!(metadata.filename().unwrap(), "A01.d");
-        assert_eq!(metadata.unknown_0x10, 0x0a45);
+        assert_eq!(metadata.completion_marker, LOG_METADATA_FINISHED);
+        assert!(metadata.is_finished());
         assert_eq!(metadata.sample_count, 521);
         assert_eq!(metadata.interval.get::<millisecond>(), 10_000.0);
-        assert_eq!(metadata.flags, 0);
+        assert_eq!(metadata.max_samples, 10_000);
+        assert_eq!(metadata.reserved_0x16, 0);
         assert_eq!(metadata.recorded_duration.get::<second>(), 5_200.0);
         assert_eq!(metadata.calculated_duration().get::<second>(), 5_200.0);
         assert_eq!(metadata.data_size(), 8_336);

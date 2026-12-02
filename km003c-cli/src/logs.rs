@@ -163,10 +163,12 @@ fn metadata_json(metadata: &LogMetadata) -> serde_json::Value {
         "filename_raw": metadata.filename_raw,
         "sample_count": metadata.sample_count,
         "interval_ms": metadata.interval.get::<millisecond>(),
-        "flags": metadata.flags,
+        "max_samples": metadata.max_samples,
+        "finished": metadata.is_finished(),
+        "completion_marker": metadata.completion_marker,
+        "reserved_0x16": metadata.reserved_0x16,
         "recorded_duration_seconds": metadata.recorded_duration.get::<second>(),
         "calculated_duration_seconds": metadata.calculated_duration().get::<second>(),
-        "unknown_0x10": metadata.unknown_0x10,
         "final_charge_uah": metadata.final_charge_raw_uah(),
         "final_energy_uwh": metadata.final_energy_raw_uwh(),
         "data_offset": metadata.data_offset,
@@ -178,15 +180,22 @@ fn metadata_json(metadata: &LogMetadata) -> serde_json::Value {
 fn print_metadata(metadata: &LogMetadata) -> Result {
     println!("Filename:            {}", metadata.filename_lossy());
     println!("Samples:             {}", metadata.sample_count);
-    println!("Interval:            {} ms", metadata.interval.get::<millisecond>());
+    println!("Interval:            {} s", metadata.interval.get::<second>());
+    println!("Sample limit:        {}", metadata.max_samples);
+    println!(
+        "State:               {}",
+        if metadata.is_finished() {
+            "finished"
+        } else {
+            "recording"
+        }
+    );
     println!("Recorded duration:   {} s", metadata.recorded_duration.get::<second>());
     println!(
         "Calculated duration: {} s",
         metadata.calculated_duration().get::<second>()
     );
     println!("Data size:           {} bytes", metadata.data_size());
-    println!("Flags:               0x{:04x}", metadata.flags);
-    println!("Unknown field 0x10:  0x{:04x}", metadata.unknown_0x10);
     println!("Final charge:        {} µAh", metadata.final_charge_raw_uah());
     println!("Final energy:        {} µWh", metadata.final_energy_raw_uwh());
     println!("Data offset:         0x{:08x}", metadata.data_offset);
@@ -265,10 +274,11 @@ mod tests {
         filename_raw[..filename.len()].copy_from_slice(filename);
         LogMetadata {
             filename_raw,
-            unknown_0x10: 0,
+            completion_marker: 0,
             sample_count: 0,
             interval: Time::new::<millisecond>(1_000.0),
-            flags: 0,
+            max_samples: 10_000,
+            reserved_0x16: 0,
             recorded_duration: Time::new::<second>(0.0),
             final_charge: ElectricCharge::new::<microampere_hour>(0.0),
             final_energy: Energy::new::<microwatt_hour>(0.0),
@@ -392,7 +402,7 @@ mod tests {
                 std::env::temp_dir().join(format!("km003c-export-{}.{}", std::process::id(), format.extension()));
             write_log(&path, format, &device, captured_log()).unwrap();
             let frame = read_recording(&path).unwrap();
-            assert_eq!(frame.shape(), (1, 23));
+            assert_eq!(frame.shape(), (1, 22));
             assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(4_999_553));
             assert_eq!(frame.column("ibus_ua").unwrap().i64().unwrap().get(0), Some(-1_904_607));
             assert_eq!(

@@ -489,14 +489,13 @@ mod tests {
     };
     use km003c_lib::{AdcQueueSample, GraphSampleRate, MeasurementAccumulator};
 
-    fn sample(accumulator: &mut MeasurementAccumulator, sequence: u16) -> MeasurementSample {
+    fn sample(accumulator: &mut MeasurementAccumulator, timestamp_ms: u32) -> MeasurementSample {
         let vbus = ElectricPotential::new::<volt>(5.0);
         let ibus = ElectricCurrent::new::<ampere>(-2.0);
         accumulator
             .push(
                 AdcQueueSample {
-                    sequence,
-                    marker: 0,
+                    timestamp_ms,
                     vbus,
                     ibus,
                     power: vbus * ibus,
@@ -578,7 +577,7 @@ mod tests {
         assert!(gpu.upload_values.is_empty(), "unchanged frames must not upload samples");
 
         // Stream through several GPU ring wraps while the CPU ring also evicts.
-        for batch in (2048u16..4500).step_by(32) {
+        for batch in (2048u32..4500).step_by(32) {
             let end = (batch + 32).min(4500);
             for i in batch..end {
                 samples.push_back(sample(&mut accumulator, i));

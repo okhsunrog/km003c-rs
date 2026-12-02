@@ -21,9 +21,9 @@ fn parses_two_firmware_trace_queues() {
     let trace = PdTrace::from_bytes(&trace_payload()).unwrap();
 
     assert_eq!(trace.state_events.len(), 2);
-    assert_eq!(trace.state_events[0].state, PdTypeCState::DelayUnattached);
+    assert_eq!(trace.state_events[0].state, PdTypeCState::ErrorRecovery);
     assert_eq!(trace.state_events[0].timestamp.get::<second>(), 100.0);
-    assert_eq!(trace.state_events[1].state, PdTypeCState::AttachedDebSource);
+    assert_eq!(trace.state_events[1].state, PdTypeCState::AttachedSink);
     assert_eq!(trace.protocol_events.len(), 1);
     assert_eq!(trace.protocol_events[0].kind, PdProtocolTraceEventKind::ReceivedMessage);
     assert_eq!(trace.protocol_events[0].timestamp.get::<second>(), 110.0);
@@ -120,7 +120,7 @@ fn parses_recorded_phone_disconnect_response() {
     let trace = parse_recorded_trace("410682002000000005020b01000005000b010000");
 
     assert_eq!(trace.state_events.len(), 1);
-    assert_eq!(trace.state_events[0].state, PdTypeCState::AttachedResistance);
+    assert_eq!(trace.state_events[0].state, PdTypeCState::Unattached);
     assert_eq!(trace.state_events[0].timestamp.get::<second>(), 267.0);
     assert_eq!(trace.protocol_events.len(), 1);
     assert_eq!(trace.protocol_events[0].kind, PdProtocolTraceEventKind::Disabled);
@@ -141,9 +141,9 @@ fn parses_recorded_phone_connect_response_with_a_full_protocol_queue() {
     ));
 
     assert_eq!(trace.state_events.len(), 3);
-    assert_eq!(trace.state_events[0].state, PdTypeCState::AttachedLightningPlug);
-    assert_eq!(trace.state_events[1].state, PdTypeCState::UnattachedDebSource);
-    assert_eq!(trace.state_events[2].state, PdTypeCState::TryDebSource);
+    assert_eq!(trace.state_events[0].state, PdTypeCState::TryWaitSink);
+    assert_eq!(trace.state_events[1].state, PdTypeCState::AttachWaitMonitor);
+    assert_eq!(trace.state_events[2].state, PdTypeCState::AttachedMonitor);
     assert_eq!(trace.protocol_events.len(), 40);
     assert_eq!(trace.protocol_events[0].kind, PdProtocolTraceEventKind::Unknown(0x76));
     assert_eq!(trace.protocol_events[1].kind, PdProtocolTraceEventKind::Unknown(0x77));
@@ -199,7 +199,7 @@ fn entries_combine_both_queues_in_timestamp_order() {
     assert_eq!(entries[0].category, PdTraceCategory::ProtocolEvent);
     assert!(entries[0].summary().contains("Protocol trace: ReceivedMessage (0x82)"));
     assert_eq!(entries[1].category, PdTraceCategory::TypeCState);
-    assert_eq!(entries[1].label, "AttachedSink (0x17)");
+    assert_eq!(entries[1].label, "AttachedSink (0x04)");
 }
 
 #[test]

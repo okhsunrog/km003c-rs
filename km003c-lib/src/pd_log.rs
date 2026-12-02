@@ -146,12 +146,12 @@ impl PdLogger {
                 sent_by_meter,
                 event,
             } => link_entry(timestamp.get::<second>(), sent_by_meter, event),
-            DecodedPdEvent::DeviceStatus { timestamp, code, raw } => PdLogEntry {
+            DecodedPdEvent::UnknownStatus { timestamp, code, raw } => PdLogEntry {
                 timestamp_seconds: timestamp.get::<second>(),
                 category: PdLogCategory::Diagnostic,
                 sop: None,
                 sent_by_meter: false,
-                title: format!("Device status 0x{code:02X}"),
+                title: format!("Unknown status record 0x{code:02X}"),
                 header: None,
                 details: vec![
                     format!("Flags: {:02X}", raw.get(4).copied().unwrap_or(0)),
@@ -837,13 +837,13 @@ mod tests {
     }
 
     #[test]
-    fn unknown_device_status_is_diagnostic_and_preserves_decoder_context() {
+    fn unknown_status_is_diagnostic_and_preserves_decoder_context() {
         // Event 2 without a CC line is not a disconnection the firmware writes.
         let raw = [0x45, 0x34, 0x12, 0, 0, 0x02];
         let mut bytes = vec![0; crate::constants::PD_STATUS_SIZE];
         bytes.extend(raw);
         let stream = crate::pd::PdEventStream::from_bytes(bytes.into()).unwrap();
-        assert!(matches!(&stream.events[0].data, PdEventData::DeviceStatus { code: 2, raw: saved } if saved == &raw));
+        assert!(matches!(&stream.events[0].data, PdEventData::UnknownStatus { code: 2, raw: saved } if saved == &raw));
         assert_eq!(stream.events[0].timestamp.get::<millisecond>(), 4660.0);
         let mut logger = PdLogger::new();
         logger.log_event(&message(0.0, SOURCE_CAPS));

@@ -373,7 +373,7 @@ fn parses_link_status_records() {
             ),
             (
                 false,
-                &PdEventData::DeviceStatus {
+                &PdEventData::UnknownStatus {
                     code: 0xa6,
                     raw: hex::decode("0516000000a6").unwrap()
                 }

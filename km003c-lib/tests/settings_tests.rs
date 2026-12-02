@@ -1,6 +1,7 @@
 use bytes::Bytes;
+use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::ratio::percent;
-use km003c_lib::uom::si::time::microsecond;
+use km003c_lib::uom::si::time::second;
 use km003c_lib::{Packet, PayloadData, RawPacket, Settings};
 
 fn captured_settings() -> Vec<u8> {
@@ -30,7 +31,15 @@ fn parses_confirmed_fields_from_captured_settings() {
     assert_eq!(settings.language_selection(), 1);
     assert!(!settings.is_uncalibrated());
     assert_eq!(settings.brightness().get::<percent>(), 44.0);
-    assert_eq!(settings.sample_interval().get::<microsecond>(), 10_000.0);
+    assert_eq!(settings.auto_dim_timeout(), None);
+    assert_eq!(settings.screen_saver_timeout(), None);
+    assert_eq!(settings.theme_color(), 0);
+    assert_eq!(settings.record_interval().get::<second>(), 10.0);
+    assert_eq!(settings.record_start_threshold().get::<milliampere>(), 0.0);
+    assert_eq!(settings.record_stop_threshold().get::<milliampere>(), 0.0);
+    assert_eq!(settings.record_max_samples(), 10_000);
+    assert_eq!(settings.record_file_letter(), 'A');
+    assert_eq!(settings.record_data_offset(), 0);
 
     assert_eq!(settings.settings_b_flags(), 0x43);
     assert_eq!(settings.screen_orientation(), 3);

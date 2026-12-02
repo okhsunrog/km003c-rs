@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use km003c_lib::{AdcQueueData, AdcQueueRawData, GraphSampleRate, Packet, RawPacket, sequence_elapsed};
+use km003c_lib::{AdcQueueData, AdcQueueRawData, GraphSampleRate, Packet, RawPacket, device_elapsed};
 use uom::si::electric_current::ampere;
 use uom::si::electric_potential::volt;
 use uom::si::time::millisecond;
@@ -36,8 +36,7 @@ fn test_adcqueue_parsing() {
 
                     // Check first sample (modern firmware with all fields)
                     let sample0 = &queue.samples[0];
-                    assert_eq!(sample0.sequence, 59405);
-                    assert_eq!(sample0.marker, 8);
+                    assert_eq!(sample0.timestamp_ms, 8 << 16 | 59405);
                     assert!((sample0.vbus.get::<volt>() - 9.225).abs() < 0.01); // 9225173 µV
                     assert!((sample0.ibus.get::<ampere>() + 1.537).abs() < 0.01); // -1536935 µA
                     assert!((sample0.cc1.get::<volt>() - 1.660).abs() < 0.01); // 16604×0.1mV = 1.66V
@@ -47,24 +46,8 @@ fn test_adcqueue_parsing() {
 
                     // Check second sample
                     let sample1 = &queue.samples[1];
-                    assert_eq!(sample1.sequence, 59905);
+                    assert_eq!(sample1.timestamp_ms, 8 << 16 | 59905);
                     assert!((sample1.vbus.get::<volt>() - 9.220).abs() < 0.01);
-
-                    println!("✅ AdcQueue parsing successful!");
-                    println!(
-                        "   Sample 0: seq={} vbus={:.3}V ibus={:.3}A cc1={:.3}V d+={:.3}V",
-                        sample0.sequence,
-                        sample0.vbus.get::<volt>(),
-                        sample0.ibus.get::<ampere>(),
-                        sample0.cc1.get::<volt>(),
-                        sample0.vdp.get::<volt>()
-                    );
-                    println!(
-                        "   Sample 1: seq={} vbus={:.3}V ibus={:.3}A",
-                        sample1.sequence,
-                        sample1.vbus.get::<volt>(),
-                        sample1.ibus.get::<ampere>()
-                    );
                 }
                 other => panic!("Expected AdcQueue, got {:?}", other),
             }
@@ -99,7 +82,7 @@ fn test_adcqueue_fast_rate_auxiliary_voltage_scale() {
     let queue = packet.get_adc_queue().unwrap();
     let sample = queue.samples.first().unwrap();
 
-    assert_eq!(queue.samples[1].sequence.wrapping_sub(sample.sequence), 20);
+    assert_eq!(queue.samples[1].timestamp_ms - sample.timestamp_ms, 20);
     assert!((sample.cc1 - adc.cc1).abs().get::<volt>() < 0.01);
     assert!((sample.cc2 - adc.cc2).abs().get::<volt>() < 0.01);
     assert!((sample.vdp - adc.vdp).abs().get::<volt>() < 0.01);
@@ -119,22 +102,15 @@ fn test_explicit_rate_controls_auxiliary_voltage_scale() {
 }
 
 #[test]
-fn test_adcqueue_sequence_check() {
-    // At 50 SPS the sequence counter advances by 20 ticks per sample.
+fn test_adcqueue_gap_check() {
+    // At 50 SPS consecutive samples are 20 ms apart.
     let mut raw_bytes = vec![0u8; 40]; // 2 samples
-
-    // Sample 0: sequence 10
-    raw_bytes[0..2].copy_from_slice(&10u16.to_le_bytes());
-    raw_bytes[2..4].copy_from_slice(&60u16.to_le_bytes()); // marker
-
-    // Sample 1: sequence 50 (one missing sample; contiguous would be 30)
-    raw_bytes[20..22].copy_from_slice(&50u16.to_le_bytes());
-    raw_bytes[22..24].copy_from_slice(&60u16.to_le_bytes());
+    raw_bytes[0..4].copy_from_slice(&(60 << 16 | 10u32).to_le_bytes());
+    // 40 ms later: one missing sample.
+    raw_bytes[20..24].copy_from_slice(&(60 << 16 | 50u32).to_le_bytes());
 
     let queue = AdcQueueRawData::from_bytes(&raw_bytes).unwrap();
     assert!(queue.has_dropped_samples(GraphSampleRate::Sps50));
-
-    println!("✅ Dropped sample detection works");
 }
 
 #[test]
@@ -147,7 +123,7 @@ fn context_free_adcqueue_parsing_is_lossless_and_does_not_guess_a_rate() {
 
     assert!(packet.get_adc_queue().is_none());
     let queue = packet.get_adc_queue_raw().unwrap();
-    assert_eq!(queue.samples[0].marker, 8);
+    assert_eq!(queue.samples[0].timestamp_ms, 8 << 16 | 59405);
     assert_eq!(queue.samples[0].cc1_raw, 16_604);
 
     let serialized = packet.to_raw_packet(0x3e).unwrap();
@@ -173,28 +149,30 @@ fn adcqueue_rejects_trailing_partial_samples() {
 }
 
 #[test]
-fn test_adcqueue_sequence_steps_follow_sample_rate() {
-    assert_eq!(GraphSampleRate::Sps2.sequence_step(), 500);
-    assert_eq!(GraphSampleRate::Sps10.sequence_step(), 100);
-    assert_eq!(GraphSampleRate::Sps50.sequence_step(), 20);
-    assert_eq!(GraphSampleRate::Sps1000.sequence_step(), 1);
+fn test_adcqueue_steps_follow_sample_rate() {
+    assert_eq!(GraphSampleRate::Sps2.step_ms(), 500);
+    assert_eq!(GraphSampleRate::Sps10.step_ms(), 100);
+    assert_eq!(GraphSampleRate::Sps50.step_ms(), 20);
+    assert_eq!(GraphSampleRate::Sps1000.step_ms(), 1);
 
-    assert_eq!(GraphSampleRate::from_sequence_step(500), Some(GraphSampleRate::Sps2));
-    assert_eq!(GraphSampleRate::from_sequence_step(20), Some(GraphSampleRate::Sps50));
-    assert_eq!(GraphSampleRate::from_sequence_step(40), None);
+    assert_eq!(GraphSampleRate::from_step_ms(500), Some(GraphSampleRate::Sps2));
+    assert_eq!(GraphSampleRate::from_step_ms(20), Some(GraphSampleRate::Sps50));
+    assert_eq!(GraphSampleRate::from_step_ms(40), None);
 
-    assert_eq!(GraphSampleRate::Sps2.missing_samples(65_300, 264), 0);
+    // Across the 32-bit wrap, and a repeat that misses nothing.
+    assert_eq!(GraphSampleRate::Sps2.missing_samples(u32::MAX - 235, 264), 0);
     assert_eq!(GraphSampleRate::Sps50.missing_samples(100, 140), 1);
-    assert_eq!(sequence_elapsed(65_300, 264).get::<millisecond>(), 500.0);
+    assert_eq!(GraphSampleRate::Sps50.missing_samples(140, 100), 0);
+    assert_eq!(device_elapsed(u32::MAX - 235, 264).unwrap().get::<millisecond>(), 500.0);
+    assert_eq!(device_elapsed(140, 100), None);
 }
 
 #[test]
-fn marker_and_sequence_form_the_device_time() {
+fn the_first_four_bytes_are_the_device_time() {
     // A sample from a KM003C (firmware 2.0.7) 9.4 hours after power-on: the
     // PD status of the same response read 33 765 560 ms.
     let raw = km003c_lib::AdcQueueSampleRaw {
-        sequence: 0x38b8,
-        marker: 0x0203,
+        timestamp_ms: 0x0203_38b8,
         vbus_uv: 0,
         ibus_ua: 0,
         cc1_raw: 0,
@@ -202,7 +180,9 @@ fn marker_and_sequence_form_the_device_time() {
         vdp_raw: 0,
         vdm_raw: 0,
     };
-    assert_eq!(raw.timestamp_ms(), 33_765_560);
+    assert_eq!(raw.timestamp_ms, 33_765_560);
+    let bytes = km003c_lib::AdcQueueRawData { samples: vec![raw] }.to_bytes();
+    assert_eq!(&bytes[..4], &[0xb8, 0x38, 0x03, 0x02]);
     let sample = km003c_lib::AdcQueueSample::from_raw(raw, km003c_lib::GraphSampleRate::Sps1000);
-    assert_eq!(sample.timestamp_ms(), 33_765_560);
+    assert_eq!(sample.timestamp_ms, 33_765_560);
 }

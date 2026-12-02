@@ -214,7 +214,7 @@ cargo run --bin km003c -- pd trace --polls 10
 connection. ADC defaults to 50 SPS; `--rate` accepts 2, 10, 50, or 1000.
 `--every N` limits ADC console output without dropping samples from the CSV.
 The CSV includes host capture time, device time relative to the first ADC
-sample, sequence numbers, VBUS, signed current/power, CC and D-line voltages,
+sample, the meter's own time in milliseconds, VBUS, signed current/power, CC and D-line voltages,
 and missing-sample counts. Electrical columns use the units in their names.
 PD timestamps are meter uptime; the extra capture-time labels identify when
 each PD batch and ADC batch reached the host. They are not wire timestamps.
@@ -235,7 +235,7 @@ recording timestamps: `--latest` selects the highest numbered `A<number>.d`
 filename, and asks for `--index` if it encounters an unfamiliar naming scheme.
 The output format follows the `.csv`, `.parquet`, or `.json` extension;
 without an output path or explicit `--format`, it defaults to CSV.
-CSV and Parquet use the same 23-column recording schema as the GUIs. JSON
+CSV and Parquet use the same 22-column recording schema as the GUIs. JSON
 contains the recording metadata and samples in the device's raw units.
 
 #### Command-line Installation and Help
@@ -335,29 +335,29 @@ cd km003c-slint && cargo run --release
 
 The GUI records the complete AdcQueue sample set, independently of which three
 measurements are currently plotted. Parquet is the default format; CSV is
-available for compatibility. Each row contains device-relative time and
-sequence information, VBUS/current/power, CC1/CC2/D+/D- voltages, and cumulative
+available for compatibility. Each row contains the elapsed time, the meter's
+own time (`device_time_ms`), sample quality, VBUS/current/power, CC1/CC2/D+/D- voltages, and cumulative
 charge and energy. Integer electrical columns use units in their names
 (`*_uv`, `*_ua`, and `*_uw`). Signed net accumulation is stored in
 `charge_uah` and `energy_uwh`; positive transferred totals are stored in
 `charge_throughput_uah` and `energy_throughput_uwh`.
 
-Charge and energy use trapezoidal integration over the KM003C sequence clock.
+Charge and energy use trapezoidal integration over the meter's millisecond clock.
 If samples are missing, the interval is retained as a linear estimate rather
 than invalidating the rest of the recording. The affected row and cumulative
 quality are exposed through `missing_samples`, `gap_duration_us`,
 `interpolated`, `cumulative_missing_samples`, and
-`cumulative_interpolated_duration_us`. Rejected sequence samples are excluded
-from plots and integration and counted by
-`discarded_sequence_samples` and `cumulative_discarded_sequence_samples`. The
+`cumulative_interpolated_duration_us`. Samples the meter sends a second time
+(after a poll races its ring buffer) are excluded from plots and integration
+and counted by `discarded_repeats` and `cumulative_discarded_repeats`. The
 GUI reports completeness as the fraction of elapsed time covered by received
 intervals rather than estimated gap intervals.
 
 The **Offline Recordings** section loads the catalog stored by the KM003C,
 downloads a selected entry, and switches the same three plots between live and
-offline data. Offline exports use the same 23-column Parquet/CSV schema as live
-captures. Fields that the device does not store in offline samples—sequence,
-marker, sample rate, gap quality, CC1/CC2, and D+/D-—are null rather than
+offline data. Offline exports use the same 22-column Parquet/CSV schema as live
+captures. Fields that the device does not store in offline samples—device
+time, sample rate, gap quality, CC1/CC2, and D+/D-—are null rather than
 fabricated as zero. Signed charge and energy preserve the device accumulators;
 positive throughput is derived from the absolute changes between successive
 device accumulator values.
@@ -522,7 +522,7 @@ The research repository contains:
 
 Protocol tests use recorded device traffic and do not require USB hardware.
 Live testing was performed on firmware 1.9.9 with a Pixel 8 Pro PPS charging
-through the meter. AdcQueue sequence timing was checked at 2, 10, 50, and
+through the meter. AdcQueue sample timing was checked at 2, 10, 50, and
 1000 SPS; auxiliary CC/D-line scaling was compared with simultaneous ADC
 measurements.
 

@@ -936,11 +936,15 @@ impl KM003C {
         packet.get_pd_events()
     }
 
-    /// Enable PD monitor/sniffer
+    /// Send EnablePdMonitor (0x10), as the vendor's Mtools does before polling
+    /// PD data.
     ///
-    /// Sends the EnablePdMonitor command (0x10) to start capturing PD events.
-    /// This may be required before `request_pd_data()` returns PD events,
-    /// especially in Basic mode (HID interface).
+    /// PD event capture does not depend on it: the meter always records PD
+    /// events, and [`Self::request_pd_data`] returns them without this. In
+    /// firmware V1.9.9 the command sets a session flag that shows a status
+    /// icon on the meter and **discards the PD events buffered so far**. A
+    /// second Enable without [`Self::disable_pd_monitor`] in between is
+    /// rejected, which this reports as an error; Connect clears the flag.
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn enable_pd_monitor(&mut self) -> Result<(), KMError> {
@@ -948,9 +952,9 @@ impl KM003C {
         self.expect_accept(id, "EnablePdMonitor").await
     }
 
-    /// Disable PD monitor/sniffer
-    ///
-    /// Sends the DisablePdMonitor command (0x11) to stop capturing PD events.
+    /// Send DisablePdMonitor (0x11), clearing the flag
+    /// [`Self::enable_pd_monitor`] sets. It neither stops PD event capture
+    /// nor clears the buffer.
     ///
     /// Returns Ok(()) on Accept, error otherwise.
     pub async fn disable_pd_monitor(&mut self) -> Result<(), KMError> {

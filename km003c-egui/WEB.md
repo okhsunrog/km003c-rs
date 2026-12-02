@@ -172,7 +172,7 @@ and **Settings → Pages** show the published URL. No `gh-pages` branch is used.
   Filesystem journal recovery is desktop-only. Browser recordings do not survive tab closure, a browser crash or a rejected
   download. Stop/save before closing the tab. The browser chooses the actual
   directory; “Saved” means the download was handed to it.
-- CSV and Parquet retain the desktop 23-column schema, unsigned/signed types,
+- CSV and Parquet retain the desktop 22-column schema, unsigned/signed types,
   null unavailable offline channels and Parquet source/device metadata. Browser
   Parquet is uncompressed and encoded with Apache Arrow Rust's `parquet` crate,
   with its default features disabled. Desktop keeps Polars. Polars 0.55.2,
@@ -264,7 +264,9 @@ with no observed sequence gaps or duplicates. A longer 336.55-second recording
 contained 336,537 rows, 14 reported missing samples, 8 discarded sequence
 samples and two non-unit sequence transitions. One repeated older sequence
 block was accepted after the accumulator's resynchronization threshold; loss
-and discard counters alone do not prove that every saved row is unique.
+and discard counters alone do not prove that every saved row is unique. The
+repeats come from a ring-buffer race in the meter, and the accumulator now
+drops all of them by their 32-bit time.
 These observations do not establish lossless capture or reconnect/sleep
 behavior on every platform. The checklist below covers the remaining scenarios
 as well as repeatable acceptance checks.

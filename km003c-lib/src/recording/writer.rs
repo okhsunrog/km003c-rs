@@ -308,7 +308,7 @@ fn update_summary(summary: &mut RecordingSummary, last: &RecordingRow) {
     summary.elapsed_us = last.elapsed_us;
     summary.missing_samples = last.cumulative_missing_samples;
     summary.interpolated_duration_us = last.cumulative_interpolated_duration_us;
-    summary.discarded_sequence_samples = last.cumulative_discarded_sequence_samples;
+    summary.discarded_repeats = last.cumulative_discarded_repeats;
 }
 
 #[cfg(test)]
@@ -361,7 +361,7 @@ mod tests {
 
             assert_eq!(summary.rows, 2);
             assert_eq!(summary.missing_samples, 1);
-            assert_eq!(frame.shape(), (2, 23));
+            assert_eq!(frame.shape(), (2, 22));
             assert_eq!(frame.column("elapsed_us").unwrap().u64().unwrap().get(1), Some(40_000));
             assert_eq!(std::fs::read_dir(&journals).unwrap().count(), 0, "journal left behind");
         }
@@ -394,7 +394,7 @@ mod tests {
         let summary = outcomes[0].result.as_ref().unwrap();
         assert_eq!(summary.rows, 3);
         assert_eq!(summary.path, path);
-        assert_eq!(read_recording(&path).unwrap().shape(), (3, 23));
+        assert_eq!(read_recording(&path).unwrap().shape(), (3, 22));
         assert!(recover_interrupted(&journals).unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -476,7 +476,7 @@ mod tests {
             };
             let frame = read_recording(&path).unwrap();
             assert_eq!(summary.rows, recorded);
-            assert_eq!(frame.shape(), (recorded as usize, 23));
+            assert_eq!(frame.shape(), (recorded as usize, 22));
             assert!(frame.column("vbus_uv").unwrap().i64().unwrap().min().unwrap() > 0);
             assert_eq!(
                 frame.column("sample_rate_hz").unwrap().u32().unwrap().min(),
@@ -513,7 +513,7 @@ mod tests {
                 "recorded={} missing={} discarded={} completeness={:.6}%",
                 summary.rows,
                 summary.missing_samples,
-                summary.discarded_sequence_samples,
+                summary.discarded_repeats,
                 summary.completeness_percent()
             );
             std::fs::remove_dir_all(dir).unwrap();
