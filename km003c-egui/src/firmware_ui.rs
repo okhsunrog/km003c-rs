@@ -247,7 +247,8 @@ impl PowerMonitorApp {
                     if ui.button("Authorize meter...").clicked() {
                         let tx = self.firmware.start(false);
                         km003c_lib::runtime::spawn(async move {
-                            let filters = [nusb::DeviceSelector::all().with_vid_pid(0x5fc9, 0x0063)];
+                            let filters = [nusb::DeviceSelector::all()
+                                .with_vid_pid(km003c_lib::device::VID, km003c_lib::device::PID)];
                             let result = nusb::request_device(&filters)
                                 .await
                                 .map(|device| device.map(|d| d.serial_number().unwrap_or_default().to_owned()))

@@ -149,9 +149,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry, and `pd_log::format_hex` prints bytes as `45 34 12`.
 - `Packet::into_payloads` and an `into_*` twin for each `get_*` accessor
   (`into_pd_events`, `into_settings`, ...) move payloads out of a packet.
+- `SampleRate::ALL`, `hz` and `label`; the egui and Slint apps drop their
+  own rate lists and the egui `SampleRateOption` copy of the enum.
+- `LogMetadata::export_stem` names exports of an offline recording
+  (`km003c-A01`). The CLI, egui and Slint used three different names
+  (`A01.d.csv`, `A01.d-<time>`, `km003c-A01-<time>`).
 
 ### Changed
 
+- The egui WebUSB filters use `device::VID` and `device::PID` instead of
+  literals.
 - `FirmwareImage::parse` performs every installability check, so a
   `FirmwareImage` can always be installed. `validate_for_update` is gone,
   along with the checks the updater repeated before each step, and

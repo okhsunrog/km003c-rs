@@ -95,48 +95,6 @@ enum AppTab {
     Firmware,
 }
 
-/// Sample rate options for the UI
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SampleRateOption {
-    Sps2,
-    Sps10,
-    Sps50,
-    Sps1000,
-}
-
-impl SampleRateOption {
-    fn to_graph_rate(self) -> SampleRate {
-        match self {
-            Self::Sps2 => SampleRate::Sps2,
-            Self::Sps10 => SampleRate::Sps10,
-            Self::Sps50 => SampleRate::Sps50,
-            Self::Sps1000 => SampleRate::Sps1000,
-        }
-    }
-
-    fn from_graph_rate(rate: SampleRate) -> Self {
-        match rate {
-            SampleRate::Sps2 => Self::Sps2,
-            SampleRate::Sps10 => Self::Sps10,
-            SampleRate::Sps50 => Self::Sps50,
-            SampleRate::Sps1000 => Self::Sps1000,
-        }
-    }
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::Sps2 => "2 SPS",
-            Self::Sps10 => "10 SPS",
-            Self::Sps50 => "50 SPS",
-            Self::Sps1000 => "1000 SPS",
-        }
-    }
-
-    fn all() -> &'static [Self] {
-        &[Self::Sps2, Self::Sps10, Self::Sps50, Self::Sps1000]
-    }
-}
-
 /// Time window for plot display
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TimeWindow {
@@ -217,9 +175,9 @@ struct PowerMonitorApp {
     /// Is streaming active
     streaming: bool,
     /// Current sample rate (synced with device)
-    current_rate: SampleRateOption,
+    current_rate: SampleRate,
     /// Selected sample rate in UI (may differ while changing)
-    selected_rate: SampleRateOption,
+    selected_rate: SampleRate,
     /// Time window for plot display
     time_window: TimeWindow,
     /// Maximum data points to keep (safety cap)
@@ -330,7 +288,7 @@ impl PowerMonitorApp {
         preferences: Preferences,
         dirs: AppDirs,
     ) -> Self {
-        let rate = SampleRateOption::from_graph_rate(preferences.sample_rate);
+        let rate = preferences.sample_rate;
         #[cfg(not(target_arch = "wasm32"))]
         let journal = dirs.journal.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -435,7 +393,7 @@ impl PowerMonitorApp {
         let mut preferences = self.saved_preferences.clone();
         preferences.theme = self.theme;
         preferences.ui_scale = self.ui_scale;
-        preferences.sample_rate = self.selected_rate.to_graph_rate();
+        preferences.sample_rate = self.selected_rate;
         preferences.time_window_seconds = self.time_window.seconds();
         preferences.plot_metrics = self.plot_metrics;
         preferences.plot_scales = self.plot_scales.map(PlotScaleSettings::sanitized);
@@ -518,10 +476,10 @@ impl PowerMonitorApp {
             self.status = "Connecting...".to_string();
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let result = self.session.connect(self.selected_rate.to_graph_rate(), self.usb_reset);
+        let result = self.session.connect(self.selected_rate, self.usb_reset);
         #[cfg(target_arch = "wasm32")]
         let result = self.session.connect_selected(
-            self.selected_rate.to_graph_rate(),
+            self.selected_rate,
             false,
             self.selected_serial
                 .clone()
@@ -550,7 +508,7 @@ impl PowerMonitorApp {
             match result {
                 Ok((device, serial)) => {
                     self.selected_serial = serial;
-                    if let Err(error) = self.session.connect_device(device, self.selected_rate.to_graph_rate()) {
+                    if let Err(error) = self.session.connect_device(device, self.selected_rate) {
                         self.connection_attempt_in_flight = false;
                         self.status = error.to_string();
                     }
@@ -597,7 +555,7 @@ impl PowerMonitorApp {
                     }
                 }
                 SessionEvent::Samples(samples) => {
-                    let rate = self.current_rate.to_graph_rate();
+                    let rate = self.current_rate;
                     let measurements = samples
                         .into_iter()
                         .filter_map(|sample| self.measurement_accumulator.push(sample, rate))
@@ -635,7 +593,7 @@ impl PowerMonitorApp {
                         let _ = self.session.set_streaming(false);
                     }
                     self.streaming = true;
-                    self.current_rate = SampleRateOption::from_graph_rate(rate);
+                    self.current_rate = rate;
                     self.selected_rate = self.current_rate;
                     self.status = format!("Streaming at {}", self.current_rate.label());
                     // A rate change starts a new continuity segment without
@@ -1027,13 +985,7 @@ impl PowerMonitorApp {
             self.offline_status = "Download an offline recording before exporting it".to_string();
             return;
         };
-        let device_filename = view.log.metadata.filename_lossy();
-        let prefix = std::path::Path::new(device_filename.as_ref())
-            .file_name()
-            .and_then(|name| name.to_str())
-            .filter(|name| !name.is_empty())
-            .unwrap_or("offline-log");
-        let prefix = prefix.to_string();
+        let prefix = view.log.metadata.export_stem();
         self.request_save_path(SaveTarget::Offline, &prefix, "Export KM003C offline recording");
     }
 
@@ -1614,7 +1566,7 @@ impl PowerMonitorApp {
         self.auto_connect_enabled = true;
         // No asynchronous work before request_device: preserve user activation.
         wasm_bindgen_futures::spawn_local(async move {
-            let filters = [nusb::DeviceSelector::all().with_vid_pid(0x5fc9, 0x0063)];
+            let filters = [nusb::DeviceSelector::all().with_vid_pid(km003c_lib::device::VID, km003c_lib::device::PID)];
             let result = async {
                 let info = if let Some(info) = cached {
                     info
@@ -1760,7 +1712,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             configure_appearance(&cc.egui_ctx, &app.saved_preferences);
             app.init_gpu(cc);
             // Open USB only after window initialization succeeds.
-            if let Err(error) = app.session.connect(app.current_rate.to_graph_rate(), app.usb_reset) {
+            if let Err(error) = app.session.connect(app.current_rate, app.usb_reset) {
                 // Otherwise the Start button would wait for an attempt that
                 // never began.
                 app.connection_attempt_in_flight = false;
@@ -2152,7 +2104,7 @@ mod tests {
     #[test]
     fn preferences_follow_the_controls() {
         let (mut app, _usb_tx) = test_app();
-        app.selected_rate = SampleRateOption::Sps1000;
+        app.selected_rate = SampleRate::Sps1000;
         app.time_window = TimeWindow::All;
         app.pd_hide_good_crc = false;
 

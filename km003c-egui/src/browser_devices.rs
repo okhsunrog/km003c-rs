@@ -22,7 +22,9 @@ impl BrowserDevices {
                 let result = km003c_lib::runtime::timeout(Duration::from_secs(3), async {
                     nusb::list_devices().await.map(|devices| {
                         devices
-                            .filter(|d| d.vendor_id() == 0x5fc9 && d.product_id() == 0x0063)
+                            .filter(|d| {
+                                d.vendor_id() == km003c_lib::device::VID && d.product_id() == km003c_lib::device::PID
+                            })
                             .collect()
                     })
                 })
