@@ -50,7 +50,7 @@ def test_adcqueue_helpers_use_rate_index():
     assert repr(queue).startswith("AdcQueueRawData")
     assert queue.time_range() == (8 << 16 | 59405, 8 << 16 | 59905)
     assert not queue.has_dropped_samples(km003c.RATE_2_SPS)
-    assert queue.samples[0].timestamp_ms == 8 << 16 | 59405
+    assert queue.samples[0].timestamp == 8 << 16 | 59405
     assert queue.samples[0].cc1_raw == 16604
 
     decoded = queue.decode(km003c.RATE_2_SPS)

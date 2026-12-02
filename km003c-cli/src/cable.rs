@@ -228,7 +228,7 @@ mod tests {
     #[test]
     fn port_partner_answers_are_not_cable_identities() {
         let event = PdEvent {
-            timestamp: km003c_lib::uom::si::f64::Time::new::<km003c_lib::uom::si::time::second>(0.0),
+            timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,

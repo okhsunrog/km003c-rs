@@ -3,9 +3,11 @@ pub mod adcqueue;
 pub mod auth;
 pub mod constants;
 pub mod device;
+pub mod device_time;
 mod embedded_keys;
 pub mod error;
 pub mod firmware;
+pub mod firmware_version;
 pub mod measurement;
 mod memory;
 pub mod message;
@@ -36,12 +38,11 @@ pub mod python;
 pub use python::*;
 
 // Re-export commonly used types
-pub use adcqueue::{
-    AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, GraphSampleRate, device_elapsed,
-    device_elapsed_ms,
-};
+pub use adcqueue::{AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
 pub use auth::{AuthCredential, DeviceInfo, HardwareId, StreamingAuthResult};
 pub use device::{ConnectionMode, DeviceConfig, DeviceSelector, DeviceState, KM003C, TransferType};
+pub use device_time::DeviceTime;
+pub use firmware_version::{FirmwareLayout, FirmwareVersion, ParseContext};
 pub use measurement::{MeasurementAccumulator, MeasurementSample, Metric};
 pub use message::{Packet, PayloadData};
 pub use offline::{LogMetadata, LogMetadataResponse, OfflineLog, OfflineLogSample, OfflineLogSampleRaw};

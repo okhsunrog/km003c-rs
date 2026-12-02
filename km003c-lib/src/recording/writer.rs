@@ -424,7 +424,7 @@ mod tests {
     #[ignore = "requires a connected KM003C"]
     fn records_live_adcqueue_to_parquet() {
         use crate::packet::{Attribute, AttributeSet};
-        use crate::{DeviceConfig, GraphSampleRate, KM003C, MeasurementAccumulator};
+        use crate::{DeviceConfig, KM003C, MeasurementAccumulator, SampleRate};
         use polars::prelude::ChunkAgg;
 
         tokio::runtime::Runtime::new().unwrap().block_on(async {
@@ -440,7 +440,7 @@ mod tests {
                 &dir.join("journal"),
             )
             .unwrap();
-            let rate = GraphSampleRate::Sps1000;
+            let rate = SampleRate::Sps1000;
             let mut accumulator = MeasurementAccumulator::default();
             let mut recorded = 0_u64;
 

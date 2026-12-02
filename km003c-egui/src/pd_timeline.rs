@@ -344,9 +344,10 @@ mod tests {
         };
         let protocol_log = VecDeque::from([wire("Accept").into(), wire("GoodCRC").into()]);
         let trace = km003c_lib::PdTrace {
+            layout: km003c_lib::FirmwareLayout::V1,
             state_events: vec![km003c_lib::PdTraceStateEvent {
                 state: km003c_lib::PdTypeCState::AttachedSink,
-                timestamp: km003c_lib::uom::si::f64::Time::new::<km003c_lib::uom::si::time::second>(11.0),
+                timestamp: km003c_lib::DeviceTime::from_millis(11_000),
             }],
             protocol_events: Vec::new(),
         };

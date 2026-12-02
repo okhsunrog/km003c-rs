@@ -154,8 +154,6 @@ fn category_index(category: PdLogCategory) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use km003c_lib::uom::si::f64::Time;
-    use km003c_lib::uom::si::time::{millisecond, second};
     use km003c_lib::{PdTraceStateEvent, PdTypeCState};
 
     fn message(wire_hex: &str) -> PdEvent {
@@ -164,7 +162,7 @@ mod tests {
             .map(|i| u8::from_str_radix(&wire_hex[i..i + 2], 16).unwrap())
             .collect();
         PdEvent {
-            timestamp: Time::new::<millisecond>(0.0),
+            timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage { sop: 0, wire_data },
         }
@@ -213,9 +211,10 @@ mod tests {
     #[test]
     fn trace_entries_become_firmware_rows() {
         let trace = PdTrace {
+            layout: km003c_lib::FirmwareLayout::V1,
             state_events: vec![PdTraceStateEvent {
                 state: PdTypeCState::AttachedSink,
-                timestamp: Time::new::<second>(12.0),
+                timestamp: km003c_lib::DeviceTime::from_millis(12_000),
             }],
             protocol_events: Vec::new(),
         };

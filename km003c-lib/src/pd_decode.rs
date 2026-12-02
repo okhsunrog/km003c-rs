@@ -6,19 +6,19 @@
 //! assembly state needed across events.
 
 use thiserror::Error;
-use uom::si::f64::Time;
 use usbpd::protocol_layer::message::data::Data;
 use usbpd::protocol_layer::message::data::source_capabilities::SourceCapabilities;
 use usbpd::protocol_layer::message::extended::chunked::{ChunkResult, ChunkedMessageAssembler};
 use usbpd::protocol_layer::message::header::{ExtendedMessageType, Header, MessageType};
 use usbpd::protocol_layer::message::{Message, ParseError, Payload};
 
+use crate::device_time::DeviceTime;
 use crate::pd::{CcLine, PdEvent, PdEventData, PdLinkEvent};
 
 /// A semantically decoded USB PD message with its KM003C capture metadata.
 #[derive(Debug, Clone)]
 pub struct DecodedPdMessage {
-    pub timestamp: Time,
+    pub timestamp: DeviceTime,
     pub sop: u8,
     /// The meter transmitted this message itself rather than receiving it.
     pub sent_by_meter: bool,
@@ -37,7 +37,7 @@ pub enum PdChunkState {
 /// A chunked-message state change with its KM003C capture metadata.
 #[derive(Debug, Clone, Copy)]
 pub struct PdChunkStatus {
-    pub timestamp: Time,
+    pub timestamp: DeviceTime,
     pub sop: u8,
     pub message_type: ExtendedMessageType,
     pub state: PdChunkState,
@@ -55,7 +55,7 @@ pub enum PdDecodeError {
 /// A semantic decoding failure with the original wire bytes.
 #[derive(Debug, Clone)]
 pub struct PdDecodeFailure {
-    pub timestamp: Time,
+    pub timestamp: DeviceTime,
     pub sop: u8,
     pub error: PdDecodeError,
     pub wire_data: Vec<u8>,
@@ -65,22 +65,22 @@ pub struct PdDecodeFailure {
 #[derive(Debug, Clone)]
 pub enum DecodedPdEvent {
     Connect {
-        timestamp: Time,
+        timestamp: DeviceTime,
         cc: CcLine,
     },
     Disconnect {
-        timestamp: Time,
+        timestamp: DeviceTime,
         cc: CcLine,
     },
     /// A reset, retry or receive error; `sent_by_meter` tells a reset the
     /// meter sent from one it received.
     Link {
-        timestamp: Time,
+        timestamp: DeviceTime,
         sent_by_meter: bool,
         event: PdLinkEvent,
     },
     UnknownStatus {
-        timestamp: Time,
+        timestamp: DeviceTime,
         code: u8,
         raw: Vec<u8>,
     },
@@ -164,7 +164,13 @@ impl PdSessionDecoder {
         }
     }
 
-    fn decode_message(&mut self, timestamp: Time, sop: u8, sent_by_meter: bool, wire_data: &[u8]) -> DecodedPdEvent {
+    fn decode_message(
+        &mut self,
+        timestamp: DeviceTime,
+        sop: u8,
+        sent_by_meter: bool,
+        wire_data: &[u8],
+    ) -> DecodedPdEvent {
         if wire_data.is_empty() {
             return self.failure(timestamp, sop, PdDecodeError::EmptyMessage, wire_data);
         }
@@ -205,7 +211,7 @@ impl PdSessionDecoder {
 
     fn decode_chunk(
         &mut self,
-        timestamp: Time,
+        timestamp: DeviceTime,
         sop: u8,
         sent_by_meter: bool,
         wire_data: &[u8],
@@ -274,7 +280,7 @@ impl PdSessionDecoder {
         }
     }
 
-    fn failure(&self, timestamp: Time, sop: u8, error: PdDecodeError, wire_data: &[u8]) -> DecodedPdEvent {
+    fn failure(&self, timestamp: DeviceTime, sop: u8, error: PdDecodeError, wire_data: &[u8]) -> DecodedPdEvent {
         DecodedPdEvent::Error(PdDecodeFailure {
             timestamp,
             sop,

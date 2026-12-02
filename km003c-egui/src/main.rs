@@ -20,10 +20,10 @@ use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::energy::milliwatt_hour;
 use km003c_lib::uom::si::time::{millisecond, second};
 use km003c_lib::{
-    AppearanceTheme, DeviceState, GraphSampleRate, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric,
-    OfflineExport, OfflineExportEvent, OfflineRecordingView, PdConnectionTracker, PdContract, PdLogCategory, PdLogger,
-    PdTraceEntry, PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent, RecordingFormat,
-    RecordingMetadata, RecordingSummary, Session, SessionEvent,
+    AppearanceTheme, DeviceState, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric, OfflineExport,
+    OfflineExportEvent, OfflineRecordingView, PdConnectionTracker, PdContract, PdLogCategory, PdLogger, PdTraceEntry,
+    PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent, RecordingFormat, RecordingMetadata,
+    RecordingSummary, SampleRate, Session, SessionEvent,
     pd::{PdEventData, PdStatus},
 };
 use pd_timeline::{PdLogRow, TimelineFilter, TimelineView};
@@ -106,21 +106,21 @@ enum SampleRateOption {
 }
 
 impl SampleRateOption {
-    fn to_graph_rate(self) -> GraphSampleRate {
+    fn to_graph_rate(self) -> SampleRate {
         match self {
-            Self::Sps2 => GraphSampleRate::Sps2,
-            Self::Sps10 => GraphSampleRate::Sps10,
-            Self::Sps50 => GraphSampleRate::Sps50,
-            Self::Sps1000 => GraphSampleRate::Sps1000,
+            Self::Sps2 => SampleRate::Sps2,
+            Self::Sps10 => SampleRate::Sps10,
+            Self::Sps50 => SampleRate::Sps50,
+            Self::Sps1000 => SampleRate::Sps1000,
         }
     }
 
-    fn from_graph_rate(rate: GraphSampleRate) -> Self {
+    fn from_graph_rate(rate: SampleRate) -> Self {
         match rate {
-            GraphSampleRate::Sps2 => Self::Sps2,
-            GraphSampleRate::Sps10 => Self::Sps10,
-            GraphSampleRate::Sps50 => Self::Sps50,
-            GraphSampleRate::Sps1000 => Self::Sps1000,
+            SampleRate::Sps2 => Self::Sps2,
+            SampleRate::Sps10 => Self::Sps10,
+            SampleRate::Sps50 => Self::Sps50,
+            SampleRate::Sps1000 => Self::Sps1000,
         }
     }
 
@@ -1764,7 +1764,8 @@ mod tests {
                 final_charge: ElectricCharge::new::<microampere_hour>(-810_335.0),
                 final_energy: Energy::new::<microwatt_hour>(-5_747_232.0),
                 data_offset: 0,
-                reserved_tail: [0; 8],
+                reserved_0x28: [0; 4],
+                checksum: 0,
             },
             &bytes,
         )
@@ -1780,7 +1781,7 @@ mod tests {
         ]
         .into_iter()
         .map(|hex_data| km003c_lib::PdEvent {
-            timestamp: km003c_lib::uom::si::f64::Time::new::<millisecond>(0.0),
+            timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
@@ -1825,7 +1826,7 @@ mod tests {
     fn test_measurement(timestamp_ms: u32) -> km003c_lib::AdcQueueSample {
         km003c_lib::AdcQueueSample::from_raw(
             km003c_lib::AdcQueueSampleRaw {
-                timestamp_ms,
+                timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
                 vbus_uv: 5_000_000,
                 ibus_ua: 1_000_000,
                 cc1_raw: 0,
@@ -1833,7 +1834,7 @@ mod tests {
                 vdp_raw: 0,
                 vdm_raw: 0,
             },
-            GraphSampleRate::Sps50,
+            SampleRate::Sps50,
         )
     }
 
@@ -1905,7 +1906,7 @@ mod tests {
         app.process_messages();
         assert!(app.measurement_source.is_some());
         tx.send(SessionEvent::Connected(meter)).unwrap();
-        tx.send(SessionEvent::StreamingStarted(GraphSampleRate::Sps50)).unwrap();
+        tx.send(SessionEvent::StreamingStarted(SampleRate::Sps50)).unwrap();
         tx.send(SessionEvent::Samples(vec![test_measurement(500)])).unwrap();
         app.process_messages();
         assert_eq!(app.data_points.len(), 3);
@@ -1929,7 +1930,7 @@ mod tests {
             let vbus = ElectricPotential::new::<volt>(5.1);
             let ibus = ElectricCurrent::new::<ampere>(-0.5);
             AdcQueueSample {
-                timestamp_ms,
+                timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
                 vbus,
                 ibus,
                 power: vbus * ibus,
@@ -2099,7 +2100,7 @@ mod tests {
 
         let preferences = app.preferences();
 
-        assert_eq!(preferences.sample_rate, GraphSampleRate::Sps1000);
+        assert_eq!(preferences.sample_rate, SampleRate::Sps1000);
         assert_eq!(preferences.time_window_seconds, None);
         assert!(!preferences.pd_hide_good_crc);
         assert_eq!(
@@ -2189,7 +2190,7 @@ mod tests {
     fn hardware_offline_flow_pauses_and_resumes_streaming() {
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let (session, mut usb_rx) = Session::spawn();
-            session.connect(GraphSampleRate::Sps50, false).unwrap();
+            session.connect(SampleRate::Sps50, false).unwrap();
 
             let startup_deadline = tokio::time::Instant::now() + Duration::from_secs(10);
             let mut device_state = None;
@@ -2201,7 +2202,7 @@ mod tests {
                     .expect("USB task exited during connection");
                 match message {
                     SessionEvent::Connected(state) => device_state = Some(state),
-                    SessionEvent::StreamingStarted(GraphSampleRate::Sps50) => streaming = true,
+                    SessionEvent::StreamingStarted(SampleRate::Sps50) => streaming = true,
                     _ => {}
                 }
             }
@@ -2229,7 +2230,7 @@ mod tests {
                     .await
                     .expect("streaming did not resume after catalog request")
                     .expect("USB task exited before streaming resumed");
-                if matches!(message, SessionEvent::StreamingStarted(GraphSampleRate::Sps50)) {
+                if matches!(message, SessionEvent::StreamingStarted(SampleRate::Sps50)) {
                     break;
                 }
             }
@@ -2255,7 +2256,7 @@ mod tests {
                             downloaded_log = Some(log);
                             downloaded = true;
                         }
-                        SessionEvent::StreamingStarted(GraphSampleRate::Sps50) => resumed = true,
+                        SessionEvent::StreamingStarted(SampleRate::Sps50) => resumed = true,
                         SessionEvent::OfflineOperationFailed(error) => panic!("offline download failed: {error}"),
                         _ => {}
                     }

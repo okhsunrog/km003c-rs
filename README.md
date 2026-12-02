@@ -381,7 +381,7 @@ see [browser limits](km003c-egui/WEB.md#platform-constraints).
 ```rust
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
-use km003c_lib::{DeviceConfig, GraphSampleRate, KM003C};
+use km003c_lib::{DeviceConfig, SampleRate, KM003C};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -400,7 +400,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // AdcQueue streaming (if authenticated)
     if device.adcqueue_enabled() {
-        device.start_graph_mode(GraphSampleRate::Sps50).await?;
+        device.start_graph_mode(SampleRate::Sps50).await?;
         // ... poll for samples ...
         device.stop_graph_mode().await?;
     }

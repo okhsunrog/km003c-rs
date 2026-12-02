@@ -43,12 +43,13 @@
 //! - Use **Interface 3** for maximum compatibility across platforms
 
 use crate::adc::AdcDataSimple;
-use crate::adcqueue::GraphSampleRate;
+use crate::adcqueue::SampleRate;
 use crate::auth::{
     AuthCredential, CALIBRATION_ADDRESS, DeviceInfo, HardwareId, PREFERRED_CALIBRATION_ADDRESS,
     STREAMING_AUTH_CREDENTIAL_SIZE, StreamingAuthResult,
 };
 use crate::error::KMError;
+use crate::firmware_version::{FirmwareVersion, ParseContext};
 use crate::message::Packet;
 use crate::offline::{LogMetadata, LogMetadataResponse, OfflineLog};
 use crate::packet::{Attribute, AttributeSet, PacketPeek, PacketType, RawPacket};
@@ -91,6 +92,11 @@ impl DeviceState {
     /// Check if device is authenticated
     pub fn is_authenticated(&self) -> bool {
         self.auth_level > 0
+    }
+
+    /// The firmware version, if the reported string is readable.
+    pub fn firmware(&self) -> Option<FirmwareVersion> {
+        self.info.fw_version.parse().ok()
     }
 
     /// Get device model name
@@ -421,8 +427,8 @@ pub struct KM003C {
     reader: EndpointReaderType,
     writer: EndpointWriterType,
     pending_responses: VecDeque<Vec<u8>>,
-    /// Rate currently selected with StartGraph, used to decode rate-dependent fields.
-    graph_sample_rate: Option<GraphSampleRate>,
+    /// Firmware and StartGraph rate, which decide how responses decode.
+    parse_context: ParseContext,
     /// Connection mode: Basic (HID) or Full (Vendor with device state)
     mode: ConnectionMode,
 }
@@ -606,7 +612,7 @@ impl KM003C {
             reader,
             writer,
             pending_responses: VecDeque::new(),
-            graph_sample_rate: None,
+            parse_context: ParseContext::new(),
             mode: ConnectionMode::Basic,
         };
 
@@ -798,17 +804,19 @@ impl KM003C {
         self.read_raw_from_usb().await
     }
 
-    fn parse_response(raw_bytes: Vec<u8>, graph_rate: Option<GraphSampleRate>) -> Result<Packet, KMError> {
+    fn parse_response(raw_bytes: Vec<u8>, context: ParseContext) -> Result<Packet, KMError> {
         if raw_bytes.is_empty() {
             return Err(KMError::Protocol("Received 0 bytes".to_string()));
         }
 
         let raw_packet = RawPacket::try_from(Bytes::from(raw_bytes))?;
-        if let Some(rate) = graph_rate {
-            Packet::from_raw_with_graph_rate(raw_packet, rate)
-        } else {
-            Packet::try_from(raw_packet)
-        }
+        Packet::from_raw_with_context(raw_packet, context)
+    }
+
+    /// How responses are decoded: the meter's firmware, once known, and the
+    /// rate selected with StartGraph.
+    pub fn parse_context(&self) -> ParseContext {
+        self.parse_context
     }
 
     /// Receive the next framed high-level packet without transaction correlation.
@@ -817,14 +825,14 @@ impl KM003C {
     /// this method. Use [`Self::read_memory_block`] for device memory reads.
     pub async fn receive(&mut self) -> Result<Packet, KMError> {
         let raw_bytes = self.receive_raw().await?;
-        Self::parse_response(raw_bytes, self.graph_sample_rate)
+        Self::parse_response(raw_bytes, self.parse_context)
     }
 
     async fn receive_control_response(&mut self, id: u8) -> Result<Packet, KMError> {
         let raw_bytes = self
             .receive_matching_raw(|bytes| control_response_matches(bytes, id))
             .await?;
-        Self::parse_response(raw_bytes, self.graph_sample_rate)
+        Self::parse_response(raw_bytes, self.parse_context)
     }
 
     async fn expect_accept(&mut self, id: u8, command: &str) -> Result<(), KMError> {
@@ -846,11 +854,7 @@ impl KM003C {
             .await?;
         let raw_packet = RawPacket::try_from(Bytes::from(raw_bytes))?;
         raw_packet.validate_correlation(mask)?;
-        if let Some(rate) = self.graph_sample_rate {
-            Packet::from_raw_with_graph_rate(raw_packet, rate)
-        } else {
-            Packet::try_from(raw_packet)
-        }
+        Packet::from_raw_with_context(raw_packet, self.parse_context)
     }
 
     /// Request ADC data only
@@ -1031,6 +1035,22 @@ impl KM003C {
         };
 
         info!("Device initialized: {} (auth_level={})", state.model(), auth.auth_level);
+        match state.firmware() {
+            Some(version) => {
+                let layout = version.layout();
+                if !layout.exact {
+                    warn!(
+                        "Firmware {version} has not been verified; decoding it like {} ({:?} layout)",
+                        layout.reference, layout.layout
+                    );
+                }
+                self.parse_context.firmware = Some(version);
+            }
+            None => warn!(
+                "Unreadable firmware version {:?}; assuming the newest verified layout",
+                state.firmware_version()
+            ),
+        }
 
         self.mode = ConnectionMode::Full(state);
 
@@ -1045,7 +1065,7 @@ impl KM003C {
             .receive_matching_raw(|bytes| response_type_matches(bytes, PacketType::StreamingAuth))
             .await?;
 
-        match Self::parse_response(response, self.graph_sample_rate)? {
+        match Self::parse_response(response, self.parse_context)? {
             Packet::StreamingAuthResponse(result) => Ok(result),
             other => Err(KMError::Protocol(format!(
                 "Expected StreamingAuthResponse, got {other:?}"
@@ -1157,7 +1177,7 @@ impl KM003C {
     /// streaming must therefore be stopped first; calling this while graph
     /// mode is active returns an error instead of corrupting the read.
     pub async fn read_memory_block(&mut self, address: u32, size: u32) -> Result<Vec<u8>, KMError> {
-        if self.graph_sample_rate.is_some() {
+        if self.parse_context.graph_rate.is_some() {
             return Err(KMError::Protocol(
                 "Device memory cannot be read while AdcQueue streaming is active; \
                  call stop_graph_mode() first"
@@ -1234,27 +1254,27 @@ impl KM003C {
     /// Start AdcQueue graph/streaming mode with specified sample rate
     ///
     /// # Arguments
-    /// * `rate` - Sample rate (use GraphSampleRate enum)
+    /// * `rate` - Sample rate (use SampleRate enum)
     ///
     /// **Requires Full mode** (vendor interface) and successful StreamingAuth.
     ///
     /// Rate values:
-    /// - `GraphSampleRate::Sps2` = 2 samples per second
-    /// - `GraphSampleRate::Sps10` = 10 SPS
-    /// - `GraphSampleRate::Sps50` = 50 SPS
-    /// - `GraphSampleRate::Sps1000` = 1000 SPS
+    /// - `SampleRate::Sps2` = 2 samples per second
+    /// - `SampleRate::Sps10` = 10 SPS
+    /// - `SampleRate::Sps50` = 50 SPS
+    /// - `SampleRate::Sps1000` = 1000 SPS
     ///
     /// After calling this, poll with `request_data(AttributeSet::single(Attribute::AdcQueue))`
     /// to receive buffered samples.
     ///
     /// # Example
     /// ```no_run
-    /// # use km003c_lib::{KM003C, DeviceConfig, GraphSampleRate};
+    /// # use km003c_lib::{KM003C, DeviceConfig, SampleRate};
     /// # async fn example() -> Result<(), Box<dyn std::error::Error>> {
     /// let mut device = KM003C::new(DeviceConfig::vendor()).await?;
     ///
     /// // Start 1000 SPS streaming
-    /// device.start_graph_mode(GraphSampleRate::Sps1000).await?;
+    /// device.start_graph_mode(SampleRate::Sps1000).await?;
     ///
     /// // Poll for data...
     ///
@@ -1263,12 +1283,12 @@ impl KM003C {
     /// # Ok(())
     /// # }
     /// ```
-    pub async fn start_graph_mode(&mut self, rate: GraphSampleRate) -> Result<(), KMError> {
+    pub async fn start_graph_mode(&mut self, rate: SampleRate) -> Result<(), KMError> {
         ensure_adcqueue_available(&self.mode)?;
 
         let id = self.send_tracked(Packet::StartGraph { rate }).await?;
         self.expect_accept(id, "StartGraph").await?;
-        self.graph_sample_rate = Some(rate);
+        self.parse_context.graph_rate = Some(rate);
         Ok(())
     }
 
@@ -1298,7 +1318,7 @@ impl KM003C {
                 )));
             }
         }
-        self.graph_sample_rate = None;
+        self.parse_context.graph_rate = None;
         Ok(())
     }
 }

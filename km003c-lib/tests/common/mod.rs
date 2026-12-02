@@ -7,7 +7,7 @@ pub use bytes::Bytes;
 #[allow(unused_imports)]
 pub use hex;
 #[allow(unused_imports)]
-pub use km003c_lib::adc::SampleRate;
+pub use km003c_lib::SampleRate;
 #[allow(unused_imports)]
 pub use km003c_lib::error::KMError;
 #[allow(unused_imports)]
@@ -16,6 +16,18 @@ pub use km003c_lib::message::{Packet, PayloadData};
 pub use km003c_lib::packet::{Attribute, AttributeSet, CtrlHeader, DataHeader, LogicalPacket, PacketType, RawPacket};
 #[allow(unused_imports)]
 pub use num_enum::FromPrimitive;
+
+/// Parse context for fixtures recorded with firmware 1.9.9.
+#[allow(dead_code)]
+pub fn firmware_1_9_9() -> km003c_lib::ParseContext {
+    km003c_lib::ParseContext::new().with_firmware("1.9.9".parse().unwrap())
+}
+
+/// Parse context for responses recorded with firmware 2.0.7.
+#[allow(dead_code)]
+pub fn firmware_2_0_7() -> km003c_lib::ParseContext {
+    km003c_lib::ParseContext::new().with_firmware("2.0.7".parse().unwrap())
+}
 
 /// Decode hex string to bytes for testing
 #[allow(dead_code)]

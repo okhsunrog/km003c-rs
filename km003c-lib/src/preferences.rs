@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tracing::warn;
 
-use crate::adcqueue::GraphSampleRate;
+use crate::adcqueue::SampleRate;
 use crate::measurement::Metric;
 use crate::recording::RecordingFormat;
 
@@ -76,7 +76,7 @@ pub struct Preferences {
     pub theme: AppearanceTheme,
     /// User zoom in egui, independent of the display's scale factor.
     pub ui_scale: f32,
-    pub sample_rate: GraphSampleRate,
+    pub sample_rate: SampleRate,
     /// Width of the plotted time window, `None` for all data.
     pub time_window_seconds: Option<f64>,
     /// The quantity each of the three plots shows.
@@ -96,7 +96,7 @@ impl Default for Preferences {
         Self {
             theme: AppearanceTheme::System,
             ui_scale: 1.5,
-            sample_rate: GraphSampleRate::Sps50,
+            sample_rate: SampleRate::Sps50,
             time_window_seconds: Some(30.0),
             plot_metrics: [Metric::Voltage, Metric::Current, Metric::Power],
             plot_scales: [PlotScaleSettings::default(); 3],
@@ -157,7 +157,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("km003c-preferences-{}", std::process::id()));
         let path = dir.join("nested/preferences.json");
         let preferences = Preferences {
-            sample_rate: GraphSampleRate::Sps1000,
+            sample_rate: SampleRate::Sps1000,
             time_window_seconds: None,
             plot_metrics: [Metric::SignedPower, Metric::Cc1, Metric::Energy],
             plot_scales: [PlotScaleSettings {
@@ -197,7 +197,7 @@ mod tests {
     fn missing_fields_take_their_defaults_and_unknown_ones_are_ignored() {
         let preferences: Preferences = serde_json::from_str(r#"{"sample_rate": "Sps10", "added_later": 1}"#).unwrap();
 
-        assert_eq!(preferences.sample_rate, GraphSampleRate::Sps10);
+        assert_eq!(preferences.sample_rate, SampleRate::Sps10);
         assert_eq!(preferences.plot_metrics, Preferences::default().plot_metrics);
     }
 

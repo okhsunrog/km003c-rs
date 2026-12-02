@@ -173,7 +173,9 @@ fn metadata_json(metadata: &LogMetadata) -> serde_json::Value {
         "final_energy_uwh": metadata.final_energy_raw_uwh(),
         "data_offset": metadata.data_offset,
         "data_address": metadata.data_address().ok(),
-        "reserved_tail": hex::encode(metadata.reserved_tail),
+        "reserved_0x28": hex::encode(metadata.reserved_0x28),
+        "checksum": metadata.checksum,
+        "checksum_matches": metadata.checksum_matches(),
     })
 }
 
@@ -200,7 +202,15 @@ fn print_metadata(metadata: &LogMetadata) -> Result {
     println!("Final energy:        {} µWh", metadata.final_energy_raw_uwh());
     println!("Data offset:         0x{:08x}", metadata.data_offset);
     println!("Data address:        0x{:08x}", metadata.data_address()?);
-    println!("Reserved tail:       {}", hex::encode(metadata.reserved_tail));
+    println!(
+        "Checksum:            0x{:08x} ({})",
+        metadata.checksum,
+        if metadata.checksum_matches() {
+            "valid"
+        } else {
+            "not set or invalid"
+        }
+    );
     Ok(())
 }
 
@@ -283,7 +293,8 @@ mod tests {
             final_charge: ElectricCharge::new::<microampere_hour>(0.0),
             final_energy: Energy::new::<microwatt_hour>(0.0),
             data_offset: 0,
-            reserved_tail: [0; 8],
+            reserved_0x28: [0; 4],
+            checksum: 0,
         }
     }
 

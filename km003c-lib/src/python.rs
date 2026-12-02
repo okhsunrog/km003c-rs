@@ -17,8 +17,8 @@
 //! and Power Delivery event tracking. All core types use PyO3's derive macros for
 //! zero-overhead Python bindings.
 
-use crate::adc::{AdcDataRaw, AdcDataSimple, SampleRate};
-use crate::adcqueue::{AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, GraphSampleRate};
+use crate::adc::{AdcDataRaw, AdcDataSimple};
+use crate::adcqueue::{AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
 use crate::auth;
 use crate::message::Packet;
 use crate::offline::LogMetadata;
@@ -46,8 +46,23 @@ use pyo3::types::PyBytes;
 ///     adc_data = parse_raw_adc_data(packet_payload)
 ///     print(f"VBUS: {adc_data.vbus_v}V, IBUS: {adc_data.ibus_a}A")
 ///     ```
+/// A parse context for an optional firmware version string such as "2.0.7".
+fn context_for(firmware: Option<&str>) -> PyResult<crate::firmware_version::ParseContext> {
+    let mut context = crate::firmware_version::ParseContext::new();
+    if let Some(text) = firmware {
+        let version = text
+            .parse::<crate::firmware_version::FirmwareVersion>()
+            .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
+        context = context.with_firmware(version);
+    }
+    Ok(context)
+}
+
+/// `firmware` names the meter's firmware ("1.9.9", "2.0.7"); bytes 38-43
+/// differ between generations. Without it the newest layout is assumed.
 #[pyfunction]
-pub fn parse_raw_adc_data(data: &[u8]) -> PyResult<AdcDataSimple> {
+#[pyo3(signature = (data, firmware=None))]
+pub fn parse_raw_adc_data(data: &[u8], firmware: Option<&str>) -> PyResult<AdcDataSimple> {
     use zerocopy::FromBytes;
 
     let adc_raw = AdcDataRaw::ref_from_bytes(data).map_err(|_| {
@@ -58,7 +73,7 @@ pub fn parse_raw_adc_data(data: &[u8]) -> PyResult<AdcDataSimple> {
         ))
     })?;
 
-    let adc_simple = AdcDataSimple::from(*adc_raw);
+    let adc_simple = AdcDataSimple::decode(*adc_raw, context_for(firmware)?.layout());
     Ok(adc_simple)
 }
 
@@ -91,16 +106,18 @@ pub fn parse_raw_adc_data(data: &[u8]) -> PyResult<AdcDataSimple> {
 ///                 adc = payload["Adc"]
 ///                 print(f"Power: {adc.power_w}W")
 ///     ```
+///
+/// `firmware` names the meter's firmware ("1.9.9", "2.0.7"), which decides
+/// version-dependent layouts; without it the newest one is assumed.
 #[pyfunction]
-pub fn parse_packet(data: &[u8]) -> PyResult<Packet> {
+#[pyo3(signature = (data, firmware=None))]
+pub fn parse_packet(data: &[u8], firmware: Option<&str>) -> PyResult<Packet> {
     let bytes = Bytes::from(data.to_vec());
     let raw_packet =
         RawPacket::try_from(bytes).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))?;
 
-    let packet =
-        Packet::try_from(raw_packet).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))?;
-
-    Ok(packet)
+    Packet::from_raw_with_context(raw_packet, context_for(firmware)?)
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))
 }
 
 /// Parse packet bytes using the graph rate selected by `StartGraph`.
@@ -108,14 +125,15 @@ pub fn parse_packet(data: &[u8]) -> PyResult<Packet> {
 /// This is the typed counterpart to [`parse_packet`] for callers processing
 /// captured or live AdcQueue responses with known stream configuration.
 #[pyfunction]
-pub fn parse_packet_with_graph_rate(data: &[u8], rate_index: u16) -> PyResult<Packet> {
-    let rate = GraphSampleRate::try_from(rate_index).map_err(|_| {
+#[pyo3(signature = (data, rate_index, firmware=None))]
+pub fn parse_packet_with_graph_rate(data: &[u8], rate_index: u16, firmware: Option<&str>) -> PyResult<Packet> {
+    let rate = SampleRate::try_from(rate_index).map_err(|_| {
         pyo3::exceptions::PyValueError::new_err(format!("Invalid graph sample rate index: {rate_index}"))
     })?;
     let raw_packet = RawPacket::try_from(Bytes::from(data.to_vec()))
         .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))?;
 
-    Packet::from_raw_with_graph_rate(raw_packet, rate)
+    Packet::from_raw_with_context(raw_packet, context_for(firmware)?.with_graph_rate(rate))
         .map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
 }
 
@@ -463,11 +481,11 @@ fn km003c_lib(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("ATT_PD_TRACE", u16::from(crate::packet::Attribute::PdTrace))?;
     m.add("ATT_LOG_METADATA", u16::from(crate::packet::Attribute::LogMetadata))?;
 
-    // GraphSampleRate constants
-    m.add("RATE_2_SPS", crate::adcqueue::GraphSampleRate::Sps2 as u16)?;
-    m.add("RATE_10_SPS", crate::adcqueue::GraphSampleRate::Sps10 as u16)?;
-    m.add("RATE_50_SPS", crate::adcqueue::GraphSampleRate::Sps50 as u16)?;
-    m.add("RATE_1000_SPS", crate::adcqueue::GraphSampleRate::Sps1000 as u16)?;
+    // SampleRate constants
+    m.add("RATE_2_SPS", crate::adcqueue::SampleRate::Sps2 as u16)?;
+    m.add("RATE_10_SPS", crate::adcqueue::SampleRate::Sps10 as u16)?;
+    m.add("RATE_50_SPS", crate::adcqueue::SampleRate::Sps50 as u16)?;
+    m.add("RATE_1000_SPS", crate::adcqueue::SampleRate::Sps1000 as u16)?;
 
     Ok(())
 }

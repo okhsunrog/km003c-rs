@@ -1,12 +1,12 @@
 use bytes::Bytes;
 use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::millivolt;
-use uom::si::f64::{ElectricCurrent, ElectricPotential, Time};
-use uom::si::time::millisecond;
+use uom::si::f64::{ElectricCurrent, ElectricPotential};
 use zerocopy::byteorder::little_endian::{I16, U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 use crate::constants::*;
+use crate::device_time::DeviceTime;
 use crate::error::KMError;
 
 #[cfg(feature = "serde")]
@@ -33,7 +33,8 @@ pub struct PdStatusRaw {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object))]
 pub struct PdStatus {
-    pub timestamp: Time,
+    /// When the block was measured.
+    pub timestamp: DeviceTime,
     pub vbus: ElectricPotential,
     pub ibus: ElectricCurrent,
     pub cc1: ElectricPotential,
@@ -43,7 +44,7 @@ pub struct PdStatus {
 impl From<PdStatusRaw> for PdStatus {
     fn from(raw: PdStatusRaw) -> Self {
         Self {
-            timestamp: Time::new::<millisecond>(f64::from(raw.timestamp_ms.get())),
+            timestamp: DeviceTime::from_millis(raw.timestamp_ms.get()),
             vbus: ElectricPotential::new::<millivolt>(f64::from(raw.vbus_mv.get())),
             ibus: ElectricCurrent::new::<milliampere>(f64::from(raw.ibus_ma.get())),
             cc1: ElectricPotential::new::<millivolt>(f64::from(raw.cc1_mv.get())),
@@ -57,7 +58,7 @@ impl From<PdStatus> for PdStatusRaw {
         // Rounding, not truncation, so a value that survived a float round trip
         // re-encodes to the integer it came from.
         Self {
-            timestamp_ms: U32::new(status.timestamp.get::<millisecond>().round() as u32),
+            timestamp_ms: U32::new(status.timestamp.as_millis()),
             vbus_mv: U16::new(status.vbus.get::<millivolt>().round() as u16),
             ibus_ma: I16::new(status.ibus.get::<milliampere>().round() as i16),
             cc1_mv: U16::new(status.cc1.get::<millivolt>().round() as u16),
@@ -70,8 +71,9 @@ impl From<PdStatus> for PdStatusRaw {
 #[pyo3::pymethods]
 impl PdStatus {
     #[getter]
-    fn timestamp(&self) -> f64 {
-        self.timestamp.get::<millisecond>()
+    /// Device time in milliseconds.
+    fn timestamp(&self) -> u32 {
+        self.timestamp.as_millis()
     }
     #[getter]
     fn vbus_v(&self) -> f64 {
@@ -93,7 +95,7 @@ impl PdStatus {
     fn __repr__(&self) -> String {
         format!(
             "PdStatus(timestamp={}ms, vbus={:.3}V, ibus={:.3}A)",
-            self.timestamp.get::<millisecond>(),
+            self.timestamp.as_millis(),
             self.vbus.get::<volt>(),
             self.ibus.get::<ampere>()
         )
@@ -330,7 +332,8 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "PdEvent"))]
 pub struct PdEvent {
-    pub timestamp: Time,
+    /// When the meter recorded the event.
+    pub timestamp: DeviceTime,
     /// Bit 6 of the record's flag: the meter sent this message or reset
     /// itself, or generated this status record, rather than receiving it from
     /// the bus.
@@ -400,7 +403,7 @@ impl PdEventStream {
                     },
                 };
                 events.push(PdEvent {
-                    timestamp: Time::new::<millisecond>(f64::from(timestamp_ms)),
+                    timestamp: DeviceTime::from_millis(timestamp_ms),
                     sent_by_meter: size_flag & PD_EVENT_SENT_BY_METER_FLAG != 0,
                     data,
                 });
@@ -445,7 +448,7 @@ impl PdEventStream {
             let data = PdEventData::PdMessage { sop, wire_data };
 
             events.push(PdEvent {
-                timestamp: Time::new::<millisecond>(f64::from(timestamp)),
+                timestamp: DeviceTime::from_millis(timestamp),
                 sent_by_meter: size_flag & PD_EVENT_SENT_BY_METER_FLAG != 0,
                 data,
             });
@@ -455,18 +458,18 @@ impl PdEventStream {
     }
 
     /// Helper: get all PD messages, ignoring connection events
-    pub fn pd_messages(&self) -> impl Iterator<Item = (&Time, u8, &[u8])> {
+    pub fn pd_messages(&self) -> impl Iterator<Item = (DeviceTime, u8, &[u8])> {
         self.events.iter().filter_map(|e| match &e.data {
-            PdEventData::PdMessage { sop, wire_data } => Some((&e.timestamp, *sop, wire_data.as_slice())),
+            PdEventData::PdMessage { sop, wire_data } => Some((e.timestamp, *sop, wire_data.as_slice())),
             _ => None,
         })
     }
 
     /// Helper: get connection state changes
-    pub fn connection_events(&self) -> impl Iterator<Item = (&Time, bool)> {
+    pub fn connection_events(&self) -> impl Iterator<Item = (DeviceTime, bool)> {
         self.events.iter().filter_map(|e| match &e.data {
-            PdEventData::Connect { .. } => Some((&e.timestamp, true)),
-            PdEventData::Disconnect { .. } => Some((&e.timestamp, false)),
+            PdEventData::Connect { .. } => Some((e.timestamp, true)),
+            PdEventData::Disconnect { .. } => Some((e.timestamp, false)),
             _ => None,
         })
     }
@@ -476,8 +479,9 @@ impl PdEventStream {
 #[pyo3::pymethods]
 impl PdEvent {
     #[getter]
-    fn timestamp(&self) -> f64 {
-        self.timestamp.get::<millisecond>()
+    /// Device time in milliseconds.
+    fn timestamp(&self) -> u32 {
+        self.timestamp.as_millis()
     }
 
     #[getter]
@@ -494,25 +498,25 @@ impl PdEvent {
         match &self.data {
             PdEventData::Connect { cc } => format!(
                 "PdEvent(timestamp={}ms, type=connect, cc={cc})",
-                self.timestamp.get::<millisecond>()
+                self.timestamp.as_millis()
             ),
             PdEventData::Disconnect { cc } => format!(
                 "PdEvent(timestamp={}ms, type=disconnect, cc={cc})",
-                self.timestamp.get::<millisecond>()
+                self.timestamp.as_millis()
             ),
             PdEventData::Link(event) => format!(
                 "PdEvent(timestamp={}ms, type=link, event={}, sent_by_meter={})",
-                self.timestamp.get::<millisecond>(),
+                self.timestamp.as_millis(),
                 event.title(),
                 self.sent_by_meter
             ),
             PdEventData::UnknownStatus { code, raw } => format!(
                 "PdEvent(timestamp={}ms, type=unknown_status, code={code:#04x}, raw={raw:02X?})",
-                self.timestamp.get::<millisecond>()
+                self.timestamp.as_millis()
             ),
             PdEventData::PdMessage { sop, wire_data } => format!(
                 "PdEvent(timestamp={}, type=pd_message, sop={}, {} bytes)",
-                self.timestamp.get::<millisecond>(),
+                self.timestamp.as_millis(),
                 sop,
                 wire_data.len()
             ),

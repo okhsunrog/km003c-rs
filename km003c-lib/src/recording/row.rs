@@ -68,7 +68,7 @@ impl RecordingRow {
         Self {
             elapsed_us: sample.elapsed_us.saturating_sub(origin.elapsed_us),
             sample_index,
-            device_time_ms: sample.timestamp_ms,
+            device_time_ms: sample.timestamp.as_millis(),
             sample_rate_hz: u32::from(sample.sample_rate_hz),
             missing_samples: u32::from(sample.missing_samples),
             gap_duration_us: sample.gap_duration_us,
@@ -190,7 +190,7 @@ pub(crate) fn test_sample(elapsed_us: u64, missing: u64, interpolated_us: u64) -
     MeasurementSample {
         elapsed_us,
         sample_index: 100,
-        timestamp_ms: 0x0007_002a,
+        timestamp: crate::DeviceTime::from_millis(0x0007_002a),
         sample_rate_hz: 50,
         missing_samples: missing as u16,
         gap_duration_us: interpolated_us,

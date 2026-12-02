@@ -41,7 +41,7 @@ fn test_adc_data_packet() {
     let raw_packet = RawPacket::try_from(bytes_data).unwrap();
 
     // Convert to high-level Packet
-    let packet = Packet::try_from(raw_packet).unwrap();
+    let packet = Packet::from_raw_with_context(raw_packet, firmware_1_9_9()).unwrap();
 
     // Check if it's a DataResponse with ADC
     match packet {
@@ -55,7 +55,7 @@ fn test_adc_data_packet() {
                     assert!(adc.power.get::<watt>() > 0.0);
 
                     // Check sample rate
-                    assert_eq!(adc.sample_rate, Some(SampleRate::Sps2));
+                    assert_eq!(adc.sample_rate, SampleRate::Sps2);
                 }
                 _ => panic!("Expected ADC payload"),
             }
@@ -123,7 +123,7 @@ fn test_adc_response_parsing_real_data() {
     }
 
     // Convert to high-level Packet
-    let packet = Packet::try_from(raw_packet).expect("Failed to parse packet");
+    let packet = Packet::from_raw_with_context(raw_packet, firmware_1_9_9()).expect("Failed to parse packet");
 
     // Verify it's parsed as ADC data
     match packet {
@@ -169,12 +169,11 @@ fn test_adc_response_parsing_real_data() {
 
                     // Bytes 38-39 are 0x0002: a 0 mV CC2 average (matching the
                     // instantaneous CC2) with rate index 2 in the low bits.
-                    assert_eq!(
-                        adc_data.sample_rate,
-                        Some(SampleRate::Sps50),
-                        "Sample rate should be 50 SPS"
-                    );
-                    assert_eq!(adc_data.cc2_average.get::<volt>(), 0.0);
+                    assert_eq!(adc_data.sample_rate, SampleRate::Sps50);
+                    let km003c_lib::adc::AdcReplyTail::V1 { cc2_average, .. } = adc_data.tail else {
+                        panic!("firmware 1.9.9 sends the 1.x tail");
+                    };
+                    assert_eq!(cc2_average.get::<volt>(), 0.0);
                     assert_eq!(adc_data.reserved_36, 0x8000);
 
                     // Test USB data lines (should be ~0.000V)
@@ -272,4 +271,26 @@ fn temperature_not_measured_is_none_and_round_trips() {
 
     let encoded = km003c_lib::adc::AdcDataRaw::from(*adc);
     assert_eq!(encoded.temp_raw.get(), i16::MIN);
+}
+
+/// The tail of an ADC reply read from a meter on firmware 2.0.7 at 1000 SPS:
+/// byte 38 holds only the rate, byte 39 a sensor value, byte 42 0xFF.
+#[test]
+fn firmware_2_replies_have_no_averages_in_the_tail() {
+    let mut bytes = REAL_ADC_RESPONSE.to_vec();
+    bytes[8 + 38..8 + 44].copy_from_slice(&[0x03, 0xf0, 0x00, 0x00, 0xff, 0x0c]);
+
+    let raw_packet = RawPacket::try_from(Bytes::from(bytes.clone())).unwrap();
+    let packet = Packet::from_raw_with_context(raw_packet, firmware_2_0_7()).unwrap();
+    let adc = packet.get_adc().unwrap();
+    assert_eq!(adc.sample_rate, SampleRate::Sps1000);
+    assert_eq!(
+        adc.tail,
+        km003c_lib::adc::AdcReplyTail::V2 {
+            i2c_0x19: 0xf0,
+            capacity_permille: 0,
+            reserved_42: [0xff, 0x0c],
+        }
+    );
+    assert_eq!(Bytes::from(packet.to_raw_packet(0).unwrap()).as_ref(), bytes);
 }

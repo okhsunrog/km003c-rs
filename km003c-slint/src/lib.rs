@@ -20,7 +20,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use km003c_lib::{
-    AppearanceTheme, DeviceState, GraphSampleRate, MeasurementAccumulator, MeasurementSample, Metric, Preferences,
+    AppearanceTheme, DeviceState, SampleRate, MeasurementAccumulator, MeasurementSample, Metric, Preferences,
     RecordingFormat, Session, SessionEvent,
 };
 use slint::wgpu_30::WGPUConfiguration;
@@ -33,11 +33,11 @@ use files::{Dirs, Files, FilesUpdate};
 
 /// Ring capacity per chart: 4.4 minutes at 1000 SPS, 87 minutes at 50 SPS.
 const CAPACITY: usize = 1 << 18;
-const RATES: [GraphSampleRate; 4] = [
-    GraphSampleRate::Sps2,
-    GraphSampleRate::Sps10,
-    GraphSampleRate::Sps50,
-    GraphSampleRate::Sps1000,
+const RATES: [SampleRate; 4] = [
+    SampleRate::Sps2,
+    SampleRate::Sps10,
+    SampleRate::Sps50,
+    SampleRate::Sps1000,
 ];
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
@@ -81,16 +81,16 @@ enum UiCommand {
     SetPdTrace(bool),
 }
 
-fn rate_hz(rate: GraphSampleRate) -> f32 {
+fn rate_hz(rate: SampleRate) -> f32 {
     match rate {
-        GraphSampleRate::Sps2 => 2.0,
-        GraphSampleRate::Sps10 => 10.0,
-        GraphSampleRate::Sps50 => 50.0,
-        GraphSampleRate::Sps1000 => 1000.0,
+        SampleRate::Sps2 => 2.0,
+        SampleRate::Sps10 => 10.0,
+        SampleRate::Sps50 => 50.0,
+        SampleRate::Sps1000 => 1000.0,
     }
 }
 
-fn rate_index(rate: GraphSampleRate) -> usize {
+fn rate_index(rate: SampleRate) -> usize {
     RATES.iter().position(|&r| r == rate).unwrap_or(2)
 }
 
@@ -604,7 +604,7 @@ struct Pump {
     app: slint::Weak<App>,
     dirs: Arc<Dirs>,
     accumulator: MeasurementAccumulator,
-    rate: GraphSampleRate,
+    rate: SampleRate,
     last_readout: Instant,
     pd: pd::PdState,
     last_pd_status: Instant,
@@ -620,7 +620,7 @@ impl Pump {
         buffers: Buffers,
         app: slint::Weak<App>,
         dirs: Arc<Dirs>,
-        rate: GraphSampleRate,
+        rate: SampleRate,
         pd_trace_enabled: bool,
     ) -> Self {
         Self {
@@ -854,7 +854,7 @@ impl Pump {
     }
 }
 
-fn schedule_reconnect(session: &Session, rate: GraphSampleRate) {
+fn schedule_reconnect(session: &Session, rate: SampleRate) {
     let session = session.clone();
     tokio::spawn(async move {
         tokio::time::sleep(RECONNECT_DELAY).await;

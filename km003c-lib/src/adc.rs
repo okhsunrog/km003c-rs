@@ -1,10 +1,7 @@
-use num_enum::{IntoPrimitive, TryFromPrimitive};
 use std::fmt;
-use strum_macros::Display;
 use uom::si::electric_current::{ampere, microampere};
 use uom::si::electric_potential::{microvolt, millivolt, volt};
-use uom::si::f64::{ElectricCurrent, ElectricPotential, Frequency, Power, ThermodynamicTemperature};
-use uom::si::frequency::hertz;
+use uom::si::f64::{ElectricCurrent, ElectricPotential, Power, ThermodynamicTemperature};
 use uom::si::power::watt;
 use uom::si::thermodynamic_temperature::degree_celsius;
 use zerocopy::byteorder::little_endian::{I16, I32, U16};
@@ -13,55 +10,8 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Display, Default, TryFromPrimitive, IntoPrimitive)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "python", pyo3::pyclass(eq, skip_from_py_object, name = "SampleRate"))]
-#[repr(u8)]
-pub enum SampleRate {
-    #[default]
-    #[strum(to_string = "2 SPS")]
-    Sps2 = 0,
-    #[strum(to_string = "10 SPS")]
-    Sps10 = 1,
-    #[strum(to_string = "50 SPS")]
-    Sps50 = 2,
-    #[strum(to_string = "1 kSPS")]
-    Sps1000 = 3,
-}
-
-impl SampleRate {
-    /// Get the sample rate in samples per second
-    pub fn frequency(self) -> Frequency {
-        Frequency::new::<hertz>(match self {
-            Self::Sps2 => 2.0,
-            Self::Sps10 => 10.0,
-            Self::Sps50 => 50.0,
-            Self::Sps1000 => 1_000.0,
-        })
-    }
-}
-
-#[cfg(feature = "python")]
-#[pyo3::pymethods]
-impl SampleRate {
-    #[getter]
-    fn hz(&self) -> f64 {
-        self.frequency().get::<hertz>()
-    }
-
-    #[getter]
-    fn name(&self) -> String {
-        self.to_string()
-    }
-
-    fn __repr__(&self) -> String {
-        format!("SampleRate({})", self)
-    }
-
-    fn __str__(&self) -> String {
-        self.to_string()
-    }
-}
+use crate::adcqueue::SampleRate;
+use crate::firmware_version::FirmwareLayout;
 
 /// [`AdcDataRaw::temp_raw`] when the firmware has no temperature reading.
 ///
@@ -89,11 +39,55 @@ pub struct AdcDataRaw {
     /// Constant 0x8000 that the AdcQueue rate setter writes (V1.9.9
     /// `0x14402`); no firmware code reads it.
     pub reserved_36: U16,
-    /// Averaged CC2 in millivolts. The firmware puts the AdcQueue rate index
-    /// (0-3) in the low two bits, so the voltage has a 4 mV resolution.
-    pub vcc2_avg_and_rate: U16,
-    pub vdp_avg_mv: U16, // 1 millivolt (averaged)
-    pub vdm_avg_mv: U16, // 1 millivolt (averaged)
+    /// Bytes 38-43. Byte 38's low two bits are the AdcQueue rate index; the
+    /// rest depends on the firmware, see [`AdcReplyTail`].
+    pub tail: [u8; 6],
+}
+
+/// Bytes 38-43 of the ADC reply beyond the rate index, which the firmware
+/// generations fill differently.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum AdcReplyTail {
+    /// Firmware 1.x: averages in millivolts. The CC2 average shares its u16
+    /// with the rate index, so it has a 4 mV resolution.
+    V1 {
+        cc2_average: ElectricPotential,
+        vdp_average: ElectricPotential,
+        vdm_average: ElectricPotential,
+    },
+    /// Firmware 2.x (from the 2.0.7 code; meanings inferred, not measured).
+    V2 {
+        /// Byte 39: a value read from the I²C device at address 0x19, most
+        /// likely the accelerometer used for screen orientation. Updated only
+        /// while automatic orientation (settings-A bit 27) is on.
+        i2c_0x19: u8,
+        /// Bytes 40-41: 1000 × a gauge's present capacity ÷ its last full
+        /// capacity, most likely a battery's charge in tenths of a percent;
+        /// zero outside protocol state 0x79.
+        capacity_permille: u16,
+        /// Bytes 42-43; byte 42 reads 0xFF.
+        reserved_42: [u8; 2],
+    },
+}
+
+impl AdcReplyTail {
+    fn decode(tail: [u8; 6], layout: FirmwareLayout) -> Self {
+        match layout {
+            FirmwareLayout::V1 => Self::V1 {
+                cc2_average: ElectricPotential::new::<millivolt>(f64::from(
+                    u16::from_le_bytes([tail[0], tail[1]]) & !0b11,
+                )),
+                vdp_average: ElectricPotential::new::<millivolt>(f64::from(u16::from_le_bytes([tail[2], tail[3]]))),
+                vdm_average: ElectricPotential::new::<millivolt>(f64::from(u16::from_le_bytes([tail[4], tail[5]]))),
+            },
+            FirmwareLayout::V2 => Self::V2 {
+                i2c_0x19: tail[1],
+                capacity_permille: u16::from_le_bytes([tail[2], tail[3]]),
+                reserved_42: [tail[4], tail[5]],
+            },
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -126,34 +120,30 @@ pub struct AdcDataSimple {
     // USB data lines
     pub vdp: ElectricPotential,
     pub vdm: ElectricPotential,
-    pub vdp_average: ElectricPotential,
-    pub vdm_average: ElectricPotential,
 
     // USB CC lines
     pub cc1: ElectricPotential,
     pub cc2: ElectricPotential,
-    pub cc2_average: ElectricPotential,
 
     // Internal voltage
     pub internal_vdd: ElectricPotential,
 
-    /// The AdcQueue sample rate. The index is two bits wide, so every value
-    /// names a rate; the `Option` remains for API stability.
-    pub sample_rate: Option<SampleRate>,
-    /// The two-bit rate index as sent.
-    pub sample_rate_raw: u8,
+    /// The AdcQueue sample rate selected with StartGraph.
+    pub sample_rate: SampleRate,
+    /// Bytes 38-43 as decoded for the firmware generation.
+    pub tail: AdcReplyTail,
+    /// Bytes 38-43 as received, so the reply re-encodes byte for byte.
+    pub tail_raw: [u8; 6],
     /// Payload bytes 36-37, a constant 0x8000 the firmware never reads,
     /// kept so the reply re-encodes byte for byte.
     pub reserved_36: u16,
 }
 
-impl From<AdcDataRaw> for AdcDataSimple {
-    fn from(raw: AdcDataRaw) -> Self {
+impl AdcDataSimple {
+    /// Decode a reply laid out as the given firmware generation sends it.
+    pub fn decode(raw: AdcDataRaw, layout: FirmwareLayout) -> Self {
         let vbus = ElectricPotential::new::<microvolt>(f64::from(raw.vbus_uv.get()));
         let ibus = ElectricCurrent::new::<microampere>(f64::from(raw.ibus_ua.get()));
-
-        let cc2_average_and_rate = raw.vcc2_avg_and_rate.get();
-        let rate_index = (cc2_average_and_rate & 0b11) as u8;
 
         AdcDataSimple {
             vbus,
@@ -167,14 +157,12 @@ impl From<AdcDataRaw> for AdcDataSimple {
                 .then(|| ThermodynamicTemperature::new::<degree_celsius>(f64::from(raw.temp_raw.get()) / 128.0)),
             vdp: ElectricPotential::new::<millivolt>(f64::from(raw.vdp_mv.get()) / 10.0),
             vdm: ElectricPotential::new::<millivolt>(f64::from(raw.vdm_mv.get()) / 10.0),
-            vdp_average: ElectricPotential::new::<millivolt>(f64::from(raw.vdp_avg_mv.get())),
-            vdm_average: ElectricPotential::new::<millivolt>(f64::from(raw.vdm_avg_mv.get())),
             cc1: ElectricPotential::new::<millivolt>(f64::from(raw.vcc1_tenth_mv.get()) / 10.0),
             cc2: ElectricPotential::new::<millivolt>(f64::from(raw.vcc2_raw.get()) / 10.0),
-            cc2_average: ElectricPotential::new::<millivolt>(f64::from(cc2_average_and_rate & !0b11)),
             internal_vdd: ElectricPotential::new::<millivolt>(f64::from(raw.internal_vdd_raw.get()) / 10.0),
-            sample_rate: SampleRate::try_from(rate_index).ok(),
-            sample_rate_raw: rate_index,
+            sample_rate: SampleRate::from_index_bits(raw.tail[0]),
+            tail: AdcReplyTail::decode(raw.tail, layout),
+            tail_raw: raw.tail,
             reserved_36: raw.reserved_36.get(),
         }
     }
@@ -199,13 +187,7 @@ impl From<AdcDataSimple> for AdcDataRaw {
             vdm_mv: U16::new((data.vdm.get::<millivolt>() * 10.0).round() as u16),
             internal_vdd_raw: U16::new((data.internal_vdd.get::<millivolt>() * 10.0).round() as u16),
             reserved_36: U16::new(data.reserved_36),
-            // Averaged fields are in 1 mV units; CC2's low two bits hold the rate index.
-            vcc2_avg_and_rate: U16::new(
-                (data.cc2_average.get::<millivolt>().round() as u16 & !0b11)
-                    | u16::from(data.sample_rate.map_or(data.sample_rate_raw, u8::from) & 0b11),
-            ),
-            vdp_avg_mv: U16::new(data.vdp_average.get::<millivolt>().round() as u16),
-            vdm_avg_mv: U16::new(data.vdm_average.get::<millivolt>().round() as u16),
+            tail: data.tail_raw,
         }
     }
 }
@@ -239,10 +221,7 @@ impl fmt::Display for AdcDataSimple {
             self.ibus.get::<ampere>(),
             self.power.get::<watt>(),
             self.temperature_label(),
-            self.sample_rate.map_or_else(
-                || format!("Unknown ({})", self.sample_rate_raw),
-                |rate| rate.to_string()
-            )
+            self.sample_rate
         )
     }
 }
@@ -282,13 +261,21 @@ impl AdcDataSimple {
     fn vdm_v(&self) -> f64 {
         self.vdm.get::<volt>()
     }
+    /// D+ average in volts on firmware 1.x; None on 2.x, which does not send it.
     #[getter]
-    fn vdp_avg_v(&self) -> f64 {
-        self.vdp_average.get::<volt>()
+    fn vdp_avg_v(&self) -> Option<f64> {
+        match self.tail {
+            AdcReplyTail::V1 { vdp_average, .. } => Some(vdp_average.get::<volt>()),
+            AdcReplyTail::V2 { .. } => None,
+        }
     }
+    /// D- average in volts on firmware 1.x; None on 2.x.
     #[getter]
-    fn vdm_avg_v(&self) -> f64 {
-        self.vdm_average.get::<volt>()
+    fn vdm_avg_v(&self) -> Option<f64> {
+        match self.tail {
+            AdcReplyTail::V1 { vdm_average, .. } => Some(vdm_average.get::<volt>()),
+            AdcReplyTail::V2 { .. } => None,
+        }
     }
     #[getter]
     fn cc1_v(&self) -> f64 {
@@ -298,21 +285,25 @@ impl AdcDataSimple {
     fn cc2_v(&self) -> f64 {
         self.cc2.get::<volt>()
     }
+    /// CC2 average in volts on firmware 1.x; None on 2.x.
     #[getter]
-    fn cc2_avg_v(&self) -> f64 {
-        self.cc2_average.get::<volt>()
+    fn cc2_avg_v(&self) -> Option<f64> {
+        match self.tail {
+            AdcReplyTail::V1 { cc2_average, .. } => Some(cc2_average.get::<volt>()),
+            AdcReplyTail::V2 { .. } => None,
+        }
     }
     #[getter]
     fn internal_vdd_v(&self) -> f64 {
         self.internal_vdd.get::<volt>()
     }
     #[getter]
-    fn sample_rate(&self) -> Option<SampleRate> {
+    fn sample_rate(&self) -> SampleRate {
         self.sample_rate
     }
     #[getter]
-    fn sample_rate_raw(&self) -> u8 {
-        self.sample_rate_raw
+    fn tail_raw(&self) -> Vec<u8> {
+        self.tail_raw.to_vec()
     }
     #[getter]
     fn reserved_36(&self) -> u16 {

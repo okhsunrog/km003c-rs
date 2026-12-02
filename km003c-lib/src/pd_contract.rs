@@ -130,12 +130,10 @@ mod tests {
     use super::*;
     use crate::PdLogger;
     use crate::pd::{CcLine, PdEvent, PdEventData};
-    use uom::si::f64::Time;
-    use uom::si::time::millisecond;
 
     fn message(wire_hex: &str) -> PdEvent {
         PdEvent {
-            timestamp: Time::new::<millisecond>(0.0),
+            timestamp: crate::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
@@ -203,7 +201,7 @@ mod tests {
             &mut contract,
             &mut logger,
             &[PdEvent {
-                timestamp: Time::new::<millisecond>(0.0),
+                timestamp: crate::DeviceTime::from_millis(0),
                 sent_by_meter: false,
                 data: PdEventData::Disconnect { cc: CcLine::Cc1 },
             }],
