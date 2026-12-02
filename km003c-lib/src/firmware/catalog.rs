@@ -1,6 +1,11 @@
 //! Official firmware catalog/downloads with a validated archive fallback.
+mod client;
 mod http;
+mod official;
+
+pub use client::FirmwareCatalogClient;
 pub use http::{FirmwareHttpRequest, FirmwareHttpTransport, PlatformFirmwareHttp};
+use official::*;
 
 use super::{FirmwareImage, MAX_PACKAGE_BYTES};
 use crate::error::KMError;
@@ -9,8 +14,6 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha1::Sha1;
 use sha2::{Digest, Sha256};
 
-const ENDPOINT: &str = "https://product-km003c.oss-cn-hangzhou.aliyuncs.com";
-const BUCKET: &str = "product-km003c";
 /// Public mirror base URL, also usable with browser-specific HTTP transports.
 pub const FIRMWARE_MIRROR_URL: &str = "https://okhsunrog.github.io/km003c-resources";
 
@@ -368,107 +371,6 @@ impl FirmwareRelease {
 
 use crate::embedded_keys::{OSS_ACCESS_KEY_ID, OSS_ACCESS_KEY_SECRET};
 
-// Deliberately no Debug or Serialize implementation: never log credentials.
-struct Credentials {
-    id: String,
-    secret: Vec<u8>,
-}
-
-impl Credentials {
-    fn official() -> Self {
-        Self {
-            id: String::from_utf8(OSS_ACCESS_KEY_ID.to_vec()).expect("embedded OSS ID is UTF-8"),
-            secret: OSS_ACCESS_KEY_SECRET.to_vec(),
-        }
-    }
-
-    fn signature(&self, key: &str, date_or_expiry: &str) -> String {
-        let mut mac = Hmac::<Sha1>::new_from_slice(&self.secret).expect("HMAC accepts arbitrary key lengths");
-        mac.update(format!("GET\n\n\n{date_or_expiry}\n/{BUCKET}/{key}").as_bytes());
-        STANDARD.encode(mac.finalize().into_bytes())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn authorization(&self, key: &str, date: &str) -> String {
-        format!("OSS {}:{}", self.id, self.signature(key, date))
-    }
-}
-
-fn parse_catalog(xml: &str) -> Result<Vec<FirmwareRelease>> {
-    if xml.len() > MAX_PACKAGE_BYTES {
-        return Err("catalog exceeds 2 MiB".into());
-    }
-    // roxmltree does not fetch external entities; DTDs remain disabled.
-    let document = roxmltree::Document::parse(xml).map_err(|e| invalid(e.to_string()))?;
-    let root = document.root_element();
-    if root.tag_name().name() != "Updateinfo" {
-        return Err("unexpected firmware catalog root".into());
-    }
-    if root
-        .children()
-        .find(|n| n.has_tag_name("DeviceName"))
-        .and_then(|n| n.text())
-        != Some("KM003C")
-    {
-        return Err("catalog is not for KM003C".into());
-    }
-    let mut releases = Vec::new();
-    for title in root.children().filter(|n| n.has_tag_name("Title")) {
-        let text = |tag| {
-            title
-                .children()
-                .find(|n| n.has_tag_name(tag))
-                .and_then(|n| n.text())
-                .unwrap_or_default()
-                .trim()
-                .to_owned()
-        };
-        let version = title
-            .attribute("version")
-            .ok_or("catalog release is missing version")?
-            .to_owned();
-        let key = text("Key");
-        validate_key(&key)?;
-        if releases.iter().any(|r: &FirmwareRelease| r.key == key) {
-            return Err("duplicate firmware build ID in catalog".into());
-        }
-        let size = text("Size")
-            .parse()
-            .map_err(|e: std::num::ParseIntError| invalid(e.to_string()))?;
-        let crc32 = u32::from_str_radix(&text("Crc"), 16).map_err(|e| invalid(e.to_string()))?;
-        releases.push(FirmwareRelease {
-            id: key.clone(),
-            version,
-            key,
-            date: text("LastModified"),
-            notes_zh: text("Note"),
-            notes_en: text("Note2"),
-            latest: text("IsLatest") == "true",
-            stable: text("IsStable") == "true",
-            size,
-            crc32,
-            mirror: None,
-        });
-    }
-    if releases.is_empty() {
-        return Err("firmware catalog contains no releases".into());
-    }
-    Ok(releases)
-}
-
-fn validate_key(key: &str) -> Result {
-    // Catalog URLs are placeholders in the observed feed. Object keys always
-    // refer to this fixed bucket. Never follow server-provided arbitrary URLs.
-    if key.is_empty()
-        || key.len() > 128
-        || !key.ends_with(".mencrypt")
-        || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-        || key.contains("..")
-    {
-        return Err("invalid firmware object key".into());
-    }
-    Ok(())
-}
-
 fn validate_mirror_key(key: &str) -> Result {
     let parts: Vec<_> = key.split('/').collect();
     if parts.len() != 4
@@ -489,143 +391,9 @@ fn identity_token_filename(value: &str) -> bool {
         && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
 }
 
-/// Shared official-first orchestration for native and browser transports.
-pub struct FirmwareCatalogClient<T = PlatformFirmwareHttp> {
-    transport: T,
-}
-impl FirmwareCatalogClient<PlatformFirmwareHttp> {
-    pub fn new() -> Result<Self> {
-        Ok(Self::with_transport(PlatformFirmwareHttp::new()?))
-    }
-}
-impl<T: FirmwareHttpTransport> FirmwareCatalogClient<T> {
-    /// Supply a frontend HTTP adapter or an offline test transport.
-    pub fn with_transport(transport: T) -> Self {
-        Self { transport }
-    }
-    async fn get_bytes(&self, request: FirmwareHttpRequest) -> Result<Vec<u8>> {
-        let bytes = self.transport.get(request).await?;
-        if bytes.len() > MAX_PACKAGE_BYTES {
-            return Err(invalid("firmware download exceeds 2 MiB"));
-        }
-        Ok(bytes)
-    }
-    async fn official_catalog(&self) -> Result<FirmwareCatalog> {
-        let bytes = self.get_bytes(FirmwareHttpRequest::official("expect.xml")?).await?;
-        let xml = std::str::from_utf8(&bytes).map_err(|e| invalid(e.to_string()))?;
-        FirmwareCatalog::parse_xml(xml)
-    }
-    async fn mirror_catalog(&self) -> Result<FirmwareCatalog> {
-        let bytes = self.get_bytes(FirmwareHttpRequest::mirror("catalog.json")?).await?;
-        let json = std::str::from_utf8(&bytes).map_err(|e| invalid(e.to_string()))?;
-        FirmwareCatalog::parse_json(json)
-    }
-    /// Fetch the official feed first; use the archive if HTTP or parsing fails.
-    pub async fn fetch(&self) -> Result<FirmwareCatalog> {
-        match self.official_catalog().await {
-            Ok(catalog) => Ok(catalog),
-            Err(official) => {
-                let mut catalog = self
-                    .mirror_catalog()
-                    .await
-                    .map_err(|mirror| fallback_error(&official, &mirror))?;
-                catalog.fallback_reason = Some(official.to_string());
-                Ok(catalog)
-            }
-        }
-    }
-    /// Resolve a build ID/version, including mirror-only archived build IDs.
-    pub async fn download_selected(&self, selector: &str) -> Result<FirmwareDownload> {
-        let catalog = self.fetch().await?;
-        match catalog.select_release(selector) {
-            Ok(release) => self.download(release).await,
-            Err(official)
-                if catalog.source() == FirmwareSource::Official
-                    && !catalog.releases().iter().any(|release| release.version == selector) =>
-            {
-                let mirror = self.mirror_catalog().await.map_err(|e| fallback_error(&official, &e))?;
-                let release = mirror
-                    .select_release(selector)
-                    .map_err(|e| fallback_error(&official, &e))?;
-                self.download(release).await
-            }
-            Err(error) => Err(error),
-        }
-    }
-    /// Try the official object, then the exact matching archived application.
-    /// Fallback never changes version, build date, size or firmware CRC.
-    pub async fn download(&self, release: &FirmwareRelease) -> Result<FirmwareDownload> {
-        match self.official_download(release).await {
-            Ok(download) => Ok(download),
-            Err(official) => {
-                let mut download = self
-                    .mirror_download(release)
-                    .await
-                    .map_err(|mirror| fallback_error(&official, &mirror))?;
-                download.fallback_reason = Some(official.to_string());
-                Ok(download)
-            }
-        }
-    }
-    async fn official_download(&self, wanted: &FirmwareRelease) -> Result<FirmwareDownload> {
-        let catalog;
-        let release = if wanted.source() == FirmwareSource::Official {
-            wanted
-        } else {
-            catalog = self.official_catalog().await?;
-            matching_release(&catalog, wanted)?
-        };
-        let bytes = self.get_bytes(FirmwareHttpRequest::official(&release.key)?).await?;
-        let download = release.validate_package(&bytes)?;
-        // Mirror-selected builds retain their whole-container SHA256 requirement.
-        let mut download = if wanted.source() == FirmwareSource::Mirror {
-            wanted.validate_package(&bytes)?
-        } else {
-            download
-        };
-        download.source = FirmwareSource::Official;
-        Ok(download)
-    }
-    async fn mirror_download(&self, wanted: &FirmwareRelease) -> Result<FirmwareDownload> {
-        let catalog;
-        let release = if wanted.source() == FirmwareSource::Mirror {
-            wanted
-        } else {
-            catalog = self.mirror_catalog().await?;
-            matching_release(&catalog, wanted)?
-        };
-        let bytes = self.get_bytes(FirmwareHttpRequest::mirror(&release.key)?).await?;
-        release.validate_package(&bytes)
-    }
-}
-fn matching_release<'a>(catalog: &'a FirmwareCatalog, wanted: &FirmwareRelease) -> Result<&'a FirmwareRelease> {
-    let mut matches = catalog.releases().iter().filter(|candidate| {
-        candidate.version == wanted.version
-            && candidate.date == wanted.date
-            && candidate.size == wanted.size
-            && candidate.crc32 == wanted.crc32
-    });
-    let release = matches.next().ok_or_else(|| {
-        invalid(format!(
-            "no matching build for {} ({}) {} bytes CRC32 {:08X}",
-            wanted.version, wanted.date, wanted.size, wanted.crc32
-        ))
-    })?;
-    if matches.next().is_some() {
-        return Err(invalid("multiple matching builds; select an explicit build ID"));
-    }
-    Ok(release)
-}
 /// The numeric parts of a dotted version such as `2.0.7`.
 fn version_numbers(value: &str) -> Option<Vec<u32>> {
     value.split('.').map(|part| part.parse().ok()).collect()
-}
-
-fn fallback_error(official: &FirmwareCatalogError, mirror: &FirmwareCatalogError) -> FirmwareCatalogError {
-    FirmwareCatalogError::Fallback {
-        official: official.to_string(),
-        mirror: mirror.to_string(),
-    }
 }
 
 #[cfg(test)]
