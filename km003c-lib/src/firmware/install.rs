@@ -272,7 +272,6 @@ async fn open_checked(
     image: &FirmwareImage,
     selector: DeviceSelector,
 ) -> Result<(KM003C, FirmwareDeviceCheck), KMError> {
-    image.validate_for_update()?;
     let usb = find_firmware_device(&selector).await?;
     let selector = usb
         .port_selector
@@ -447,7 +446,7 @@ where
         0,
         image.metadata().size,
     );
-    let expected = image.installed_data()?;
+    let expected = image.installed_data();
     let actual = io.readback(expected.len()).await?;
     if actual.get(..expected.len()) != Some(expected.as_slice()) {
         return Err(invalid(
@@ -507,7 +506,7 @@ mod tests {
 
     fn backup_read_fixture() -> (InstalledFirmwareInfo, Vec<u8>) {
         let image = crate::firmware::tests::image(4156);
-        let mut installed = image.installed_data().unwrap();
+        let mut installed = image.installed_data();
         let info = InstalledFirmwareInfo::parse(&installed[0x420..0x460]).unwrap();
         assert_ne!(
             crc32fast::hash(&installed),
@@ -634,7 +633,7 @@ mod tests {
                 size: image.data().len(),
                 crc32: image.metadata().crc32,
             },
-            data: image.installed_data().unwrap(),
+            data: image.installed_data(),
         }
     }
     #[tokio::test]
@@ -664,7 +663,7 @@ mod tests {
             let image = crate::firmware::tests::image(4156);
             let events = Rc::new(RefCell::new(Vec::new()));
             let saved = events.clone();
-            let mut readback = image.installed_data().unwrap();
+            let mut readback = image.installed_data();
             if corrupt {
                 readback[0x500] ^= 1;
             }

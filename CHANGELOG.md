@@ -152,6 +152,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `FirmwareImage::parse` performs every installability check, so a
+  `FirmwareImage` can always be installed. `validate_for_update` is gone,
+  along with the checks the updater repeated before each step, and
+  `installed_data` no longer returns a `Result`. `parse` refuses packages
+  over `firmware::MAX_PACKAGE_BYTES` (2 MiB), and `FirmwareImage::read`
+  reads a package from any reader without reading past that limit; the CLI,
+  the egui app and the catalog download share the limit.
 - The recording schema is one table in `recording/row.rs`. The row type, the
   journal record, the polars frames, the offline export's empty columns and
   the browser's Parquet schema and CSV header all come from it, where each

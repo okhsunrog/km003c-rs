@@ -515,7 +515,7 @@ mod tests {
     };
 
     fn image() -> FirmwareImage {
-        firmware_io::parse_package(include_bytes!("../tests/fixtures/synthetic.mencrypt")).unwrap()
+        km003c_lib::firmware::FirmwareImage::parse(include_bytes!("../tests/fixtures/synthetic.mencrypt")).unwrap()
     }
 
     fn check() -> FirmwareDeviceCheck {

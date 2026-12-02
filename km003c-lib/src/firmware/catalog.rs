@@ -2,7 +2,7 @@
 mod http;
 pub use http::{FirmwareHttpRequest, FirmwareHttpTransport, PlatformFirmwareHttp};
 
-use super::FirmwareImage;
+use super::{FirmwareImage, MAX_PACKAGE_BYTES};
 use crate::error::KMError;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use hmac::{Hmac, KeyInit, Mac};
@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 const ENDPOINT: &str = "https://product-km003c.oss-cn-hangzhou.aliyuncs.com";
 const BUCKET: &str = "product-km003c";
-const MAX_DOWNLOAD: usize = 2 * 1024 * 1024;
 /// Public mirror base URL, also usable with browser-specific HTTP transports.
 pub const FIRMWARE_MIRROR_URL: &str = "https://okhsunrog.github.io/km003c-resources";
 
@@ -113,7 +112,7 @@ pub struct FirmwareCatalog {
 impl FirmwareCatalog {
     /// Parse the public mirror catalog without a native HTTP client.
     pub fn parse_json(json: &str) -> Result<Self> {
-        if json.len() > MAX_DOWNLOAD {
+        if json.len() > MAX_PACKAGE_BYTES {
             return Err("catalog exceeds 2 MiB".into());
         }
         let catalog: MirrorCatalog = serde_json::from_str(json).map_err(|e| invalid(e.to_string()))?;
@@ -128,9 +127,9 @@ impl FirmwareCatalog {
                 || !identity_token(&r.build_date)
                 || r.sha256.len() != 64
                 || r.package_size == 0
-                || r.package_size > MAX_DOWNLOAD
+                || r.package_size > MAX_PACKAGE_BYTES
                 || r.firmware_size == 0
-                || r.firmware_size > MAX_DOWNLOAD
+                || r.firmware_size > MAX_PACKAGE_BYTES
             {
                 return Err("invalid mirror release identity or size".into());
             }
@@ -342,11 +341,10 @@ impl FirmwareRelease {
         } else {
             validate_key(&self.key)?;
         }
-        if bytes.len() > MAX_DOWNLOAD {
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err("firmware package exceeds 2 MiB".into());
         }
         let image = FirmwareImage::parse(bytes)?;
-        image.validate_for_update()?;
         let m = image.metadata();
         if m.model != "KM003C"
             || m.version != self.version
@@ -399,7 +397,7 @@ impl Credentials {
 }
 
 fn parse_catalog(xml: &str) -> Result<Vec<FirmwareRelease>> {
-    if xml.len() > MAX_DOWNLOAD {
+    if xml.len() > MAX_PACKAGE_BYTES {
         return Err("catalog exceeds 2 MiB".into());
     }
     // roxmltree does not fetch external entities; DTDs remain disabled.
@@ -510,7 +508,7 @@ impl<T: FirmwareHttpTransport> FirmwareCatalogClient<T> {
     }
     async fn get_bytes(&self, request: FirmwareHttpRequest) -> Result<Vec<u8>> {
         let bytes = self.transport.get(request).await?;
-        if bytes.len() > MAX_DOWNLOAD {
+        if bytes.len() > MAX_PACKAGE_BYTES {
             return Err(invalid("firmware download exceeds 2 MiB"));
         }
         Ok(bytes)
@@ -697,7 +695,7 @@ mod tests {
         for primary in [
             Err(invalid("403 disabled")),
             Ok(b"<broken/>".to_vec()),
-            Ok(vec![0; MAX_DOWNLOAD + 1]),
+            Ok(vec![0; MAX_PACKAGE_BYTES + 1]),
         ] {
             let client = scripted(vec![
                 reply(FirmwareSource::Official, "expect.xml", primary),
@@ -868,7 +866,7 @@ mod tests {
         let mut tampered = bytes.clone();
         *tampered.last_mut().unwrap() ^= 1;
         // The firmware CRC is still valid; the package's external trailer changed.
-        FirmwareImage::parse(&tampered).unwrap().validate_for_update().unwrap();
+        FirmwareImage::parse(&tampered).unwrap();
         assert!(
             release
                 .validate_package(&tampered)
@@ -901,7 +899,7 @@ mod tests {
             ("path", serde_json::json!("firmware/km003c/../x.mencrypt")),
             ("id", serde_json::json!("wrong-build")),
             ("sha256", serde_json::json!("bad")),
-            ("package_size", serde_json::json!(MAX_DOWNLOAD + 1)),
+            ("package_size", serde_json::json!(MAX_PACKAGE_BYTES + 1)),
         ] {
             let mut entry = original.clone();
             entry[field] = value;

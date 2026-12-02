@@ -59,18 +59,7 @@ pub struct PackageArgs {
 }
 
 fn read_image(path: &Path) -> Result<FirmwareImage> {
-    // Bound allocation before decrypting input supplied on the command line.
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(2 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 2 * 1024 * 1024 {
-        return Err("firmware package exceeds 2 MiB".into());
-    }
-    let image = FirmwareImage::parse(&bytes)?;
-    image.validate_for_update()?;
-    Ok(image)
+    Ok(FirmwareImage::read(std::fs::File::open(path)?)?)
 }
 
 pub async fn run(connection: ConnectionOptions, command: Command) -> Result {

@@ -15,6 +15,7 @@ use crate::auth::{MEMORY_READ_KEY, aes_ecb_decrypt_blocks};
 use crate::device::{DeviceSelector, KM003C, PID, VID};
 use crate::error::KMError;
 use crate::packet::{CtrlHeader, PacketPeek, PacketType};
+use std::io::Read;
 use std::num::NonZeroU8;
 use std::time::Duration;
 
@@ -22,6 +23,9 @@ const FIELD_COUNT: usize = 10;
 const MAX_FIELD_BYTES: usize = 64 * 1024;
 /// Maximum application size accepted by the inspected KM003C bootloader.
 pub const MAX_IMAGE_BYTES: usize = 0x6fffe;
+/// Largest package file accepted, checked before anything is decrypted;
+/// released packages are under 500 KiB.
+pub const MAX_PACKAGE_BYTES: usize = 2 * 1024 * 1024;
 const WRITE_CHUNK_SIZE: usize = 0xFF0;
 const APPLICATION_BASE: u32 = 0x4000;
 const IMAGE_METADATA_OFFSET: usize = 0x428;
@@ -150,12 +154,22 @@ pub struct FirmwareImage {
 }
 
 impl FirmwareImage {
-    /// Parse a `.mencrypt` file and check its model, length and CRC-32.
+    /// Parse a `.mencrypt` file and check that it can be installed: its
+    /// length and CRC-32, the KM003C model, the application vectors and base,
+    /// and the identity embedded in the image. A `FirmwareImage` is therefore
+    /// always installable; nothing checks it again.
+    ///
+    /// No version ordering is imposed: the inspected bootloader permits both
+    /// upgrades and downgrades. Compatibility of a particular release with the
+    /// attached hardware must still be established by its publisher.
     ///
     /// The package uses Qt's big-endian QString and QByteArray encoding.
     /// Its firmware payload is AES-128-ECB encrypted with the same key used
     /// by Mtools for device memory reads.
     pub fn parse(bytes: &[u8]) -> Result<Self, KMError> {
+        if bytes.len() > MAX_PACKAGE_BYTES {
+            return Err(invalid("firmware package exceeds 2 MiB"));
+        }
         let mut input = Input { bytes, offset: 0 };
         let count = input.u32()? as usize;
         if count != FIELD_COUNT {
@@ -211,7 +225,7 @@ impl FirmwareImage {
             )));
         }
 
-        Ok(Self {
+        let image = Self {
             metadata: FirmwareMetadata {
                 model: fields[3].clone(),
                 version: fields[4].clone(),
@@ -224,7 +238,17 @@ impl FirmwareImage {
             data,
             encrypted_data: encrypted.to_vec(),
             trailer: trailer.to_vec(),
-        })
+        };
+        image.check_installable()?;
+        Ok(image)
+    }
+
+    /// Read a package and [`parse`](Self::parse) it, reading at most one byte
+    /// more than [`MAX_PACKAGE_BYTES`].
+    pub fn read(reader: impl std::io::Read) -> Result<Self, KMError> {
+        let mut bytes = Vec::new();
+        reader.take(MAX_PACKAGE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        Self::parse(&bytes)
     }
 
     /// Validated metadata. Images are immutable after parsing.
@@ -247,26 +271,14 @@ impl FirmwareImage {
         &self.trailer
     }
 
-    /// Check target, vectors, embedded metadata, application bounds and text.
-    /// No version ordering is imposed: the inspected bootloader permits both
-    /// upgrades and downgrades. Compatibility of a particular release with the
-    /// attached hardware must still be established by its publisher.
-    pub fn validate_for_update(&self) -> Result<(), KMError> {
+    /// The checks beyond the container: target, size, vectors, application
+    /// base, uncommitted metadata and the embedded identity.
+    fn check_installable(&self) -> Result<(), KMError> {
         if self.metadata.model != "KM003C" {
             return Err(invalid(format!("firmware model {} is not KM003C", self.metadata.model)));
         }
         if self.metadata.size < 0x460 || self.metadata.size > MAX_IMAGE_BYTES {
             return Err(invalid("firmware size is outside supported limits"));
-        }
-        if self.data.len() != self.metadata.size || crc32fast::hash(&self.data) != self.metadata.crc32 {
-            return Err(invalid("firmware image no longer matches its size and CRC-32"));
-        }
-        if self.encrypted_data.len() < self.data.len()
-            || self.encrypted_data.len() > self.data.len().saturating_add(31)
-            || !self.encrypted_data.len().is_multiple_of(16)
-            || aes_ecb_decrypt_blocks(&self.encrypted_data, &MEMORY_READ_KEY)?[..self.data.len()] != self.data
-        {
-            return Err(invalid("encrypted firmware no longer matches the validated image"));
         }
         for (value, capacity, name) in [
             (&self.metadata.model, 12, "model"),
@@ -300,15 +312,17 @@ impl FirmwareImage {
         Ok(())
     }
 
-    fn setup_packet(&self, id: u8, random: u32) -> Result<[u8; 68], KMError> {
-        self.validate_for_update()?;
+    /// The image size as the bootloader's 32-bit fields hold it.
+    fn size_u32(&self) -> u32 {
+        u32::try_from(self.metadata.size).expect("parse limits the size to MAX_IMAGE_BYTES")
+    }
+
+    fn setup_packet(&self, id: u8, random: u32) -> [u8; 68] {
         let mut packet = [0_u8; 68];
         packet[..4].copy_from_slice(&[0x42, id, 0, 4]);
         packet[4..8].copy_from_slice(&APPLICATION_BASE.to_le_bytes());
-        let image_size = u32::try_from(self.metadata.size).map_err(|_| invalid("firmware is too large"))?;
-        let end = APPLICATION_BASE
-            .checked_add(image_size)
-            .ok_or_else(|| invalid("firmware end address overflow"))?;
+        let image_size = self.size_u32();
+        let end = APPLICATION_BASE + image_size;
         packet[8..12].copy_from_slice(&end.to_le_bytes());
         packet[12..16].copy_from_slice(&image_size.to_le_bytes());
         packet[16..20].copy_from_slice(&self.metadata.crc32.to_le_bytes());
@@ -316,18 +330,16 @@ impl FirmwareImage {
         packet[32..32 + self.metadata.version.len()].copy_from_slice(self.metadata.version.as_bytes());
         packet[44..44 + self.metadata.date.len()].copy_from_slice(self.metadata.date.as_bytes());
         packet[56..60].copy_from_slice(&random.to_le_bytes());
-        Ok(packet)
+        packet
     }
 
     /// Expected installed bytes, including the bootloader's final metadata patch.
-    pub fn installed_data(&self) -> Result<Vec<u8>, KMError> {
-        self.validate_for_update()?;
+    pub fn installed_data(&self) -> Vec<u8> {
         let mut installed = self.data.clone();
-        installed[IMAGE_METADATA_OFFSET..IMAGE_METADATA_OFFSET + 4]
-            .copy_from_slice(&(self.metadata.size as u32).to_le_bytes());
+        installed[IMAGE_METADATA_OFFSET..IMAGE_METADATA_OFFSET + 4].copy_from_slice(&self.size_u32().to_le_bytes());
         installed[IMAGE_METADATA_OFFSET + 4..IMAGE_METADATA_OFFSET + 8]
             .copy_from_slice(&self.metadata.crc32.to_le_bytes());
-        Ok(installed)
+        installed
     }
 }
 
@@ -412,7 +424,6 @@ impl KM003C {
                 "firmware updates require a fresh vendor maintenance connection",
             ));
         }
-        image.validate_for_update()?;
         let identity = self.get_bootloader_info().await?;
         if identity.model != image.metadata.model {
             return Err(invalid("bootloader model does not match firmware package"));
@@ -457,7 +468,6 @@ async fn transfer_image(
     random: u32,
     mut progress: impl FnMut(FirmwareUpdateProgress),
 ) -> Result<(), KMError> {
-    image.validate_for_update()?;
     let total_bytes = image.encrypted_data.len();
     let mut report = |stage, bytes_written| {
         progress(FirmwareUpdateProgress {
@@ -483,7 +493,7 @@ async fn transfer_image(
     }
 
     report(FirmwareUpdateStage::Erasing, 0);
-    let setup = image.setup_packet(transport.next_id(), random)?;
+    let setup = image.setup_packet(transport.next_id(), random);
     transport.write(&setup).await?;
     // One receive with an erase-specific deadline accepts both immediate and
     // delayed Accept. It never resends Setup or cancels/restarts partial reads.

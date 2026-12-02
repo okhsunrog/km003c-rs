@@ -80,9 +80,10 @@ ciphertext and exclude outer file trailers from the upload. A verified 1.9.9
 package has four such trailer bytes; the independently downloaded 2.0.7 package
 does not. This does not establish a package-format revision.
 
-`FirmwareImage` is immutable after parsing. Update validation checks the CRC,
-application vectors, base address, model/version/date against their embedded
-copies, and erased size/CRC placeholders. The inspected bootloader accepts
+`FirmwareImage::parse` refuses packages over 2 MiB, then checks the CRC, the
+KM003C model, application vectors, base address, model/version/date against
+their embedded copies, and erased size/CRC placeholders. A `FirmwareImage` is
+immutable, so every one can be installed and nothing checks it again. The inspected bootloader accepts
 application sizes up to `0x6fffe`. The normal updater always uses base `0x4000`.
 
 ## MemoryRead compatibility

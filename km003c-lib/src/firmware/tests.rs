@@ -50,12 +50,27 @@ pub(super) fn image(size: usize) -> FirmwareImage {
 fn preserves_qt_array_boundary_and_unicode_notes() {
     for trailer in [&[][..], &[0x94, 0xc2, 0xd2, 0xc7]] {
         let image = FirmwareImage::parse(&package(4156, trailer)).unwrap();
-        image.validate_for_update().unwrap();
         assert_eq!(image.data.len(), 4156);
         assert_eq!(image.encrypted_data.len(), 4160);
         assert_eq!(image.trailer(), trailer);
         assert_eq!(image.metadata.notes_zh, "修复");
     }
+}
+
+#[test]
+fn oversized_packages_are_refused_before_decryption() {
+    let oversized = vec![0; MAX_PACKAGE_BYTES + 1];
+    assert!(
+        FirmwareImage::parse(&oversized)
+            .unwrap_err()
+            .to_string()
+            .contains("2 MiB")
+    );
+    // The reader stops one byte past the limit instead of reading it all.
+    let endless = std::io::repeat(0);
+    assert!(FirmwareImage::read(endless).unwrap_err().to_string().contains("2 MiB"));
+    let image = FirmwareImage::read(package(4156, &[]).as_slice()).unwrap();
+    assert_eq!(image.metadata().size, 4156);
 }
 
 #[test]
@@ -83,39 +98,29 @@ fn validates_embedded_identity_vectors_and_uncommitted_metadata() {
         } else {
             image.data[offset] ^= 0x80;
         }
-        // Test semantic checks, rather than only a trivially failing checksum.
-        image.metadata.crc32 = crc32fast::hash(&image.data);
-        let mut padded = image.data.clone();
-        padded.resize(padded.len().div_ceil(16) * 16, 0xff);
-        let cipher = Aes128::new((&*MEMORY_READ_KEY).into());
-        for block in padded.as_chunks_mut::<16>().0 {
-            cipher.encrypt_block(block.into());
-        }
-        image.encrypted_data = padded;
-        assert!(image.validate_for_update().is_err(), "offset {offset:x}");
+        assert!(image.check_installable().is_err(), "offset {offset:x}");
     }
     let mut image = image(4156);
     image.metadata.model = "KM002C".into();
-    assert!(image.validate_for_update().is_err());
+    assert!(image.check_installable().is_err());
 }
 
 #[test]
 fn descriptor_and_readback_include_correct_lengths_and_crc() {
     let image = image(4156);
-    let setup = image.setup_packet(62, 41).unwrap();
+    let setup = image.setup_packet(62, 41);
     assert_eq!(&setup[..4], &[0x42, 62, 0, 4]);
     assert_eq!(&setup[4..8], &0x4000_u32.to_le_bytes());
     assert_eq!(&setup[8..12], &(0x4000_u32 + 4156).to_le_bytes());
     assert_eq!(&setup[12..16], &4156_u32.to_le_bytes());
     assert_eq!(&setup[56..60], &41_u32.to_le_bytes());
-    let installed = image.installed_data().unwrap();
+    let installed = image.installed_data();
     assert_eq!(&installed[0x428..0x430], &setup[12..20]);
     assert_eq!(&installed[..0x428], &image.data[..0x428]);
     assert_eq!(&installed[0x430..], &image.data[0x430..]);
     assert_ne!(crc32fast::hash(&installed), image.metadata.crc32);
     // This older release is intentionally accepted. No monotonic-version gate.
     assert_eq!(image.metadata.version, "1.9.7");
-    image.validate_for_update().unwrap();
 }
 
 #[test]
