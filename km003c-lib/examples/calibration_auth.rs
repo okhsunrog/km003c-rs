@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use km003c_lib::{Attribute, AttributeSet, DeviceConfig, GraphSampleRate, KM003C};
+use km003c_lib::{Attribute, AttributeSet, DeviceConfig, KM003C, SampleRate};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -14,7 +14,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         result.auth_level, result.attribute
     );
 
-    device.start_graph_mode(GraphSampleRate::Sps50).await?;
+    device.start_graph_mode(SampleRate::Sps50).await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
     let response = device.request_data(AttributeSet::single(Attribute::AdcQueue)).await;
     device.stop_graph_mode().await?;

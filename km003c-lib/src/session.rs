@@ -22,8 +22,7 @@ use crate::error::KMError;
 use crate::packet::{Attribute, AttributeSet};
 use crate::pd::{PdEvent, PdStatus};
 use crate::{
-    AdcQueueSample, DeviceConfig, DeviceSelector, DeviceState, GraphSampleRate, KM003C, LogMetadata, OfflineLog,
-    PdTrace,
+    AdcQueueSample, DeviceConfig, DeviceSelector, DeviceState, KM003C, LogMetadata, OfflineLog, PdTrace, SampleRate,
 };
 
 /// Consecutive request failures that end a streaming session.
@@ -60,7 +59,7 @@ pub enum SessionEvent {
     /// An offline catalog or download operation failed.
     OfflineOperationFailed(String),
     /// Streaming started at the given rate.
-    StreamingStarted(GraphSampleRate),
+    StreamingStarted(SampleRate),
     /// Streaming stopped.
     StreamingStopped,
     /// Error during streaming.
@@ -75,20 +74,17 @@ pub enum SessionEvent {
 #[non_exhaustive]
 pub enum SessionCommand {
     /// Find the device, connect and start streaming.
-    Connect { rate: GraphSampleRate, usb_reset: bool },
+    Connect { rate: SampleRate, usb_reset: bool },
     /// Discover a particular previously authorized device (no permission prompt).
     ConnectSelected {
-        rate: GraphSampleRate,
+        rate: SampleRate,
         usb_reset: bool,
         selector: DeviceSelector,
     },
     /// Connect to a device the caller has already opened, and start streaming.
-    ConnectDevice {
-        device: nusb::Device,
-        rate: GraphSampleRate,
-    },
+    ConnectDevice { device: nusb::Device, rate: SampleRate },
     /// Change the sample rate (restarts streaming).
-    SetSampleRate(GraphSampleRate),
+    SetSampleRate(SampleRate),
     /// Start or stop acquisition while retaining the initialized USB session.
     SetStreaming(bool),
     /// Enable or disable firmware PD trace collection.
@@ -142,14 +138,14 @@ impl Session {
 
     /// Find the device, connect and start streaming. Discovery waits for the
     /// device to be plugged in.
-    pub fn connect(&self, rate: GraphSampleRate, usb_reset: bool) -> Result<(), SessionClosed> {
+    pub fn connect(&self, rate: SampleRate, usb_reset: bool) -> Result<(), SessionClosed> {
         self.send(SessionCommand::Connect { rate, usb_reset })
     }
 
     /// Reconnect to a specific device without selecting a different attached meter.
     pub fn connect_selected(
         &self,
-        rate: GraphSampleRate,
+        rate: SampleRate,
         usb_reset: bool,
         selector: DeviceSelector,
     ) -> Result<(), SessionClosed> {
@@ -161,11 +157,11 @@ impl Session {
     }
 
     /// Connect to an already opened device and start streaming.
-    pub fn connect_device(&self, device: nusb::Device, rate: GraphSampleRate) -> Result<(), SessionClosed> {
+    pub fn connect_device(&self, device: nusb::Device, rate: SampleRate) -> Result<(), SessionClosed> {
         self.send(SessionCommand::ConnectDevice { device, rate })
     }
 
-    pub fn set_sample_rate(&self, rate: GraphSampleRate) -> Result<(), SessionClosed> {
+    pub fn set_sample_rate(&self, rate: SampleRate) -> Result<(), SessionClosed> {
         self.send(SessionCommand::SetSampleRate(rate))
     }
 
@@ -313,10 +309,10 @@ fn report_connection_failure(tx: &mpsc::UnboundedSender<SessionEvent>, error: &K
 async fn discover_and_open(
     tx: &mpsc::UnboundedSender<SessionEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<SessionCommand>,
-    mut rate: GraphSampleRate,
+    mut rate: SampleRate,
     mut usb_reset: bool,
     mut selector: DeviceSelector,
-) -> Option<(KM003C, GraphSampleRate)> {
+) -> Option<(KM003C, SampleRate)> {
     loop {
         tokio::select! {
             biased;
@@ -389,7 +385,7 @@ async fn stream(
     mut device: KM003C,
     tx: &mpsc::UnboundedSender<SessionEvent>,
     cmd_rx: &mut mpsc::UnboundedReceiver<SessionCommand>,
-    initial_rate: GraphSampleRate,
+    initial_rate: SampleRate,
 ) {
     // Initial StopGraph to ensure clean state
     info!("Sending initial StopGraph to ensure clean state");
@@ -606,10 +602,10 @@ async fn stream(
             100
         } else {
             match current_rate {
-                GraphSampleRate::Sps2 => 200,  // 5 requests/sec for 2 SPS
-                GraphSampleRate::Sps10 => 50,  // 20 requests/sec for 10 SPS
-                GraphSampleRate::Sps50 => 20,  // 50 requests/sec for 50 SPS
-                GraphSampleRate::Sps1000 => 5, // 200 requests/sec for 1000 SPS
+                SampleRate::Sps2 => 200,  // 5 requests/sec for 2 SPS
+                SampleRate::Sps10 => 50,  // 20 requests/sec for 10 SPS
+                SampleRate::Sps50 => 20,  // 50 requests/sec for 50 SPS
+                SampleRate::Sps1000 => 5, // 200 requests/sec for 1000 SPS
             }
         };
         crate::runtime::sleep(Duration::from_millis(delay_ms)).await;
@@ -642,7 +638,7 @@ fn acquisition_attribute_mask(acquiring: bool, pd_trace_enabled: bool) -> Attrib
 
 async fn start_streaming(
     device: &mut KM003C,
-    rate: GraphSampleRate,
+    rate: SampleRate,
     tx: &mpsc::UnboundedSender<SessionEvent>,
 ) -> Result<(), KMError> {
     info!("Starting AdcQueue streaming at {:?}", rate);
@@ -653,7 +649,7 @@ async fn start_streaming(
 
 async fn restart_streaming(
     device: &mut KM003C,
-    rate: GraphSampleRate,
+    rate: SampleRate,
     tx: &mpsc::UnboundedSender<SessionEvent>,
 ) -> Result<(), KMError> {
     device.stop_graph_mode().await?;
@@ -720,7 +716,7 @@ mod tests {
         let (session, mut commands) = Session::detached();
         let selector = DeviceSelector::SerialNumber("meter-2".into());
         session
-            .connect_selected(GraphSampleRate::Sps1000, false, selector.clone())
+            .connect_selected(SampleRate::Sps1000, false, selector.clone())
             .unwrap();
         match commands.try_recv().unwrap() {
             SessionCommand::ConnectSelected {
@@ -728,7 +724,7 @@ mod tests {
                 usb_reset,
                 selector: received,
             } => {
-                assert_eq!(rate, GraphSampleRate::Sps1000);
+                assert_eq!(rate, SampleRate::Sps1000);
                 assert!(!usb_reset);
                 assert_eq!(received, selector);
             }
@@ -755,11 +751,11 @@ mod tests {
     #[test]
     fn detached_session_forwards_commands() {
         let (session, mut commands) = Session::detached();
-        session.set_sample_rate(GraphSampleRate::Sps1000).unwrap();
+        session.set_sample_rate(SampleRate::Sps1000).unwrap();
 
         assert!(matches!(
             commands.try_recv(),
-            Ok(SessionCommand::SetSampleRate(GraphSampleRate::Sps1000))
+            Ok(SessionCommand::SetSampleRate(SampleRate::Sps1000))
         ));
         session.set_streaming(false).unwrap();
         session.set_streaming(true).unwrap();

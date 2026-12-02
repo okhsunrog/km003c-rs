@@ -11,7 +11,7 @@ use uom::si::electric_potential::microvolt;
 use uom::si::frequency::hertz;
 use uom::si::power::microwatt;
 
-use crate::{AdcQueueSample, GraphSampleRate};
+use crate::{AdcQueueSample, DeviceTime, SampleRate};
 
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
 const MICROSECONDS_PER_HOUR: f64 = 3_600_000_000.0;
@@ -39,8 +39,8 @@ pub struct MeasurementSample {
     pub elapsed_us: u64,
     /// Index among accepted samples.
     pub sample_index: u64,
-    /// Device time in milliseconds, on the clock of the PD timestamps.
-    pub timestamp_ms: u32,
+    /// When the meter took the sample, on the clock of the PD timestamps.
+    pub timestamp: DeviceTime,
     pub sample_rate_hz: u16,
     /// Samples the device skipped just before this one.
     pub missing_samples: u16,
@@ -95,7 +95,7 @@ pub struct MeasurementAccumulator {
 
 #[derive(Debug, Clone, Copy)]
 struct PreviousSample {
-    timestamp_ms: u32,
+    timestamp: DeviceTime,
     current_ua: i64,
     power_uw: i64,
 }
@@ -107,30 +107,18 @@ impl MeasurementAccumulator {
     /// accepted one is a repeat from the device's ring buffer and is dropped.
     /// A sample further back means the device clock restarted; it starts a new
     /// continuity run.
-    pub fn push(&mut self, sample: AdcQueueSample, rate: GraphSampleRate) -> Option<MeasurementSample> {
+    pub fn push(&mut self, sample: AdcQueueSample, rate: SampleRate) -> Option<MeasurementSample> {
         let vbus_uv = sample.vbus.get::<microvolt>().round() as i64;
         let ibus_ua = sample.ibus.get::<microampere>().round() as i64;
         let power_uw = sample.power.get::<microwatt>().round() as i64;
-        let timestamp_ms = sample.timestamp_ms;
+        let timestamp = sample.timestamp;
         let step_ms = rate.step_ms();
 
-        // Wrapping differences keep working across the counter's 49.7-day wrap.
         let mut integrate = self.previous;
         let (missing_samples, delta_ms) = match self.previous {
             None => (0, 0),
-            Some(previous) => {
-                let forward_ms = timestamp_ms.wrapping_sub(previous.timestamp_ms);
-                let backward_ms = previous.timestamp_ms.wrapping_sub(timestamp_ms);
-                if forward_ms == 0 || (forward_ms > u32::MAX / 2 && backward_ms <= MAX_REPEAT_SAMPLES * step_ms) {
-                    self.cumulative_discarded_repeats = self.cumulative_discarded_repeats.saturating_add(1);
-                    self.pending_discarded_repeats = self.pending_discarded_repeats.saturating_add(1);
-                    return None;
-                }
-                if forward_ms > u32::MAX / 2 {
-                    // The device clock restarted: no gap can be measured.
-                    integrate = None;
-                    (0, 0)
-                } else {
+            Some(previous) => match timestamp.since(previous.timestamp) {
+                Some(forward_ms) if forward_ms > 0 => {
                     if forward_ms > MAX_INTERPOLATED_GAP_MS {
                         integrate = None;
                     }
@@ -139,7 +127,22 @@ impl MeasurementAccumulator {
                     let missing = u16::try_from(periods.saturating_sub(1)).unwrap_or(u16::MAX);
                     (missing, forward_ms)
                 }
-            }
+                // At or shortly before the last sample: a repeat from the ring.
+                _ if previous
+                    .timestamp
+                    .since(timestamp)
+                    .is_some_and(|back_ms| back_ms <= MAX_REPEAT_SAMPLES * step_ms) =>
+                {
+                    self.cumulative_discarded_repeats = self.cumulative_discarded_repeats.saturating_add(1);
+                    self.pending_discarded_repeats = self.pending_discarded_repeats.saturating_add(1);
+                    return None;
+                }
+                // Further back: the device clock restarted, no gap can be measured.
+                _ => {
+                    integrate = None;
+                    (0, 0)
+                }
+            },
         };
         let delta_us = u64::from(delta_ms) * MICROSECONDS_PER_MILLISECOND;
         let gap_duration_us = u64::from(missing_samples) * u64::from(step_ms) * MICROSECONDS_PER_MILLISECOND;
@@ -163,7 +166,7 @@ impl MeasurementAccumulator {
         let decoded = MeasurementSample {
             elapsed_us: self.elapsed_us,
             sample_index: self.sample_index,
-            timestamp_ms,
+            timestamp,
             sample_rate_hz: rate.frequency().get::<hertz>() as u16,
             missing_samples,
             gap_duration_us,
@@ -186,7 +189,7 @@ impl MeasurementAccumulator {
         };
 
         self.previous = Some(PreviousSample {
-            timestamp_ms,
+            timestamp,
             current_ua: ibus_ua,
             power_uw,
         });
@@ -314,7 +317,7 @@ mod tests {
         let vbus = ElectricPotential::new::<volt>(voltage_v);
         let ibus = ElectricCurrent::new::<ampere>(current_a);
         AdcQueueSample {
-            timestamp_ms,
+            timestamp: DeviceTime::from_millis(timestamp_ms),
             vbus,
             ibus,
             power: vbus * ibus,
@@ -328,8 +331,8 @@ mod tests {
     #[test]
     fn integrates_charge_and_energy_from_device_time() {
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator.push(sample(0, 10.0, 2.0), GraphSampleRate::Sps2).unwrap();
-        let second = accumulator.push(sample(500, 10.0, 2.0), GraphSampleRate::Sps2).unwrap();
+        accumulator.push(sample(0, 10.0, 2.0), SampleRate::Sps2).unwrap();
+        let second = accumulator.push(sample(500, 10.0, 2.0), SampleRate::Sps2).unwrap();
 
         assert_eq!(second.elapsed_us, 500_000);
         assert!((second.charge_uah - 277.777_777).abs() < 0.000_001);
@@ -342,8 +345,8 @@ mod tests {
     #[test]
     fn interpolates_across_gaps_and_records_their_quality() {
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator.push(sample(0, 10.0, 1.0), GraphSampleRate::Sps50).unwrap();
-        let after_gap = accumulator.push(sample(60, 10.0, 3.0), GraphSampleRate::Sps50).unwrap();
+        accumulator.push(sample(0, 10.0, 1.0), SampleRate::Sps50).unwrap();
+        let after_gap = accumulator.push(sample(60, 10.0, 3.0), SampleRate::Sps50).unwrap();
 
         assert_eq!(after_gap.missing_samples, 2);
         assert_eq!(after_gap.gap_duration_us, 40_000);
@@ -356,7 +359,7 @@ mod tests {
     #[test]
     fn signed_and_absolute_metrics_are_distinct() {
         let mut accumulator = MeasurementAccumulator::default();
-        let measurement = accumulator.push(sample(0, 5.0, -2.0), GraphSampleRate::Sps10).unwrap();
+        let measurement = accumulator.push(sample(0, 5.0, -2.0), SampleRate::Sps10).unwrap();
 
         assert_eq!(Metric::Current.value(&measurement), 2.0);
         assert_eq!(Metric::SignedCurrent.value(&measurement), -2.0);
@@ -367,24 +370,16 @@ mod tests {
     #[test]
     fn discards_repeated_and_out_of_order_samples() {
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator
-            .push(sample(1_000, 5.0, 1.0), GraphSampleRate::Sps1000)
-            .unwrap();
+        accumulator.push(sample(1_000, 5.0, 1.0), SampleRate::Sps1000).unwrap();
 
         assert!(
             accumulator
-                .push(sample(1_000, 50.0, 10.0), GraphSampleRate::Sps1000)
+                .push(sample(1_000, 50.0, 10.0), SampleRate::Sps1000)
                 .is_none()
         );
-        assert!(
-            accumulator
-                .push(sample(990, 50.0, 10.0), GraphSampleRate::Sps1000)
-                .is_none()
-        );
+        assert!(accumulator.push(sample(990, 50.0, 10.0), SampleRate::Sps1000).is_none());
 
-        let next = accumulator
-            .push(sample(1_001, 5.0, 1.0), GraphSampleRate::Sps1000)
-            .unwrap();
+        let next = accumulator.push(sample(1_001, 5.0, 1.0), SampleRate::Sps1000).unwrap();
         assert_eq!(next.elapsed_us, 1_000);
         assert_eq!(next.discarded_repeats, 2);
         assert_eq!(next.cumulative_discarded_repeats, 2);
@@ -395,14 +390,14 @@ mod tests {
     fn follows_the_full_32_bit_time_across_a_16_bit_boundary() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
-            .push(sample(0x1_FFFF, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(0x1_FFFF, 5.0, 1.0), SampleRate::Sps1000)
             .unwrap();
         let after_rollover = accumulator
-            .push(sample(0x2_0000, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(0x2_0000, 5.0, 1.0), SampleRate::Sps1000)
             .unwrap();
 
         assert_eq!(after_rollover.elapsed_us, 1_000);
-        assert_eq!(after_rollover.timestamp_ms, 0x2_0000);
+        assert_eq!(after_rollover.timestamp.as_millis(), 0x2_0000);
         assert_eq!(after_rollover.cumulative_discarded_repeats, 0);
     }
 
@@ -410,9 +405,9 @@ mod tests {
     fn follows_the_32_bit_counter_wrap() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
-            .push(sample(u32::MAX, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(u32::MAX, 5.0, 1.0), SampleRate::Sps1000)
             .unwrap();
-        let wrapped = accumulator.push(sample(0, 5.0, 1.0), GraphSampleRate::Sps1000).unwrap();
+        let wrapped = accumulator.push(sample(0, 5.0, 1.0), SampleRate::Sps1000).unwrap();
         assert_eq!(wrapped.elapsed_us, 1_000);
         assert_eq!(wrapped.missing_samples, 0);
     }
@@ -422,11 +417,9 @@ mod tests {
         // Regression: the accept window used to be a fixed 32767 ticks, so at
         // 2 SPS any stall past ~33 s was misread as an out-of-order sample.
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator.push(sample(0, 5.0, 1.0), GraphSampleRate::Sps2).unwrap();
+        accumulator.push(sample(0, 5.0, 1.0), SampleRate::Sps2).unwrap();
 
-        let after_gap = accumulator
-            .push(sample(32_500, 5.0, 1.0), GraphSampleRate::Sps2)
-            .unwrap();
+        let after_gap = accumulator.push(sample(32_500, 5.0, 1.0), SampleRate::Sps2).unwrap();
 
         assert_eq!(after_gap.elapsed_us, 32_500_000);
         assert_eq!(after_gap.missing_samples, 64);
@@ -443,14 +436,12 @@ mod tests {
         let base = 34_233_000;
         let mut accumulator = MeasurementAccumulator::default();
         for time in base + 378..=base + 395 {
-            accumulator
-                .push(sample(time, 5.0, 1.0), GraphSampleRate::Sps1000)
-                .unwrap();
+            accumulator.push(sample(time, 5.0, 1.0), SampleRate::Sps1000).unwrap();
         }
 
         let accepted: Vec<u32> = (base + 350..=base + 412)
-            .filter_map(|time| accumulator.push(sample(time, 5.0, 1.0), GraphSampleRate::Sps1000))
-            .map(|measurement| measurement.timestamp_ms)
+            .filter_map(|time| accumulator.push(sample(time, 5.0, 1.0), SampleRate::Sps1000))
+            .map(|measurement| measurement.timestamp.as_millis())
             .collect();
 
         assert_eq!(accepted, (base + 396..=base + 412).collect::<Vec<_>>());
@@ -461,29 +452,23 @@ mod tests {
     fn a_device_clock_restart_starts_a_new_run() {
         let mut accumulator = MeasurementAccumulator::default();
         accumulator
-            .push(sample(5_000_000, 5.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(5_000_000, 5.0, 1.0), SampleRate::Sps1000)
             .unwrap();
-        let restarted = accumulator
-            .push(sample(1_200, 5.0, 1.0), GraphSampleRate::Sps1000)
-            .unwrap();
+        let restarted = accumulator.push(sample(1_200, 5.0, 1.0), SampleRate::Sps1000).unwrap();
 
         assert_eq!(restarted.elapsed_us, 0, "no time is invented across the restart");
         assert_eq!(restarted.missing_samples, 0);
         assert_eq!(restarted.charge_uah, 0.0);
-        let next = accumulator
-            .push(sample(1_201, 5.0, 1.0), GraphSampleRate::Sps1000)
-            .unwrap();
+        let next = accumulator.push(sample(1_201, 5.0, 1.0), SampleRate::Sps1000).unwrap();
         assert_eq!(next.elapsed_us, 1_000);
     }
 
     #[test]
     fn a_stall_past_the_interpolation_limit_is_not_integrated() {
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator
-            .push(sample(0, 10.0, 1.0), GraphSampleRate::Sps1000)
-            .unwrap();
+        accumulator.push(sample(0, 10.0, 1.0), SampleRate::Sps1000).unwrap();
         let after_stall = accumulator
-            .push(sample(60_000, 10.0, 1.0), GraphSampleRate::Sps1000)
+            .push(sample(60_000, 10.0, 1.0), SampleRate::Sps1000)
             .unwrap();
 
         assert_eq!(after_stall.elapsed_us, 60_000_000, "the timeline keeps the real gap");
@@ -496,10 +481,8 @@ mod tests {
     #[test]
     fn throughput_stays_positive_when_direction_changes() {
         let mut accumulator = MeasurementAccumulator::default();
-        accumulator
-            .push(sample(0, 5.0, -1.0), GraphSampleRate::Sps1000)
-            .unwrap();
-        let zero_crossing = accumulator.push(sample(1, 5.0, 1.0), GraphSampleRate::Sps1000).unwrap();
+        accumulator.push(sample(0, 5.0, -1.0), SampleRate::Sps1000).unwrap();
+        let zero_crossing = accumulator.push(sample(1, 5.0, 1.0), SampleRate::Sps1000).unwrap();
 
         assert_eq!(zero_crossing.charge_uah, 0.0);
         assert_eq!(zero_crossing.energy_uwh, 0.0);

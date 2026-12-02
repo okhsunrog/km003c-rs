@@ -45,7 +45,8 @@ struct LogMetadataWire {
     final_charge_uah: I32,
     final_energy_uwh: I32,
     data_offset: U32,
-    reserved_tail: [u8; 8],
+    reserved_0x28: [u8; 4],
+    checksum: U32,
 }
 
 /// Metadata describing the offline log selected on the device.
@@ -77,7 +78,11 @@ pub struct LogMetadata {
     pub final_energy: Energy,
     /// Offset from `OFFLINE_LOG_ADDRESS` at which this log's samples begin.
     pub data_offset: u32,
-    pub reserved_tail: [u8; 8],
+    /// Bytes 0x28-0x2B, never written by the firmware.
+    pub reserved_0x28: [u8; 4],
+    /// Bytes 0x2C-0x2F: firmware 2.x stores the CRC-32 of bytes 0x00-0x2B
+    /// here and lists only entries whose CRC holds; 1.9.9 leaves zero.
+    pub checksum: u32,
 }
 
 impl LogMetadata {
@@ -103,7 +108,8 @@ impl LogMetadata {
             final_charge: ElectricCharge::new::<microampere_hour>(f64::from(wire.final_charge_uah.get())),
             final_energy: Energy::new::<microwatt_hour>(f64::from(wire.final_energy_uwh.get())),
             data_offset: wire.data_offset.get(),
-            reserved_tail: wire.reserved_tail,
+            reserved_0x28: wire.reserved_0x28,
+            checksum: wire.checksum.get(),
         })
     }
 
@@ -128,6 +134,12 @@ impl LogMetadata {
     /// Whether the recording has stopped and its entry is final.
     pub const fn is_finished(&self) -> bool {
         self.completion_marker == LOG_METADATA_FINISHED
+    }
+
+    /// Whether the `checksum` field is the CRC-32 of the entry's first 44
+    /// bytes, as firmware 2.x writes it. Entries from 1.9.9 carry zero.
+    pub fn checksum_matches(&self) -> bool {
+        crc32fast::hash(&self.to_bytes()[..0x2c]) == self.checksum
     }
 
     pub const fn data_size(&self) -> u32 {
@@ -168,7 +180,8 @@ impl LogMetadata {
             final_charge_uah: I32::new(self.final_charge_raw_uah()),
             final_energy_uwh: I32::new(self.final_energy_raw_uwh()),
             data_offset: U32::new(self.data_offset),
-            reserved_tail: self.reserved_tail,
+            reserved_0x28: self.reserved_0x28,
+            checksum: U32::new(self.checksum),
         }
         .as_bytes()
         .to_vec()
@@ -255,8 +268,18 @@ impl LogMetadata {
     }
 
     #[getter]
-    fn reserved_tail(&self) -> Vec<u8> {
-        self.reserved_tail.to_vec()
+    fn reserved_0x28(&self) -> Vec<u8> {
+        self.reserved_0x28.to_vec()
+    }
+
+    #[getter]
+    fn checksum(&self) -> u32 {
+        self.checksum
+    }
+
+    #[getter(checksum_matches)]
+    fn py_checksum_matches(&self) -> bool {
+        self.checksum_matches()
     }
 
     fn __repr__(&self) -> String {
@@ -511,6 +534,24 @@ mod tests {
         "a1a2f3ffe04da8ff000000000000000000000000"
     );
 
+    /// An entry read from a meter running firmware 2.0.7, which fills bytes
+    /// 0x2C-0x2F with the CRC-32 of the rest.
+    #[test]
+    fn firmware_2_entries_carry_a_crc() {
+        let bytes = hex::decode(concat!(
+            "4130312e640000000000000000000000",
+            "450a0400102700001e000000cdd0ffff",
+            "351cffff0004000000000000dde027f0"
+        ))
+        .unwrap();
+        let metadata = LogMetadata::from_bytes(&bytes).unwrap();
+        assert_eq!(metadata.checksum, 0xf027_e0dd);
+        assert!(metadata.checksum_matches());
+        assert_eq!(metadata.sample_count, 4);
+        assert_eq!(metadata.data_offset, 0x400);
+        assert_eq!(metadata.to_bytes(), bytes);
+    }
+
     #[test]
     fn parses_and_round_trips_captured_metadata() {
         let bytes = hex::decode(CAPTURED_METADATA).unwrap();
@@ -529,7 +570,9 @@ mod tests {
         assert_eq!(metadata.final_charge.get::<microampere_hour>(), -810_335.0);
         assert!((metadata.final_energy.get::<microwatt_hour>() + 5_747_232.0).abs() < 1e-8);
         assert_eq!(metadata.data_offset, 0);
-        assert_eq!(metadata.reserved_tail, [0; 8]);
+        assert_eq!(metadata.reserved_0x28, [0; 4]);
+        assert_eq!(metadata.checksum, 0, "firmware 1.9.9 leaves the checksum zero");
+        assert!(!metadata.checksum_matches());
         assert_eq!(metadata.to_bytes(), bytes);
     }
 

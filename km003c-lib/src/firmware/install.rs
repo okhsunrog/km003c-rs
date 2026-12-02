@@ -162,6 +162,25 @@ impl PreparedFirmwareUpdate {
     pub async fn prepare(
         image: FirmwareImage,
         selector: DeviceSelector,
+        progress: impl FnMut(FirmwareInstallProgress),
+    ) -> Result<Self, KMError> {
+        Self::prepare_with(image, selector, true, progress).await
+    }
+
+    /// Like [`Self::prepare`], but without reading the installed application,
+    /// for callers that can download it again and accept losing it.
+    pub async fn prepare_without_backup(
+        image: FirmwareImage,
+        selector: DeviceSelector,
+        progress: impl FnMut(FirmwareInstallProgress),
+    ) -> Result<Self, KMError> {
+        Self::prepare_with(image, selector, false, progress).await
+    }
+
+    async fn prepare_with(
+        image: FirmwareImage,
+        selector: DeviceSelector,
+        read_backup: bool,
         mut progress: impl FnMut(FirmwareInstallProgress),
     ) -> Result<Self, KMError> {
         report(
@@ -171,7 +190,7 @@ impl PreparedFirmwareUpdate {
             image.metadata().size,
         );
         let (mut device, check) = open_checked(&image, selector).await?;
-        let backup = if let Some(installed) = &check.installed {
+        let backup = if let Some(installed) = check.installed.as_ref().filter(|_| read_backup) {
             let size = installed.size;
             report(&mut progress, FirmwareInstallStage::BackingUp, 0, size * 2);
             let padded = (size as u32).div_ceil(16) * 16;
@@ -288,11 +307,13 @@ async fn open_checked(
 }
 
 async fn connect_application(device: &mut KM003C) -> Result<(), KMError> {
-    device.send(Packet::Connect).await?;
-    if !matches!(device.receive().await?, Packet::Accept { .. }) {
-        return Err(invalid("application did not accept Connect"));
-    }
-    Ok(())
+    // Correlated by ID, so a Disconnect left over from an idle earlier
+    // session cannot pass for the answer.
+    let id = device.send_tracked(Packet::Connect).await?;
+    device
+        .expect_accept(id, "Connect")
+        .await
+        .map_err(|_| invalid("application did not accept Connect"))
 }
 
 async fn wait_for_mode(selector: &DeviceSelector, expected: FirmwareUsbMode) -> Result<(), KMError> {

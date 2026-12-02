@@ -1,10 +1,10 @@
 //! USB PD state-machine trace data exposed through attribute `0x0020`.
 
 use num_enum::{FromPrimitive, IntoPrimitive};
-use uom::si::f64::Time;
-use uom::si::time::second;
 
+use crate::device_time::DeviceTime;
 use crate::error::KMError;
+use crate::firmware_version::FirmwareLayout;
 
 const TRACE_RECORD_SIZE: usize = 5;
 const MAX_QUEUE_BYTES: usize = 200;
@@ -15,7 +15,9 @@ const MAX_QUEUE_BYTES: usize = 200;
 /// name pointers at image offset `0x69d10` (`0x1ce8c`), after `0xabb8` stores
 /// it at `pd+0x23` and queues it. It follows ON Semiconductor's FUSB30x
 /// `ConnectionState`, with monitor, cable, Lightning and resistance states
-/// added; 0x25 is spelled "Cable Cross".
+/// added; 0x25 is spelled "Cable Cross". Firmware 2.0.7 keeps the order but
+/// names 0x0A/0x0B AttachWaitTestPlug/AttachedTestPlug, see
+/// [`PdTypeCState::firmware_name`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, FromPrimitive, IntoPrimitive)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[repr(u8)]
@@ -62,45 +64,74 @@ pub enum PdTypeCState {
     Unknown(u8),
 }
 
-/// Firmware protocol-engine trace codes confirmed in KM003C V1.9.9.
-///
-/// Most values in this queue are internal protocol-engine states whose names
-/// are not present in the firmware. The two non-state markers below are
-/// emitted directly by the receive path and have independently recoverable
-/// semantics. All other values are preserved losslessly.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, FromPrimitive, IntoPrimitive)]
-#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
-#[repr(u8)]
-pub enum PdProtocolTraceEventKind {
-    /// The protocol engine was reset while the Type-C state detached.
-    Disabled = 0x00,
-    /// A received PD message or extended-message chunk was processed.
-    ReceivedMessage = 0x82,
-    /// The receive path queued a request for the next extended-message chunk.
-    ExtendedChunkRequest = 0x83,
-    #[num_enum(catch_all)]
-    Unknown(u8),
+impl PdTypeCState {
+    /// The state's name as the firmware spells it in its name table.
+    pub fn firmware_name(self, layout: FirmwareLayout) -> Option<String> {
+        Some(match (self, layout) {
+            (Self::AttachWaitLightningPlug, FirmwareLayout::V2) => "AttachWaitTestPlug".to_string(),
+            (Self::AttachedLightningPlug, FirmwareLayout::V2) => "AttachedTestPlug".to_string(),
+            (Self::CableCross, _) => "Cable Cross".to_string(),
+            (Self::Unknown(_), _) => return None,
+            (state, _) => format!("{state:?}"),
+        })
+    }
 }
 
-/// One Type-C state transition with a one-second-resolution uptime timestamp.
+/// Protocol-queue codes whose meaning is known.
+///
+/// Most values in this queue are internal protocol-engine states whose names
+/// are not present in the firmware. The receive path emits two markers
+/// directly, whose codes changed between firmware generations; the
+/// event keeps its raw code either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+pub enum PdProtocolTraceEventKind {
+    /// The protocol engine was reset while the Type-C state detached (0x00).
+    Disabled,
+    /// A received PD message or extended-message chunk was processed
+    /// (0x82 on firmware 1.x, 0x86 on 2.x).
+    ReceivedMessage,
+    /// The receive path queued a request for the next extended-message chunk
+    /// (0x83 on firmware 1.x, 0x87 on 2.x).
+    ExtendedChunkRequest,
+    /// An internal protocol-engine state.
+    State(u8),
+}
+
+impl PdProtocolTraceEventKind {
+    /// The meaning of a protocol-queue code on the given firmware.
+    pub const fn from_code(code: u8, layout: FirmwareLayout) -> Self {
+        match (code, layout) {
+            (0x00, _) => Self::Disabled,
+            (0x82, FirmwareLayout::V1) | (0x86, FirmwareLayout::V2) => Self::ReceivedMessage,
+            (0x83, FirmwareLayout::V1) | (0x87, FirmwareLayout::V2) => Self::ExtendedChunkRequest,
+            (code, _) => Self::State(code),
+        }
+    }
+}
+
+/// One Type-C state transition.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object))]
 pub struct PdTraceStateEvent {
     pub state: PdTypeCState,
-    /// Device uptime when the transition was recorded.
-    pub timestamp: Time,
+    /// When the transition was recorded. Firmware 1.x stamps whole seconds,
+    /// so its times are multiples of 1000 ms.
+    pub timestamp: DeviceTime,
 }
 
-/// One raw protocol/message event with a one-second-resolution timestamp.
+/// One protocol-queue event.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object))]
 pub struct PdTraceProtocolEvent {
-    /// Typed firmware marker, or a losslessly preserved protocol-engine state.
+    /// The code as recorded.
+    pub code: u8,
+    /// What the code means on the firmware that recorded it.
     pub kind: PdProtocolTraceEventKind,
-    /// Device uptime when the event was recorded.
-    pub timestamp: Time,
+    /// When the event was recorded; whole seconds on firmware 1.x.
+    pub timestamp: DeviceTime,
 }
 
 /// Two trace queues returned by the KM003C USB PD state machine.
@@ -108,6 +139,9 @@ pub struct PdTraceProtocolEvent {
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object))]
 pub struct PdTrace {
+    /// The firmware generation the trace came from, which sets its timestamp
+    /// unit and marker codes.
+    pub layout: FirmwareLayout,
     /// High-level USB PD state transitions.
     pub state_events: Vec<PdTraceStateEvent>,
     /// Protocol and message-processing events.
@@ -115,10 +149,11 @@ pub struct PdTrace {
 }
 
 impl PdTrace {
-    /// Parse the two length-prefixed event queues.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, KMError> {
-        let (state_records, offset) = parse_queue(bytes, 0, "state")?;
-        let (protocol_records, offset) = parse_queue(bytes, offset, "protocol")?;
+    /// Parse the two length-prefixed event queues recorded by the given
+    /// firmware generation: 1.x stamps seconds, 2.x milliseconds.
+    pub fn from_bytes(bytes: &[u8], layout: FirmwareLayout) -> Result<Self, KMError> {
+        let (state_records, offset) = parse_queue(bytes, 0, "state", layout)?;
+        let (protocol_records, offset) = parse_queue(bytes, offset, "protocol", layout)?;
 
         if offset != bytes.len() {
             return Err(KMError::InvalidPacket(format!(
@@ -128,6 +163,7 @@ impl PdTrace {
         }
 
         Ok(Self {
+            layout,
             state_events: state_records
                 .into_iter()
                 .map(|record| PdTraceStateEvent {
@@ -138,7 +174,8 @@ impl PdTrace {
             protocol_events: protocol_records
                 .into_iter()
                 .map(|record| PdTraceProtocolEvent {
-                    kind: PdProtocolTraceEventKind::from_primitive(record.code),
+                    code: record.code,
+                    kind: PdProtocolTraceEventKind::from_code(record.code, layout),
                     timestamp: record.timestamp,
                 })
                 .collect(),
@@ -155,14 +192,16 @@ impl PdTrace {
                 timestamp: event.timestamp,
             }),
             "state",
+            self.layout,
         )?;
         append_queue(
             &mut bytes,
             self.protocol_events.iter().map(|event| TraceRecord {
-                code: event.kind.into(),
+                code: event.code,
                 timestamp: event.timestamp,
             }),
             "protocol",
+            self.layout,
         )?;
         Ok(bytes)
     }
@@ -171,27 +210,25 @@ impl PdTrace {
     pub fn entries(&self) -> Vec<PdTraceEntry> {
         let states = self.state_events.iter().map(|event| {
             let code = u8::from(event.state);
-            let (category, label) = match event.state {
-                PdTypeCState::Unknown(_) => (PdTraceCategory::Unknown, format!("Unknown state 0x{code:02x}")),
-                state => (PdTraceCategory::TypeCState, format!("{state:?} (0x{code:02x})")),
+            let (category, label) = match event.state.firmware_name(self.layout) {
+                None => (PdTraceCategory::Unknown, format!("Unknown state 0x{code:02x}")),
+                Some(name) => (PdTraceCategory::TypeCState, format!("{name} (0x{code:02x})")),
             };
             PdTraceEntry {
-                timestamp_seconds: event.timestamp.get::<second>(),
+                timestamp_seconds: event.timestamp.as_seconds(),
                 category,
                 source: "Type-C state",
                 label,
             }
         });
         let protocol = self.protocol_events.iter().map(|event| {
-            let code = u8::from(event.kind);
+            let code = event.code;
             let (category, label) = match event.kind {
-                PdProtocolTraceEventKind::Unknown(_) => {
-                    (PdTraceCategory::Unknown, format!("Unknown state 0x{code:02x}"))
-                }
+                PdProtocolTraceEventKind::State(_) => (PdTraceCategory::Unknown, format!("Unknown state 0x{code:02x}")),
                 kind => (PdTraceCategory::ProtocolEvent, format!("{kind:?} (0x{code:02x})")),
             };
             PdTraceEntry {
-                timestamp_seconds: event.timestamp.get::<second>(),
+                timestamp_seconds: event.timestamp.as_seconds(),
                 category,
                 source: "Protocol trace",
                 label,
@@ -217,7 +254,7 @@ pub enum PdTraceCategory {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PdTraceEntry {
-    /// Device uptime, with one-second resolution.
+    /// Device uptime; whole seconds on firmware 1.x.
     pub timestamp_seconds: f64,
     pub category: PdTraceCategory,
     /// The queue the event came from: `"Type-C state"` or `"Protocol trace"`.
@@ -273,10 +310,31 @@ fn queue_size(bytes: &[u8], offset: usize, name: &str) -> Result<usize, KMError>
 #[derive(Clone, Copy)]
 struct TraceRecord {
     code: u8,
-    timestamp: Time,
+    timestamp: DeviceTime,
 }
 
-fn parse_queue(bytes: &[u8], offset: usize, name: &str) -> Result<(Vec<TraceRecord>, usize), KMError> {
+/// The device time a recorded stamp stands for.
+fn stamp_to_time(stamp: u32, layout: FirmwareLayout) -> DeviceTime {
+    match layout {
+        FirmwareLayout::V1 => DeviceTime::from_millis(stamp.wrapping_mul(1000)),
+        FirmwareLayout::V2 => DeviceTime::from_millis(stamp),
+    }
+}
+
+/// The stamp the firmware records for a device time.
+fn time_to_stamp(time: DeviceTime, layout: FirmwareLayout) -> u32 {
+    match layout {
+        FirmwareLayout::V1 => time.as_millis() / 1000,
+        FirmwareLayout::V2 => time.as_millis(),
+    }
+}
+
+fn parse_queue(
+    bytes: &[u8],
+    offset: usize,
+    name: &str,
+    layout: FirmwareLayout,
+) -> Result<(Vec<TraceRecord>, usize), KMError> {
     let size = queue_size(bytes, offset, name)?;
     let start = offset + 1;
     let end = start + size;
@@ -286,9 +344,7 @@ fn parse_queue(bytes: &[u8], offset: usize, name: &str) -> Result<(Vec<TraceReco
         .iter()
         .map(|record| TraceRecord {
             code: record[0],
-            timestamp: Time::new::<second>(f64::from(u32::from_le_bytes([
-                record[1], record[2], record[3], record[4],
-            ]))),
+            timestamp: stamp_to_time(u32::from_le_bytes([record[1], record[2], record[3], record[4]]), layout),
         })
         .collect();
     Ok((events, end))
@@ -298,6 +354,7 @@ fn append_queue(
     bytes: &mut Vec<u8>,
     events: impl ExactSizeIterator<Item = TraceRecord>,
     name: &str,
+    layout: FirmwareLayout,
 ) -> Result<(), KMError> {
     let size = events
         .len()
@@ -312,7 +369,7 @@ fn append_queue(
     bytes.push(size as u8);
     for event in events {
         bytes.push(event.code);
-        bytes.extend_from_slice(&(event.timestamp.get::<second>() as u32).to_le_bytes());
+        bytes.extend_from_slice(&time_to_stamp(event.timestamp, layout).to_le_bytes());
     }
     Ok(())
 }
@@ -332,16 +389,16 @@ impl PdTraceStateEvent {
 
     #[getter]
     fn timestamp_seconds(&self) -> f64 {
-        self.timestamp.get::<second>()
+        self.timestamp.as_seconds()
     }
 }
 
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl PdTraceProtocolEvent {
-    #[getter]
-    fn code(&self) -> u8 {
-        self.kind.into()
+    #[getter(code)]
+    fn py_code(&self) -> u8 {
+        self.code
     }
 
     #[getter]
@@ -351,7 +408,7 @@ impl PdTraceProtocolEvent {
 
     #[getter]
     fn timestamp_seconds(&self) -> f64 {
-        self.timestamp.get::<second>()
+        self.timestamp.as_seconds()
     }
 }
 

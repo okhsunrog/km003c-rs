@@ -487,7 +487,7 @@ mod tests {
         electric_potential::volt,
         f64::{ElectricCurrent, ElectricPotential},
     };
-    use km003c_lib::{AdcQueueSample, GraphSampleRate, MeasurementAccumulator};
+    use km003c_lib::{AdcQueueSample, MeasurementAccumulator, SampleRate};
 
     fn sample(accumulator: &mut MeasurementAccumulator, timestamp_ms: u32) -> MeasurementSample {
         let vbus = ElectricPotential::new::<volt>(5.0);
@@ -495,7 +495,7 @@ mod tests {
         accumulator
             .push(
                 AdcQueueSample {
-                    timestamp_ms,
+                    timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
                     vbus,
                     ibus,
                     power: vbus * ibus,
@@ -504,7 +504,7 @@ mod tests {
                     vdp: vbus,
                     vdm: vbus,
                 },
-                GraphSampleRate::Sps1000,
+                SampleRate::Sps1000,
             )
             .unwrap()
     }

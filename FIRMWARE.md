@@ -15,7 +15,9 @@ The package identity, size, CRC and release notes are shown before device access
 **Check meter** disconnects measurement acquisition and waits for its USB handle
 to be released before checking the selected meter. **Review installation** shows
 the meter identity and current/target builds; installation requires a separate
-confirmation and a backup destination. A recording or offline transfer must finish
+confirmation. Saving a backup of the installed application is an unchecked
+option there, since every official release can be downloaded again; when it is
+checked, the user picks a destination first. A recording or offline transfer must finish
 first. Automatic reconnection stays disabled until the user presses **Start**.
 
 The UI forwards library progress through backup, erase, transfer and complete
@@ -41,8 +43,10 @@ parses arguments, formats results/progress and saves bytes to files.
 - `PreparedFirmwareUpdate::prepare`: pin one device and acquire a verified
   application backup through two matching reads, application vectors, embedded
   identity and normalized image CRC.
+- `PreparedFirmwareUpdate::prepare_without_backup`: pin the device without
+  reading the application; the frontends' default.
 - `PreparedFirmwareUpdate::install`: invoke the frontend's asynchronous backup
-  storage callback, switch APP/DFU modes, transfer, restart and compare the full
+  storage callback when a backup was read, switch APP/DFU modes, transfer, restart and compare the full
   installed application. A storage failure aborts before reboot or erase.
 - `FirmwareInstallProgress` / `FirmwareInstallResult`: shared frontend events
   and the verified installation result; no terminal output or file paths.

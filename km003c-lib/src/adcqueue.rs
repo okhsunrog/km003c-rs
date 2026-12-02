@@ -2,11 +2,12 @@ use num_enum::TryFromPrimitive;
 use std::fmt;
 use uom::si::electric_current::microampere;
 use uom::si::electric_potential::{microvolt, millivolt};
-use uom::si::f64::{ElectricCurrent, ElectricPotential, Frequency, Power, Time};
+use uom::si::f64::{ElectricCurrent, ElectricPotential, Frequency, Power};
 use uom::si::frequency::hertz;
-use uom::si::time::millisecond;
 use zerocopy::byteorder::little_endian::{I32, U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
+
+use crate::device_time::DeviceTime;
 
 #[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
@@ -14,14 +15,15 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "python")]
 use uom::si::{electric_current::ampere, electric_potential::volt, power::watt};
 
-/// Sample rate for AdcQueue streaming mode
+/// AdcQueue sample rate.
 ///
-/// Used with StartGraph (0x0E) command to configure device sampling rate.
-/// The device expects the rate index directly (0-3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, TryFromPrimitive)]
+/// StartGraph (0x0E) selects it by index (0-3), and the ADC reply reports the
+/// selected index in the low two bits of byte 38.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, TryFromPrimitive)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "python", pyo3::pyclass(eq, skip_from_py_object, name = "SampleRate"))]
 #[repr(u16)]
-pub enum GraphSampleRate {
+pub enum SampleRate {
     /// 2 samples per second
     Sps2 = 0,
     /// 10 samples per second
@@ -32,7 +34,7 @@ pub enum GraphSampleRate {
     Sps1000 = 3,
 }
 
-impl GraphSampleRate {
+impl SampleRate {
     /// The device clock that stamps samples ticks once per millisecond.
     const DEVICE_CLOCK_HZ: u32 = 1000;
 
@@ -82,27 +84,59 @@ impl GraphSampleRate {
         }
     }
 
-    /// Samples missing between two sample times, in milliseconds. A sample
-    /// at or before `previous` (a repeat) misses none.
-    pub fn missing_samples(self, previous_ms: u32, current_ms: u32) -> u32 {
-        let elapsed = device_elapsed_ms(previous_ms, current_ms).unwrap_or(0);
+    /// Samples missing between two sample times. A sample at or before
+    /// `previous` (a repeat) misses none.
+    pub fn missing_samples(self, previous: DeviceTime, current: DeviceTime) -> u32 {
+        let elapsed = current.since(previous).unwrap_or(0);
         elapsed.saturating_sub(self.step_ms()) / self.step_ms()
     }
 }
 
-/// Device time from `previous_ms` forward to `current_ms`, across the 32-bit
-/// counter's wrap; `None` when `current_ms` lies before `previous_ms`.
-pub fn device_elapsed_ms(previous_ms: u32, current_ms: u32) -> Option<u32> {
-    let elapsed = current_ms.wrapping_sub(previous_ms);
-    (elapsed <= u32::MAX / 2).then_some(elapsed)
+impl SampleRate {
+    /// The rate a two-bit index names; every index names one.
+    pub const fn from_index_bits(bits: u8) -> Self {
+        match bits & 0b11 {
+            0 => Self::Sps2,
+            1 => Self::Sps10,
+            2 => Self::Sps50,
+            _ => Self::Sps1000,
+        }
+    }
+
+    /// The index StartGraph takes and the ADC reply reports.
+    pub const fn index(self) -> u8 {
+        self as u8
+    }
 }
 
-/// [`device_elapsed_ms`] as a time; `None` when `current_ms` comes first.
-pub fn device_elapsed(previous_ms: u32, current_ms: u32) -> Option<Time> {
-    device_elapsed_ms(previous_ms, current_ms).map(|ms| Time::new::<millisecond>(f64::from(ms)))
+#[cfg(feature = "python")]
+#[pyo3::pymethods]
+impl SampleRate {
+    #[getter]
+    fn hz(&self) -> f64 {
+        self.frequency().get::<hertz>()
+    }
+
+    #[getter(index)]
+    fn py_index(&self) -> u8 {
+        self.index()
+    }
+
+    #[getter]
+    fn name(&self) -> String {
+        self.to_string()
+    }
+
+    fn __repr__(&self) -> String {
+        format!("SampleRate({self})")
+    }
+
+    fn __str__(&self) -> String {
+        self.to_string()
+    }
 }
 
-impl fmt::Display for GraphSampleRate {
+impl fmt::Display for SampleRate {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Sps2 => write!(f, "2 SPS"),
@@ -130,7 +164,7 @@ impl fmt::Display for GraphSampleRate {
 #[repr(C)]
 struct AdcQueueSampleWire {
     /// Device time in milliseconds: the low 32 bits of the uptime counter.
-    pub timestamp_ms: U32,
+    pub timestamp: U32,
     /// VBUS voltage in microvolts (µV)
     pub vbus_uv: I32,
     /// IBUS current in microamperes (µA), signed
@@ -156,8 +190,8 @@ struct AdcQueueSampleWire {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(get_all, skip_from_py_object))]
 pub struct AdcQueueSampleRaw {
-    /// Device time in milliseconds, on the clock of the PD timestamps.
-    pub timestamp_ms: u32,
+    /// When the sample was taken, on the clock of the PD timestamps.
+    pub timestamp: DeviceTime,
     pub vbus_uv: i32,
     pub ibus_ua: i32,
     pub cc1_raw: u16,
@@ -169,7 +203,7 @@ pub struct AdcQueueSampleRaw {
 impl From<AdcQueueSampleWire> for AdcQueueSampleRaw {
     fn from(raw: AdcQueueSampleWire) -> Self {
         Self {
-            timestamp_ms: raw.timestamp_ms.get(),
+            timestamp: DeviceTime::from_millis(raw.timestamp.get()),
             vbus_uv: raw.vbus_uv.get(),
             ibus_ua: raw.ibus_ua.get(),
             cc1_raw: raw.cc1_raw.get(),
@@ -183,7 +217,7 @@ impl From<AdcQueueSampleWire> for AdcQueueSampleRaw {
 impl From<AdcQueueSampleRaw> for AdcQueueSampleWire {
     fn from(raw: AdcQueueSampleRaw) -> Self {
         Self {
-            timestamp_ms: U32::new(raw.timestamp_ms),
+            timestamp: U32::new(raw.timestamp.as_millis()),
             vbus_uv: I32::new(raw.vbus_uv),
             ibus_ua: I32::new(raw.ibus_ua),
             cc1_raw: U16::new(raw.cc1_raw),
@@ -230,7 +264,7 @@ impl AdcQueueRawData {
     }
 
     /// Convert raw auxiliary counts using an explicitly known graph rate.
-    pub fn decode(&self, rate: GraphSampleRate) -> AdcQueueData {
+    pub fn decode(&self, rate: SampleRate) -> AdcQueueData {
         AdcQueueData {
             rate,
             samples: self
@@ -242,18 +276,18 @@ impl AdcQueueRawData {
         }
     }
 
-    /// Device times of the first and last sample, in milliseconds.
-    pub fn time_range(&self) -> Option<(u32, u32)> {
+    /// Device times of the first and last sample.
+    pub fn time_range(&self) -> Option<(DeviceTime, DeviceTime)> {
         self.samples
             .first()
             .zip(self.samples.last())
-            .map(|(first, last)| (first.timestamp_ms, last.timestamp_ms))
+            .map(|(first, last)| (first.timestamp, last.timestamp))
     }
 
-    pub fn has_dropped_samples(&self, rate: GraphSampleRate) -> bool {
+    pub fn has_dropped_samples(&self, rate: SampleRate) -> bool {
         self.samples
             .windows(2)
-            .any(|window| rate.missing_samples(window[0].timestamp_ms, window[1].timestamp_ms) > 0)
+            .any(|window| rate.missing_samples(window[0].timestamp, window[1].timestamp) > 0)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -270,8 +304,8 @@ impl AdcQueueRawData {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "AdcQueueSample"))]
 pub struct AdcQueueSample {
-    /// Device time in milliseconds, on the clock of the PD timestamps.
-    pub timestamp_ms: u32,
+    /// When the sample was taken, on the clock of the PD timestamps.
+    pub timestamp: DeviceTime,
     pub vbus: ElectricPotential,
     pub ibus: ElectricCurrent,
     pub power: Power,
@@ -283,13 +317,13 @@ pub struct AdcQueueSample {
 
 impl AdcQueueSample {
     /// Convert a raw sample using the units for the configured graph rate.
-    pub fn from_raw(raw: AdcQueueSampleRaw, rate: GraphSampleRate) -> Self {
+    pub fn from_raw(raw: AdcQueueSampleRaw, rate: SampleRate) -> Self {
         let vbus = ElectricPotential::new::<microvolt>(f64::from(raw.vbus_uv));
         let ibus = ElectricCurrent::new::<microampere>(f64::from(raw.ibus_ua));
         let auxiliary_voltage_lsb = rate.auxiliary_voltage_lsb();
 
         Self {
-            timestamp_ms: raw.timestamp_ms,
+            timestamp: raw.timestamp,
             vbus,
             ibus,
             power: vbus * ibus,
@@ -306,31 +340,29 @@ impl AdcQueueSample {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "AdcQueueData"))]
 pub struct AdcQueueData {
-    pub rate: GraphSampleRate,
+    pub rate: SampleRate,
     pub samples: Vec<AdcQueueSample>,
 }
 
 impl AdcQueueData {
     /// Parse AdcQueue payload using the explicitly configured graph rate.
-    pub fn from_bytes_with_rate(bytes: &[u8], rate: GraphSampleRate) -> Result<Self, crate::error::KMError> {
+    pub fn from_bytes_with_rate(bytes: &[u8], rate: SampleRate) -> Result<Self, crate::error::KMError> {
         Ok(AdcQueueRawData::from_bytes(bytes)?.decode(rate))
     }
 
-    /// Device times of the first and last sample, in milliseconds.
-    pub fn time_range(&self) -> Option<(u32, u32)> {
+    /// Device times of the first and last sample.
+    pub fn time_range(&self) -> Option<(DeviceTime, DeviceTime)> {
         self.samples
             .first()
             .zip(self.samples.last())
-            .map(|(first, last)| (first.timestamp_ms, last.timestamp_ms))
+            .map(|(first, last)| (first.timestamp, last.timestamp))
     }
 
     /// Check for dropped samples using the configured graph rate.
     pub fn has_dropped_samples(&self) -> bool {
-        self.samples.windows(2).any(|window| {
-            self.rate
-                .missing_samples(window[0].timestamp_ms, window[1].timestamp_ms)
-                > 0
-        })
+        self.samples
+            .windows(2)
+            .any(|window| self.rate.missing_samples(window[0].timestamp, window[1].timestamp) > 0)
     }
 }
 
@@ -345,11 +377,12 @@ impl AdcQueueRawData {
     #[pyo3(name = "time_range")]
     fn py_time_range(&self) -> Option<(u32, u32)> {
         self.time_range()
+            .map(|(first, last)| (first.as_millis(), last.as_millis()))
     }
 
     #[pyo3(name = "has_dropped_samples")]
     fn py_has_dropped_samples(&self, rate_index: u16) -> pyo3::PyResult<bool> {
-        let rate = GraphSampleRate::try_from(rate_index).map_err(|_| {
+        let rate = SampleRate::try_from(rate_index).map_err(|_| {
             pyo3::exceptions::PyValueError::new_err(format!("Invalid graph sample rate index: {rate_index}"))
         })?;
         Ok(self.has_dropped_samples(rate))
@@ -358,7 +391,7 @@ impl AdcQueueRawData {
     /// Decode auxiliary-line counts using an explicitly known graph rate.
     #[pyo3(name = "decode")]
     fn py_decode(&self, rate_index: u16) -> pyo3::PyResult<AdcQueueData> {
-        let rate = GraphSampleRate::try_from(rate_index).map_err(|_| {
+        let rate = SampleRate::try_from(rate_index).map_err(|_| {
             pyo3::exceptions::PyValueError::new_err(format!("Invalid graph sample rate index: {rate_index}"))
         })?;
         Ok(self.decode(rate))
@@ -389,6 +422,7 @@ impl AdcQueueData {
     #[pyo3(name = "time_range")]
     fn py_time_range(&self) -> Option<(u32, u32)> {
         self.time_range()
+            .map(|(first, last)| (first.as_millis(), last.as_millis()))
     }
 
     #[pyo3(name = "has_dropped_samples")]
@@ -408,9 +442,10 @@ impl AdcQueueData {
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
 impl AdcQueueSample {
+    /// Device time in milliseconds.
     #[getter]
-    fn timestamp_ms(&self) -> u32 {
-        self.timestamp_ms
+    fn timestamp(&self) -> u32 {
+        self.timestamp.as_millis()
     }
     #[getter]
     fn vbus_v(&self) -> f64 {
@@ -444,7 +479,7 @@ impl AdcQueueSample {
     fn __repr__(&self) -> String {
         format!(
             "AdcQueueSample(t={}ms, vbus={:.3}V, ibus={:.3}A, power={:.3}W)",
-            self.timestamp_ms,
+            self.timestamp.as_millis(),
             self.vbus.get::<volt>(),
             self.ibus.get::<ampere>(),
             self.power.get::<watt>()

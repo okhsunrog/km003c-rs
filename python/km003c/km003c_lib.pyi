@@ -51,7 +51,9 @@ OFFLINE_LOG_SAMPLE_SIZE: int
 
 class SampleRate:
     @property
-    def hz(self) -> int: ...
+    def hz(self) -> float: ...
+    @property
+    def index(self) -> int: ...
     @property
     def name(self) -> str: ...
     def __repr__(self) -> str: ...
@@ -66,14 +68,14 @@ class AdcData:
     temp_c: float | None
     vdp_v: float
     vdm_v: float
-    vdp_avg_v: float
-    vdm_avg_v: float
+    vdp_avg_v: float | None
+    vdm_avg_v: float | None
     cc1_v: float
     cc2_v: float
-    cc2_avg_v: float
+    cc2_avg_v: float | None
     internal_vdd_v: float
-    sample_rate: SampleRate | None
-    sample_rate_raw: int
+    sample_rate: SampleRate
+    tail_raw: list[int]
     reserved_36: int
     vbus_uncalibrated_average_raw: int
     ibus_uncalibrated_average_raw: int
@@ -81,7 +83,7 @@ class AdcData:
     def __str__(self) -> str: ...
 
 class AdcQueueSample:
-    timestamp_ms: int
+    timestamp: int
     vbus_v: float
     ibus_a: float
     power_w: float
@@ -101,7 +103,7 @@ class AdcQueueData:
     def __str__(self) -> str: ...
 
 class AdcQueueSampleRaw:
-    timestamp_ms: int
+    timestamp: int
     vbus_uv: int
     ibus_ua: int
     cc1_raw: int
@@ -118,7 +120,7 @@ class AdcQueueRawData:
     def __str__(self) -> str: ...
 
 class PdStatus:
-    timestamp: float
+    timestamp: int
     vbus_v: float
     ibus_a: float
     cc1_v: float
@@ -133,7 +135,7 @@ class PdStatus:
 PdEventData = dict[str, Any]
 
 class PdEvent:
-    timestamp: float
+    timestamp: int
     data: PdEventData
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
@@ -200,7 +202,11 @@ class LogMetadata:
     @property
     def data_address(self) -> int: ...
     @property
-    def reserved_tail(self) -> list[int]: ...
+    def reserved_0x28(self) -> list[int]: ...
+    @property
+    def checksum(self) -> int: ...
+    @property
+    def checksum_matches(self) -> bool: ...
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
 
@@ -216,10 +222,10 @@ class LogicalPacket:
 Packet = dict[str, Any]
 RawPacket = dict[str, Any]
 
-def parse_packet(data: bytes) -> Packet: ...
-def parse_packet_with_graph_rate(data: bytes, rate_index: int) -> Packet: ...
+def parse_packet(data: bytes, firmware: str | None = None) -> Packet: ...
+def parse_packet_with_graph_rate(data: bytes, rate_index: int, firmware: str | None = None) -> Packet: ...
 def parse_raw_packet(data: bytes) -> RawPacket: ...
-def parse_raw_adc_data(data: bytes) -> AdcData: ...
+def parse_raw_adc_data(data: bytes, firmware: str | None = None) -> AdcData: ...
 def get_sample_rates() -> list[SampleRate]: ...
 def create_packet(packet_type: int, transaction_id: int, data: int) -> bytes: ...
 

@@ -7,7 +7,8 @@ use km003c_lib::uom::si::frequency::hertz;
 use km003c_lib::uom::si::power::watt;
 use km003c_lib::uom::si::thermodynamic_temperature::degree_celsius;
 use km003c_lib::{
-    GraphSampleRate, KM003C, device_elapsed_ms,
+    DeviceTime, KM003C, SampleRate,
+    adc::AdcReplyTail,
     packet::{Attribute, AttributeSet},
 };
 use std::time::Duration;
@@ -24,7 +25,7 @@ pub enum Command {
 pub struct StreamArgs {
     /// Sample rate in samples per second.
     #[arg(short, long, value_enum, default_value = "50")]
-    pub rate: SampleRate,
+    pub rate: RateArg,
     /// Capture duration in seconds.
     #[arg(short, long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(1..))]
     pub duration: u64,
@@ -34,7 +35,7 @@ pub struct StreamArgs {
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
-pub enum SampleRate {
+pub enum RateArg {
     #[value(name = "2")]
     Sps2,
     #[value(name = "10")]
@@ -45,13 +46,13 @@ pub enum SampleRate {
     Sps1000,
 }
 
-impl From<SampleRate> for GraphSampleRate {
-    fn from(rate: SampleRate) -> Self {
+impl From<RateArg> for SampleRate {
+    fn from(rate: RateArg) -> Self {
         match rate {
-            SampleRate::Sps2 => Self::Sps2,
-            SampleRate::Sps10 => Self::Sps10,
-            SampleRate::Sps50 => Self::Sps50,
-            SampleRate::Sps1000 => Self::Sps1000,
+            RateArg::Sps2 => Self::Sps2,
+            RateArg::Sps10 => Self::Sps10,
+            RateArg::Sps50 => Self::Sps50,
+            RateArg::Sps1000 => Self::Sps1000,
         }
     }
 }
@@ -90,20 +91,35 @@ pub async fn read(device: &mut KM003C) -> Result {
     println!("\n🔌 USB Data Lines:");
     println!("  D+:          {:>8.3} V", adc_data.vdp.get::<volt>());
     println!("  D-:          {:>8.3} V", adc_data.vdm.get::<volt>());
-    println!("  D+ avg:      {:>8.3} V", adc_data.vdp_average.get::<volt>());
-    println!("  D- avg:      {:>8.3} V", adc_data.vdm_average.get::<volt>());
+    if let AdcReplyTail::V1 {
+        vdp_average,
+        vdm_average,
+        ..
+    } = adc_data.tail
+    {
+        println!("  D+ avg:      {:>8.3} V", vdp_average.get::<volt>());
+        println!("  D- avg:      {:>8.3} V", vdm_average.get::<volt>());
+    }
 
     // USB-C CC lines
     println!("\n🔗 USB-C CC Lines:");
     println!("  CC1:         {:>8.3} V", adc_data.cc1.get::<volt>());
     println!("  CC2:         {:>8.3} V", adc_data.cc2.get::<volt>());
-    println!("  CC2 avg:     {:>8.3} V", adc_data.cc2_average.get::<volt>());
+    if let AdcReplyTail::V1 { cc2_average, .. } = adc_data.tail {
+        println!("  CC2 avg:     {:>8.3} V", cc2_average.get::<volt>());
+    }
 
     // Sample rate and internal voltage
     println!("\n⚙️  Device Info:");
-    match adc_data.sample_rate {
-        Some(rate) => println!("  Sample Rate: {rate}"),
-        None => println!("  Sample Rate: Unknown ({})", adc_data.sample_rate_raw),
+    println!("  Sample Rate: {}", adc_data.sample_rate);
+    if let AdcReplyTail::V2 {
+        i2c_0x19,
+        capacity_permille,
+        ..
+    } = adc_data.tail
+    {
+        println!("  I2C 0x19:    0x{i2c_0x19:02x} (likely the accelerometer)");
+        println!("  Capacity:    {capacity_permille} ‰ (likely a battery gauge)");
     }
     println!("  Internal VDD: {:>7.3} V", adc_data.internal_vdd.get::<volt>());
 
@@ -115,7 +131,7 @@ pub async fn read(device: &mut KM003C) -> Result {
 /// Delivery statistics on the device clock that stamps samples.
 #[derive(Debug, Default)]
 struct TimeStatistics {
-    previous_ms: Option<u32>,
+    previous: Option<DeviceTime>,
     intervals: u64,
     elapsed_ms: u64,
     missing_samples: u64,
@@ -132,15 +148,15 @@ enum Arrival {
 }
 
 impl TimeStatistics {
-    fn observe(&mut self, rate: GraphSampleRate, timestamp_ms: u32) -> Arrival {
-        let Some(previous_ms) = self.previous_ms else {
-            self.previous_ms = Some(timestamp_ms);
+    fn observe(&mut self, rate: SampleRate, timestamp: DeviceTime) -> Arrival {
+        let Some(previous) = self.previous else {
+            self.previous = Some(timestamp);
             return Arrival::New { missing: 0 };
         };
-        match device_elapsed_ms(previous_ms, timestamp_ms) {
+        match timestamp.since(previous) {
             Some(elapsed) if elapsed > 0 => {
-                let missing = rate.missing_samples(previous_ms, timestamp_ms);
-                self.previous_ms = Some(timestamp_ms);
+                let missing = rate.missing_samples(previous, timestamp);
+                self.previous = Some(timestamp);
                 self.intervals += 1;
                 self.elapsed_ms += u64::from(elapsed);
                 self.missing_samples += u64::from(missing);
@@ -148,8 +164,8 @@ impl TimeStatistics {
             }
             // The ring holds 64 samples, so a repeat lies at most that far
             // back; further back, the meter's clock started over.
-            None if previous_ms.wrapping_sub(timestamp_ms) > 64 * rate.step_ms() => {
-                self.previous_ms = Some(timestamp_ms);
+            None if previous.since(timestamp).is_some_and(|back| back > 64 * rate.step_ms()) => {
+                self.previous = Some(timestamp);
                 Arrival::New { missing: 0 }
             }
             _ => {
@@ -162,19 +178,18 @@ impl TimeStatistics {
     fn delivered_sample_rate(&self) -> Option<Frequency> {
         (self.elapsed_ms > 0).then(|| {
             Frequency::new::<hertz>(
-                self.intervals as f64 * GraphSampleRate::device_clock_frequency().get::<hertz>()
-                    / self.elapsed_ms as f64,
+                self.intervals as f64 * SampleRate::device_clock_frequency().get::<hertz>() / self.elapsed_ms as f64,
             )
         })
     }
 }
 
 pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
-    let rate = GraphSampleRate::from(args.rate);
+    let rate = SampleRate::from(args.rate);
     let print_interval = args.every.unwrap_or(match rate {
-        GraphSampleRate::Sps2 | GraphSampleRate::Sps10 => 1,
-        GraphSampleRate::Sps50 => 5,
-        GraphSampleRate::Sps1000 => 50,
+        SampleRate::Sps2 | SampleRate::Sps10 => 1,
+        SampleRate::Sps50 => 5,
+        SampleRate::Sps1000 => 50,
     });
     // Check authentication
     if !device.adcqueue_enabled() {
@@ -249,7 +264,7 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
 
                 if let Some((first, last)) = queue_data.time_range() {
                     tracing::debug!(
-                        "Packet {} - {} samples, {} ms..{} ms",
+                        "Packet {} - {} samples, {} to {}",
                         packet_count,
                         queue_data.samples.len(),
                         first,
@@ -258,13 +273,13 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
                 }
 
                 for sample in &queue_data.samples {
-                    match time_statistics.observe(rate, sample.timestamp_ms) {
+                    match time_statistics.observe(rate, sample.timestamp) {
                         Arrival::Repeat => {
-                            tracing::debug!("Dropping a repeated sample at {} ms", sample.timestamp_ms);
+                            tracing::debug!("Dropping a repeated sample at {}", sample.timestamp);
                             continue;
                         }
                         Arrival::New { missing } if missing > 0 => {
-                            tracing::warn!("{missing} samples missing before {} ms", sample.timestamp_ms);
+                            tracing::warn!("{missing} samples missing before {}", sample.timestamp);
                         }
                         Arrival::New { .. } => {}
                     }
@@ -274,7 +289,7 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
                     if (total_samples - 1) % print_interval == 0 {
                         println!(
                             "{:>10} {:>10.3} {:>10.3} {:>10.3} {:>8.3} {:>8.3} {:>8.3} {:>8.3}",
-                            sample.timestamp_ms,
+                            sample.timestamp.as_millis(),
                             sample.vbus.get::<volt>(),
                             sample.ibus.get::<ampere>(),
                             sample.power.get::<watt>(),
@@ -337,7 +352,7 @@ mod tests {
     fn rate_uses_the_device_clock() {
         let mut statistics = TimeStatistics::default();
         for time in [100, 120, 140] {
-            statistics.observe(GraphSampleRate::Sps50, time);
+            statistics.observe(SampleRate::Sps50, DeviceTime::from_millis(time));
         }
 
         assert_eq!(statistics.delivered_sample_rate().unwrap().get::<hertz>(), 50.0);
@@ -347,13 +362,16 @@ mod tests {
     #[test]
     fn rate_handles_the_counter_wrap_and_missing_samples() {
         let mut wrap = TimeStatistics::default();
-        wrap.observe(GraphSampleRate::Sps2, u32::MAX - 235);
-        wrap.observe(GraphSampleRate::Sps2, 264);
+        wrap.observe(SampleRate::Sps2, DeviceTime::from_millis(u32::MAX - 235));
+        wrap.observe(SampleRate::Sps2, DeviceTime::from_millis(264));
         assert_eq!(wrap.delivered_sample_rate().unwrap().get::<hertz>(), 2.0);
 
         let mut gap = TimeStatistics::default();
-        gap.observe(GraphSampleRate::Sps50, 100);
-        assert_eq!(gap.observe(GraphSampleRate::Sps50, 140), Arrival::New { missing: 1 });
+        gap.observe(SampleRate::Sps50, DeviceTime::from_millis(100));
+        assert_eq!(
+            gap.observe(SampleRate::Sps50, DeviceTime::from_millis(140)),
+            Arrival::New { missing: 1 }
+        );
         assert_eq!(gap.delivered_sample_rate().unwrap().get::<hertz>(), 25.0);
         assert_eq!(gap.missing_samples, 1);
     }
@@ -362,13 +380,16 @@ mod tests {
     fn repeats_are_reported_and_not_counted() {
         let mut statistics = TimeStatistics::default();
         for time in 1_000..=1_010 {
-            statistics.observe(GraphSampleRate::Sps1000, time);
+            statistics.observe(SampleRate::Sps1000, DeviceTime::from_millis(time));
         }
         for time in 995..=1_010 {
-            assert_eq!(statistics.observe(GraphSampleRate::Sps1000, time), Arrival::Repeat);
+            assert_eq!(
+                statistics.observe(SampleRate::Sps1000, DeviceTime::from_millis(time)),
+                Arrival::Repeat
+            );
         }
         assert_eq!(
-            statistics.observe(GraphSampleRate::Sps1000, 1_011),
+            statistics.observe(SampleRate::Sps1000, DeviceTime::from_millis(1_011)),
             Arrival::New { missing: 0 }
         );
         assert_eq!(statistics.repeats, 16);

@@ -1,8 +1,9 @@
 use crate::adc::{AdcDataRaw, AdcDataSimple};
-use crate::adcqueue::{AdcQueueData, AdcQueueRawData, GraphSampleRate};
+use crate::adcqueue::{AdcQueueData, AdcQueueRawData, SampleRate};
 use crate::auth::{self, AuthCredential, StreamingAuthResult};
 use crate::constants::*;
 use crate::error::KMError;
+use crate::firmware_version::ParseContext;
 use crate::offline::{LogMetadata, LogMetadataResponse};
 use crate::packet::{
     Attribute, AttributeSet, CtrlHeader, DataHeader, LogicalPacket, PacketType, RawPacket, StreamingAuthHeader,
@@ -44,7 +45,7 @@ pub enum Packet {
     /// 3=1000SPS) in the wire header, producing byte 2 values 0, 2, 4, and 6
     /// respectively. A header carrying an index outside that range parses as
     /// [`Packet::Generic`] rather than being coerced into a known rate.
-    StartGraph { rate: GraphSampleRate },
+    StartGraph { rate: SampleRate },
     /// Stop AdcQueue graph mode
     StopGraph,
     /// Accept response
@@ -158,21 +159,20 @@ impl Packet {
 impl TryFrom<RawPacket> for Packet {
     type Error = KMError;
 
+    /// Parse without context: the newest verified firmware layout, and
+    /// AdcQueue samples left raw.
     fn try_from(raw_packet: RawPacket) -> Result<Self, Self::Error> {
-        Self::from_raw(raw_packet, None)
+        Self::from_raw_with_context(raw_packet, ParseContext::default())
     }
 }
 
 impl Packet {
-    /// Parse a raw packet using the configured AdcQueue graph rate.
+    /// Parse a raw packet for a known firmware and AdcQueue rate.
     ///
-    /// Live device users should supply the rate used with `StartGraph` because
-    /// auxiliary AdcQueue voltage fields use rate-dependent units.
-    pub fn from_raw_with_graph_rate(raw_packet: RawPacket, rate: GraphSampleRate) -> Result<Self, KMError> {
-        Self::from_raw(raw_packet, Some(rate))
-    }
-
-    fn from_raw(raw_packet: RawPacket, graph_rate: Option<GraphSampleRate>) -> Result<Self, KMError> {
+    /// Live device users should supply both: the ADC reply's tail and PdTrace
+    /// depend on the firmware, and AdcQueue's auxiliary voltages on the rate
+    /// selected with StartGraph.
+    pub fn from_raw_with_context(raw_packet: RawPacket, context: ParseContext) -> Result<Self, KMError> {
         match raw_packet {
             RawPacket::Ctrl { header, payload } => {
                 let packet_type = PacketType::from_primitive(header.packet_type());
@@ -184,7 +184,7 @@ impl Packet {
                     }),
                     // An unknown rate index is preserved verbatim as a generic
                     // packet rather than coerced into one of the four rates.
-                    PacketType::StartGraph => match GraphSampleRate::try_from(attribute_set.raw()) {
+                    PacketType::StartGraph => match SampleRate::try_from(attribute_set.raw()) {
                         Ok(rate) => Ok(Packet::StartGraph { rate }),
                         Err(_) => Ok(Packet::Generic(RawPacket::Ctrl { header, payload })),
                     },
@@ -246,14 +246,14 @@ impl Packet {
 
                             let adc_data_raw = AdcDataRaw::ref_from_bytes(&lp.payload[..ADC_DATA_SIZE])
                                 .map_err(|_| KMError::InvalidPacket("Failed to parse ADC data".to_string()))?;
-                            let adc_data = AdcDataSimple::from(*adc_data_raw);
+                            let adc_data = AdcDataSimple::decode(*adc_data_raw, context.layout());
                             PayloadData::Adc(adc_data)
                         }
                         Attribute::AdcQueue => {
                             // Parse AdcQueue data (multiple 20-byte samples)
                             // Note: Extended header size field (typically 20) indicates size per sample,
                             // not total payload size. Actual payload contains N samples.
-                            if let Some(rate) = graph_rate {
+                            if let Some(rate) = context.graph_rate {
                                 PayloadData::AdcQueue(AdcQueueData::from_bytes_with_rate(lp.payload.as_ref(), rate)?)
                             } else {
                                 PayloadData::AdcQueueRaw(AdcQueueRawData::from_bytes(lp.payload.as_ref())?)
@@ -272,7 +272,7 @@ impl Packet {
                                 PayloadData::PdEvents(pd_events)
                             }
                         }
-                        Attribute::PdTrace => PayloadData::PdTrace(PdTrace::from_bytes(&lp.payload)?),
+                        Attribute::PdTrace => PayloadData::PdTrace(PdTrace::from_bytes(&lp.payload, context.layout())?),
                         Attribute::Settings => PayloadData::Settings(Settings::from_bytes(lp.payload.as_ref())?),
                         Attribute::LogMetadata => {
                             if lp.payload.is_empty() {

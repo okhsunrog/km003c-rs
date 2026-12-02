@@ -9,7 +9,6 @@
 use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::millivolt;
 use uom::si::power::microwatt;
-use uom::si::time::second;
 use usbpd::PowerRole;
 use usbpd::protocol_layer::message::Payload;
 use usbpd::protocol_layer::message::data::revision::RevisionDataObject;
@@ -139,15 +138,15 @@ impl PdLogger {
 
     pub fn log_event(&mut self, event: &PdEvent) -> PdLogEntry {
         match self.session.decode_event(event) {
-            DecodedPdEvent::Connect { timestamp, cc } => connection_entry(timestamp.get::<second>(), true, cc),
-            DecodedPdEvent::Disconnect { timestamp, cc } => connection_entry(timestamp.get::<second>(), false, cc),
+            DecodedPdEvent::Connect { timestamp, cc } => connection_entry(timestamp.as_seconds(), true, cc),
+            DecodedPdEvent::Disconnect { timestamp, cc } => connection_entry(timestamp.as_seconds(), false, cc),
             DecodedPdEvent::Link {
                 timestamp,
                 sent_by_meter,
                 event,
-            } => link_entry(timestamp.get::<second>(), sent_by_meter, event),
+            } => link_entry(timestamp.as_seconds(), sent_by_meter, event),
             DecodedPdEvent::UnknownStatus { timestamp, code, raw } => PdLogEntry {
-                timestamp_seconds: timestamp.get::<second>(),
+                timestamp_seconds: timestamp.as_seconds(),
                 category: PdLogCategory::Diagnostic,
                 sop: None,
                 sent_by_meter: false,
@@ -209,7 +208,7 @@ impl PdLogger {
         };
 
         PdLogEntry {
-            timestamp_seconds: decoded.timestamp.get::<second>(),
+            timestamp_seconds: decoded.timestamp.as_seconds(),
             category,
             sop: Some(decoded.sop),
             sent_by_meter: decoded.sent_by_meter,
@@ -302,7 +301,7 @@ fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
     };
 
     PdLogEntry {
-        timestamp_seconds: status.timestamp.get::<second>(),
+        timestamp_seconds: status.timestamp.as_seconds(),
         category: PdLogCategory::Extended,
         sop: Some(status.sop),
         sent_by_meter: false,
@@ -314,7 +313,7 @@ fn chunk_entry(status: PdChunkStatus) -> PdLogEntry {
 
 fn failure_entry(failure: PdDecodeFailure) -> PdLogEntry {
     PdLogEntry {
-        timestamp_seconds: failure.timestamp.get::<second>(),
+        timestamp_seconds: failure.timestamp.as_seconds(),
         category: PdLogCategory::Error,
         sop: Some(failure.sop),
         sent_by_meter: false,
@@ -775,12 +774,10 @@ fn format_capabilities(capabilities: &[PowerDataObject], title: &str) -> Vec<Str
 mod tests {
     use super::*;
     use crate::pd::PdEventData;
-    use uom::si::f64::Time;
-    use uom::si::time::millisecond;
 
-    fn message(timestamp_ms: f64, wire_hex: &str) -> PdEvent {
+    fn message(timestamp_ms: u32, wire_hex: &str) -> PdEvent {
         PdEvent {
-            timestamp: Time::new::<millisecond>(timestamp_ms),
+            timestamp: crate::DeviceTime::from_millis(timestamp_ms),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
@@ -795,7 +792,7 @@ mod tests {
 
     #[test]
     fn source_capabilities_list_their_pdos() {
-        let entry = PdLogger::new().log_event(&message(1_500.0, SOURCE_CAPS));
+        let entry = PdLogger::new().log_event(&message(1_500, SOURCE_CAPS));
 
         assert_eq!(entry.category, PdLogCategory::SourceCaps);
         assert_eq!(entry.title, "Source_Capabilities");
@@ -811,8 +808,8 @@ mod tests {
     #[test]
     fn a_request_names_the_pdo_it_selects() {
         let mut logger = PdLogger::new();
-        logger.log_event(&message(0.0, SOURCE_CAPS));
-        let entry = logger.log_event(&message(10.0, REQUEST));
+        logger.log_event(&message(0, SOURCE_CAPS));
+        let entry = logger.log_event(&message(10, REQUEST));
 
         assert_eq!(entry.category, PdLogCategory::Request);
         assert_eq!(entry.title, "Request");
@@ -825,7 +822,7 @@ mod tests {
     #[test]
     fn connection_events_have_no_sop() {
         let entry = PdLogger::new().log_event(&PdEvent {
-            timestamp: Time::new::<millisecond>(2_000.0),
+            timestamp: crate::DeviceTime::from_millis(2_000),
             sent_by_meter: false,
             data: PdEventData::Connect { cc: CcLine::Cc2 },
         });
@@ -844,15 +841,15 @@ mod tests {
         bytes.extend(raw);
         let stream = crate::pd::PdEventStream::from_bytes(bytes.into()).unwrap();
         assert!(matches!(&stream.events[0].data, PdEventData::UnknownStatus { code: 2, raw: saved } if saved == &raw));
-        assert_eq!(stream.events[0].timestamp.get::<millisecond>(), 4660.0);
+        assert_eq!(stream.events[0].timestamp.as_millis(), 4660);
         let mut logger = PdLogger::new();
-        logger.log_event(&message(0.0, SOURCE_CAPS));
+        logger.log_event(&message(0, SOURCE_CAPS));
         let entry = logger.log_event(&stream.events[0]);
         assert_eq!(entry.category, PdLogCategory::Diagnostic);
         assert!(entry.details[1].contains("45, 34, 12, 00, 00, 02"));
-        let request = logger.log_event(&message(5_000.0, REQUEST));
+        let request = logger.log_event(&message(5_000, REQUEST));
         assert!(request.details[0].contains("Fixed 9V"));
-        assert_eq!(logger.log_event(&message(6_000.0, "")).category, PdLogCategory::Error);
+        assert_eq!(logger.log_event(&message(6_000, "")).category, PdLogCategory::Error);
         for (code, category) in [
             (0x21, PdLogCategory::Connect),
             (0x11, PdLogCategory::Connect),
@@ -868,7 +865,7 @@ mod tests {
 
     #[test]
     fn good_crc_is_recognised() {
-        let entry = PdLogger::new().log_event(&message(0.0, "4102"));
+        let entry = PdLogger::new().log_event(&message(0, "4102"));
         assert!(entry.is_good_crc());
     }
 
@@ -886,7 +883,7 @@ mod tests {
 
     #[test]
     fn a_cable_identity_ack_is_described() {
-        let entry = PdLogger::new().log_event(&on_sop_prime(message(3_000.0, CABLE_IDENTITY_ACK)));
+        let entry = PdLogger::new().log_event(&on_sop_prime(message(3_000, CABLE_IDENTITY_ACK)));
 
         assert_eq!(entry.title, "Vendor_Defined");
         assert_eq!(entry.sop, Some(1));
@@ -908,7 +905,7 @@ mod tests {
 
     #[test]
     fn a_discover_identity_request_is_described() {
-        let entry = PdLogger::new().log_event(&on_sop_prime(message(2_990.0, DISCOVER_IDENTITY_REQUEST)));
+        let entry = PdLogger::new().log_event(&on_sop_prime(message(2_990, DISCOVER_IDENTITY_REQUEST)));
         assert_eq!(entry.header.as_deref(), Some("ID=0, from port"));
         assert_eq!(entry.details, ["Discover Identity REQ, PD SID, SVDM 2.0"]);
     }
@@ -916,7 +913,7 @@ mod tests {
     #[test]
     fn a_displayport_attention_is_described() {
         // An Attention from a DisplayPort partner on SOP carrying a status VDO.
-        let entry = PdLogger::new().log_event(&message(0.0, "4f2406a101ff9a000000"));
+        let entry = PdLogger::new().log_event(&message(0, "4f2406a101ff9a000000"));
         assert_eq!(
             entry.details,
             [
@@ -937,7 +934,7 @@ mod tests {
             "86960280_0000",
             "87a70580_0f0600_0000",
         ]
-        .map(|wire| logger.log_event(&on_sop_prime(message(0.0, &wire.replace('_', "")))));
+        .map(|wire| logger.log_event(&on_sop_prime(message(0, &wire.replace('_', "")))));
 
         assert_eq!(entries[0].title, "Get_Manufacturer_Info");
         assert_eq!(entries[0].details, ["Manufacturer info of battery 1"]);
@@ -951,11 +948,11 @@ mod tests {
     #[test]
     fn charger_status_messages_are_described() {
         let mut logger = PdLogger::new();
-        let revision = logger.log_event(&message(0.0, "ac1100001132"));
+        let revision = logger.log_event(&message(0, "ac1100001132"));
         assert_eq!(revision.title, "Revision");
         assert_eq!(revision.details, ["USB PD Revision 3.2, Version 1.1"]);
 
-        let pps = logger.log_event(&message(0.0, "8c910480fa003c0a"));
+        let pps = logger.log_event(&message(0, "8c910480fa003c0a"));
         assert_eq!(pps.title, "PPS_Status");
         assert_eq!(
             pps.details,
@@ -963,14 +960,14 @@ mod tests {
         );
 
         // Status from a port: 45 °C, AC power, an OVP event.
-        let status = logger.log_event(&message(0.0, "82910780_2d06000802000b"));
+        let status = logger.log_event(&message(0, "82910780_2d06000802000b"));
         assert_eq!(status.title, "Status");
         assert_eq!(
             status.details,
             ["Status: internal temperature 45 °C, temperature normal, AC power, OVP event"]
         );
         // The same message type from a cable plug carries two bytes.
-        let plug = logger.log_event(&on_sop_prime(message(0.0, "82910280_3c01")));
+        let plug = logger.log_event(&on_sop_prime(message(0, "82910280_3c01")));
         assert_eq!(
             plug.details,
             ["Cable plug: internal temperature 60 °C, thermal shutdown"]
@@ -983,7 +980,7 @@ mod tests {
         scedb[12] = 0b011;
         scedb[23] = 100;
         let wire = format!("81{:02x}1980{}", 0x90 | 7, hex::encode(&scedb));
-        let caps = logger.log_event(&message(0.0, &wire));
+        let caps = logger.log_event(&message(0, &wire));
         assert_eq!(caps.title, "Source_Capabilities_Extended");
         assert_eq!(
             caps.details,

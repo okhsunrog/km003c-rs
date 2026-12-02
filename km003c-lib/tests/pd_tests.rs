@@ -2,7 +2,6 @@ use bytes::Bytes;
 use km003c_lib::{CcLine, Packet, PayloadData, PdEventData, PdEventStream, RawPacket};
 use uom::si::electric_current::milliampere;
 use uom::si::electric_potential::volt;
-use uom::si::time::millisecond;
 
 #[cfg(feature = "usbpd")]
 use km003c_lib::usbpd::protocol_layer::message::Payload;
@@ -20,8 +19,8 @@ fn parse_pd_events(frame: &str) -> km003c_lib::PdEventStream {
     Packet::try_from(raw).unwrap().get_pd_events().unwrap().clone()
 }
 
-fn assert_milliseconds(timestamp: uom::si::f64::Time, expected: f64) {
-    assert!((timestamp.get::<millisecond>() - expected).abs() < 1e-6);
+fn assert_milliseconds(timestamp: km003c_lib::DeviceTime, expected: u32) {
+    assert_eq!(timestamp.as_millis(), expected);
 }
 
 fn parse_pd_status(frame: &str) -> km003c_lib::PdStatus {
@@ -34,7 +33,7 @@ fn parses_recorded_standalone_pd_status_timestamp() {
     // Source: usb_master_dataset.parquet, orig_with_pd.13, frame 150.
     let status = parse_pd_status("411c820010000003d6e7120003000000a50c7d00");
 
-    assert_milliseconds(status.timestamp, 1_238_998.0);
+    assert_milliseconds(status.timestamp, 1_238_998);
     assert_eq!(status.ibus.get::<milliampere>(), 0.0);
 }
 
@@ -56,7 +55,7 @@ fn parses_recorded_chained_pd_status_timestamp() {
         })
         .unwrap();
 
-    assert_milliseconds(status.timestamp, 1_239_158.0);
+    assert_milliseconds(status.timestamp, 1_239_158);
     assert_eq!(status.ibus.get::<milliampere>(), 0.0);
 }
 
@@ -66,7 +65,7 @@ fn parses_recorded_pd_message_stream() {
     let frame = "41a90205100000168bfa1200de130000750602009f80fa120000a1632c9101082cd102002cc103002cb10400454106003c21dcc08781fa12000041028b85fa1200008210dc7003238786fa1200002101878afa120000a305878afa1200004104";
     let stream = parse_pd_events(frame);
 
-    assert_milliseconds(stream.preamble.timestamp, 1_243_787.0);
+    assert_milliseconds(stream.preamble.timestamp, 1_243_787);
     assert_eq!(stream.preamble.vbus.get::<volt>(), 5.086);
     assert_eq!(stream.events.len(), 6);
 
@@ -80,7 +79,7 @@ fn parses_recorded_pd_message_stream() {
     ];
 
     for (event, (timestamp, wire_hex)) in stream.events.iter().zip(expected) {
-        assert_milliseconds(event.timestamp, f64::from(timestamp));
+        assert_milliseconds(event.timestamp, timestamp);
         assert_eq!(
             event.data,
             PdEventData::PdMessage {
@@ -98,9 +97,9 @@ fn connection_events_on_cc1_carry_code_1x() {
     let connect = parse_pd_events("419dc20010008004def81200000000007406020045d4f8120011");
     let disconnect = parse_pd_events("413bc20010008004eb0d1300f1130000a80c7f0045cc0d130012");
 
-    assert_milliseconds(connect.events[0].timestamp, 1_243_348.0);
+    assert_milliseconds(connect.events[0].timestamp, 1_243_348);
     assert_eq!(connect.events[0].data, PdEventData::Connect { cc: CcLine::Cc1 });
-    assert_milliseconds(disconnect.events[0].timestamp, 1_248_716.0);
+    assert_milliseconds(disconnect.events[0].timestamp, 1_248_716);
     assert_eq!(disconnect.events[0].data, PdEventData::Disconnect { cc: CcLine::Cc1 });
 }
 
@@ -109,7 +108,7 @@ fn connection_events_on_cc2_carry_code_2x() {
     // Source: usb_master_dataset.parquet, pd_epr0.9, frame 887; CC2 at 1568 mV.
     let connect = parse_pd_events("4194c20010008004fba90100030000000000200645efa9010021");
 
-    assert_milliseconds(connect.events[0].timestamp, 109_039.0);
+    assert_milliseconds(connect.events[0].timestamp, 109_039);
     assert_eq!(connect.events[0].data, PdEventData::Connect { cc: CcLine::Cc2 });
 }
 
@@ -121,8 +120,8 @@ fn status_records_carry_a_full_32_bit_timestamp() {
     let bytes = hex::decode("b838030200000000bb06000045b638030211").unwrap();
     let stream = PdEventStream::from_bytes(bytes.into()).unwrap();
 
-    assert_milliseconds(stream.preamble.timestamp, 33_765_560.0);
-    assert_milliseconds(stream.events[0].timestamp, 33_765_558.0);
+    assert_milliseconds(stream.preamble.timestamp, 33_765_560);
+    assert_milliseconds(stream.events[0].timestamp, 33_765_558);
     assert_eq!(stream.events[0].data, PdEventData::Connect { cc: CcLine::Cc1 });
 }
 
@@ -133,7 +132,7 @@ fn status_records_without_the_0x40_flag_are_still_status_records() {
     bytes.extend([0x05, 0x10, 0x27, 0x00, 0x00, 0x22]);
     let stream = PdEventStream::from_bytes(bytes.into()).unwrap();
 
-    assert_milliseconds(stream.events[0].timestamp, 10_000.0);
+    assert_milliseconds(stream.events[0].timestamp, 10_000);
     assert_eq!(stream.events[0].data, PdEventData::Disconnect { cc: CcLine::Cc2 });
 }
 
@@ -195,7 +194,7 @@ fn connection_events_reset_semantic_decoder_state() {
     assert!(decoder.source_capabilities().is_some());
 
     let connect = PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(1_250_000.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(1_250_000),
         sent_by_meter: false,
         data: PdEventData::Connect { cc: CcLine::Cc1 },
     };
@@ -205,7 +204,7 @@ fn connection_events_reset_semantic_decoder_state() {
     decoder.decode_event(&stream.events[0]);
     assert!(decoder.source_capabilities().is_some());
     let disconnect = PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(1_250_001.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(1_250_001),
         sent_by_meter: false,
         data: PdEventData::Disconnect { cc: CcLine::Cc1 },
     };
@@ -232,7 +231,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
     let mut decoder = PdSessionDecoder::new();
 
     let first = PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(1.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(1),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
@@ -251,7 +250,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
     );
 
     let second = PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(2.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(2),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
@@ -271,7 +270,7 @@ fn assembles_recorded_chunked_epr_source_capabilities() {
 #[test]
 fn reports_short_wire_messages_without_panicking() {
     let event = PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(1.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(1),
         sent_by_meter: false,
         data: PdEventData::PdMessage {
             sop: 0,
@@ -381,7 +380,7 @@ fn parses_link_status_records() {
             (true, &PdEventData::Disconnect { cc: CcLine::Cc2 }),
         ]
     );
-    assert_milliseconds(stream.events[7].timestamp, 54_341.0);
+    assert_milliseconds(stream.events[7].timestamp, 54_341);
     for event in [
         PdLinkEvent::HardReset,
         PdLinkEvent::CableReset,
@@ -401,7 +400,7 @@ fn hard_reset_clears_the_contract_but_cable_reset_does_not() {
         "41a90205100000168bfa1200de130000750602009f80fa120000a1632c9101082cd102002cc103002cb10400454106003c21dcc08781fa12000041028b85fa1200008210dc7003238786fa1200002101878afa120000a305878afa1200004104",
     );
     let link = |event| PdEvent {
-        timestamp: uom::si::f64::Time::new::<millisecond>(1_250_000.0),
+        timestamp: km003c_lib::DeviceTime::from_millis(1_250_000),
         sent_by_meter: false,
         data: PdEventData::Link(event),
     };

@@ -3,7 +3,7 @@
 mod common;
 
 use common::*;
-use km003c_lib::{AdcQueueData, GraphSampleRate};
+use km003c_lib::{AdcQueueData, SampleRate};
 
 #[test]
 fn test_rawpacket_to_bytes_ctrl() {
@@ -78,10 +78,10 @@ fn pd_monitor_commands_round_trip_through_the_parser() {
 #[test]
 fn start_graph_round_trips_every_documented_rate() {
     for rate in [
-        GraphSampleRate::Sps2,
-        GraphSampleRate::Sps10,
-        GraphSampleRate::Sps50,
-        GraphSampleRate::Sps1000,
+        SampleRate::Sps2,
+        SampleRate::Sps10,
+        SampleRate::Sps50,
+        SampleRate::Sps1000,
     ] {
         let bytes = Bytes::from(Packet::StartGraph { rate }.to_raw_packet(7).unwrap());
         let parsed = Packet::try_from(RawPacket::try_from(bytes).unwrap()).unwrap();
@@ -106,7 +106,7 @@ fn start_graph_with_an_unknown_rate_index_stays_generic() {
 fn test_unsupported_semantic_payload_is_not_silently_dropped() {
     let packet = Packet::DataResponse {
         payloads: vec![PayloadData::AdcQueue(AdcQueueData {
-            rate: GraphSampleRate::Sps50,
+            rate: SampleRate::Sps50,
             samples: Vec::new(),
         })],
     };
@@ -134,22 +134,25 @@ fn semantic_adc_response_uses_recorded_header_encoding() {
 }
 
 #[test]
-fn adc_rate_lives_in_the_low_bits_of_the_cc2_average() {
-    // Payload bytes 36-37 are a status word; bytes 38-39 hold the CC2 average
-    // in millivolts with the AdcQueue rate index in their low two bits.
+fn adc_rate_lives_in_the_low_bits_of_the_cc2_average_on_firmware_1() {
+    // Payload bytes 36-37 are a constant; on firmware 1.x bytes 38-39 hold the
+    // CC2 average in millivolts with the AdcQueue rate index in their low bits.
     let mut recorded = REAL_ADC_RESPONSE.to_vec();
     recorded[8 + 36] = 0xfe;
-    let cc2_with_rate = u16::from_le_bytes([recorded[8 + 38], recorded[8 + 39]]) & !0b11 | 0b10;
+    let cc2_with_rate = 0x0ab4_u16 | 0b10;
     recorded[8 + 38..8 + 40].copy_from_slice(&cc2_with_rate.to_le_bytes());
 
-    let packet = Packet::try_from(RawPacket::try_from(Bytes::from(recorded.clone())).unwrap()).unwrap();
+    let raw = RawPacket::try_from(Bytes::from(recorded.clone())).unwrap();
+    let packet = Packet::from_raw_with_context(raw, firmware_1_9_9()).unwrap();
     let adc = packet.get_adc().unwrap();
-    assert_eq!(adc.sample_rate, Some(km003c_lib::adc::SampleRate::Sps50));
-    assert_eq!(adc.sample_rate_raw, 2);
+    assert_eq!(adc.sample_rate, km003c_lib::SampleRate::Sps50);
     assert_eq!(adc.reserved_36 & 0xff, 0xfe);
+    let km003c_lib::adc::AdcReplyTail::V1 { cc2_average, .. } = adc.tail else {
+        panic!("expected the 1.x tail");
+    };
     assert_eq!(
-        adc.cc2_average.get::<uom::si::electric_potential::millivolt>(),
-        f64::from(cc2_with_rate & !0b11)
+        cc2_average.get::<uom::si::electric_potential::millivolt>(),
+        f64::from(0x0ab4)
     );
 
     let serialized = Bytes::from(packet.to_raw_packet(0).unwrap());

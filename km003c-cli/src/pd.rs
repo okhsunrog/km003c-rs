@@ -10,7 +10,6 @@ use km003c_lib::pd_log::{describe_extended, describe_revision, format_header, me
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::power::watt;
-use km003c_lib::uom::si::time::millisecond;
 use km003c_lib::usbpd::protocol_layer::message::Payload;
 use km003c_lib::usbpd::protocol_layer::message::data::source_capabilities::{
     Augmented, PowerDataObject, SourceCapabilities,
@@ -19,13 +18,12 @@ use km003c_lib::usbpd::protocol_layer::message::data::{self, Data};
 use km003c_lib::usbpd::protocol_layer::message::extended::Extended;
 use km003c_lib::usbpd::protocol_layer::message::header::MessageType;
 use km003c_lib::{
-    DecodedPdEvent, DecodedPdMessage, GraphSampleRate, KM003C, MeasurementAccumulator, MeasurementSample, Packet,
-    PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder,
+    DecodedPdEvent, DecodedPdMessage, DeviceTime, KM003C, MeasurementAccumulator, MeasurementSample, Packet,
+    PdChunkState, PdChunkStatus, PdDecodeFailure, PdSessionDecoder, SampleRate,
 };
 
 use crate::Result;
-use crate::adc::SampleRate;
-use km003c_lib::uom::si::time::second;
+use crate::adc::RateArg;
 use km003c_lib::{PdTraceProtocolEvent, PdTraceStateEvent};
 
 #[derive(Debug, Subcommand)]
@@ -49,7 +47,7 @@ pub struct CaptureArgs {
     pub adc: bool,
     /// ADC samples per second (default: 50); requires --adc.
     #[arg(long, value_enum, requires = "adc")]
-    pub rate: Option<SampleRate>,
+    pub rate: Option<RateArg>,
     /// Print every N-th ADC sample; all accepted samples are saved to CSV.
     #[arg(long, requires = "adc", value_parser = clap::value_parser!(u64).range(1..))]
     pub every: Option<u64>,
@@ -69,7 +67,7 @@ pub struct TraceArgs {
 }
 
 pub async fn capture(device: &mut KM003C, args: CaptureArgs) -> Result {
-    let rate = GraphSampleRate::from(args.rate.unwrap_or(SampleRate::Sps50));
+    let rate = SampleRate::from(args.rate.unwrap_or(RateArg::Sps50));
     if args.adc && !device.adcqueue_enabled() {
         return Err("Authentication failed - AdcQueue not enabled".into());
     }
@@ -117,7 +115,7 @@ pub async fn capture(device: &mut KM003C, args: CaptureArgs) -> Result {
                         if args.raw
                             && let PdEventData::PdMessage { wire_data, .. } = &event.data
                         {
-                            print_raw(event.timestamp.get::<millisecond>(), wire_data);
+                            print_raw(event.timestamp, wire_data);
                         }
 
                         let decoded = decoder.decode_event(event);
@@ -157,7 +155,7 @@ fn capture_mask(adc: bool) -> AttributeSet {
 }
 
 struct AdcCapture {
-    rate: GraphSampleRate,
+    rate: SampleRate,
     every: u64,
     csv: Option<BufWriter<File>>,
     measurements: MeasurementAccumulator,
@@ -169,7 +167,7 @@ struct AdcCapture {
 }
 
 impl AdcCapture {
-    fn new(args: &CaptureArgs, rate: GraphSampleRate) -> Result<Self> {
+    fn new(args: &CaptureArgs, rate: SampleRate) -> Result<Self> {
         let mut csv = args
             .adc_output
             .as_ref()
@@ -184,9 +182,9 @@ impl AdcCapture {
         Ok(Self {
             rate,
             every: args.every.unwrap_or(match rate {
-                GraphSampleRate::Sps2 | GraphSampleRate::Sps10 => 1,
-                GraphSampleRate::Sps50 => 5,
-                GraphSampleRate::Sps1000 => 100,
+                SampleRate::Sps2 | SampleRate::Sps10 => 1,
+                SampleRate::Sps50 => 5,
+                SampleRate::Sps1000 => 100,
             }),
             csv,
             measurements: MeasurementAccumulator::default(),
@@ -217,7 +215,7 @@ impl AdcCapture {
                     println!(
                         "[capture +{capture_s:.3}s] ADC +{:.3}s t={}ms VBUS={voltage:.3}V IBUS={:.3}A CC1={:.3}V CC2={:.3}V missing={}",
                         sample.elapsed_seconds(),
-                        sample.timestamp_ms,
+                        sample.timestamp.as_millis(),
                         sample.ibus_ua as f64 / 1e6,
                         sample.cc1_uv as f64 / 1e6,
                         sample.cc2_uv as f64 / 1e6,
@@ -252,7 +250,7 @@ fn write_adc_row(output: &mut impl Write, capture_s: f64, sample: MeasurementSam
         output,
         "{capture_s:.6},{},{},{},{},{},{},{},{},{},{}",
         sample.elapsed_us,
-        sample.timestamp_ms,
+        sample.timestamp.as_millis(),
         sample.vbus_uv,
         sample.ibus_ua,
         sample.power_uw,
@@ -264,8 +262,8 @@ fn write_adc_row(output: &mut impl Write, capture_s: f64, sample: MeasurementSam
     )
 }
 
-fn print_raw(timestamp_ms: f64, wire_data: &[u8]) {
-    print!("[{:>8.3}s] RAW[{}]: ", timestamp_ms / 1000.0, wire_data.len());
+fn print_raw(timestamp: DeviceTime, wire_data: &[u8]) {
+    print!("[{:>8.3}s] RAW[{}]: ", timestamp.as_seconds(), wire_data.len());
     for (index, byte) in wire_data.iter().enumerate() {
         if index > 0 && index % 16 == 0 {
             print!("\n                     ");
@@ -278,16 +276,10 @@ fn print_raw(timestamp_ms: f64, wire_data: &[u8]) {
 fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabilities>) {
     match decoded {
         DecodedPdEvent::Connect { timestamp, cc } => {
-            println!(
-                "[{:>8.3}s] ** CONNECT ({cc}) **",
-                timestamp.get::<millisecond>() / 1000.0
-            );
+            println!("[{:>8.3}s] ** CONNECT ({cc}) **", timestamp.as_seconds());
         }
         DecodedPdEvent::Disconnect { timestamp, cc } => {
-            println!(
-                "[{:>8.3}s] ** DISCONNECT ({cc}) **",
-                timestamp.get::<millisecond>() / 1000.0
-            );
+            println!("[{:>8.3}s] ** DISCONNECT ({cc}) **", timestamp.as_seconds());
         }
         DecodedPdEvent::Link {
             timestamp,
@@ -301,14 +293,14 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
             };
             println!(
                 "[{:>8.3}s] ** {} **{origin}",
-                timestamp.get::<millisecond>() / 1000.0,
+                timestamp.as_seconds(),
                 event.title().to_uppercase()
             );
         }
         DecodedPdEvent::UnknownStatus { timestamp, code, raw } => {
             println!(
                 "[{:>8.3}s] Unknown status record 0x{code:02X}: {raw:02X?}",
-                timestamp.get::<millisecond>() / 1000.0
+                timestamp.as_seconds()
             );
         }
         DecodedPdEvent::Message(message) => print_message(message, source_caps),
@@ -321,7 +313,7 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
     let message = &decoded.message;
     println!(
         "[{:>8.3}s] SOP{}{}: {:<20} ({})",
-        decoded.timestamp.get::<millisecond>() / 1000.0,
+        decoded.timestamp.as_seconds(),
         decoded.sop,
         if decoded.sent_by_meter { " (sent by meter)" } else { "" },
         message_type_name(message.header.message_type()),
@@ -368,7 +360,7 @@ fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabili
 }
 
 fn print_chunk_status(status: PdChunkStatus) {
-    let timestamp = status.timestamp.get::<millisecond>() / 1000.0;
+    let timestamp = status.timestamp.as_seconds();
     let message_type = message_type_name(MessageType::Extended(status.message_type));
     match status.state {
         PdChunkState::Request { chunk_number } => println!(
@@ -399,7 +391,7 @@ fn print_chunk_status(status: PdChunkStatus) {
 fn print_failure(failure: &PdDecodeFailure) {
     println!(
         "[{:>8.3}s] SOP{}: Failed to parse: {} (Hex: {:02X?})",
-        failure.timestamp.get::<millisecond>() / 1000.0,
+        failure.timestamp.as_seconds(),
         failure.sop,
         failure.error,
         failure.wire_data
@@ -591,10 +583,10 @@ pub async fn trace(device: &mut KM003C, args: TraceArgs) -> Result {
 fn print_state_events(events: &[PdTraceStateEvent]) {
     for event in events {
         println!(
-            "  state    {:?} (0x{:02x}) uptime={:.0}s",
+            "  state    {:?} (0x{:02x}) uptime={:.3}s",
             event.state,
             u8::from(event.state),
-            event.timestamp.get::<second>()
+            event.timestamp.as_seconds()
         );
     }
 }
@@ -602,10 +594,10 @@ fn print_state_events(events: &[PdTraceStateEvent]) {
 fn print_protocol_events(events: &[PdTraceProtocolEvent]) {
     for event in events {
         println!(
-            "  protocol {:?} (0x{:02x}) uptime={:.0}s",
+            "  protocol {:?} (0x{:02x}) uptime={:.3}s",
             event.kind,
-            u8::from(event.kind),
-            event.timestamp.get::<second>()
+            event.code,
+            event.timestamp.as_seconds()
         );
     }
 }
@@ -626,12 +618,12 @@ mod tests {
             every: Some(100),
             adc_output: None,
         };
-        let mut capture = AdcCapture::new(&args, GraphSampleRate::Sps50).unwrap();
+        let mut capture = AdcCapture::new(&args, SampleRate::Sps50).unwrap();
         let sample = |timestamp_ms| {
             let vbus = ElectricPotential::new::<volt>(5.125);
             let ibus = ElectricCurrent::new::<ampere>(-0.015);
             AdcQueueSample {
-                timestamp_ms,
+                timestamp: DeviceTime::from_millis(timestamp_ms),
                 vbus,
                 ibus,
                 power: vbus * ibus,
@@ -643,7 +635,7 @@ mod tests {
         };
         let packet = Packet::DataResponse {
             payloads: vec![PayloadData::AdcQueue(AdcQueueData {
-                rate: GraphSampleRate::Sps50,
+                rate: SampleRate::Sps50,
                 samples: vec![sample(65520), sample(4), sample(44), sample(44)],
             })],
         };
@@ -654,7 +646,7 @@ mod tests {
         assert!(!capture_mask(false).contains(Attribute::AdcQueue));
 
         let mut accumulator = MeasurementAccumulator::default();
-        let measured = accumulator.push(sample(1), GraphSampleRate::Sps50).unwrap();
+        let measured = accumulator.push(sample(1), SampleRate::Sps50).unwrap();
         let mut row = Vec::new();
         write_adc_row(&mut row, 1.5, measured).unwrap();
         assert_eq!(
@@ -674,6 +666,6 @@ mod tests {
             every: None,
             adc_output: Some(path),
         };
-        assert!(AdcCapture::new(&args, GraphSampleRate::Sps50).is_err());
+        assert!(AdcCapture::new(&args, SampleRate::Sps50).is_err());
     }
 }

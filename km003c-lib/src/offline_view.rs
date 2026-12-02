@@ -145,7 +145,8 @@ pub(crate) fn captured_test_view() -> OfflineRecordingView {
                 final_charge: ElectricCharge::new::<microampere_hour>(-810_335.0),
                 final_energy: Energy::new::<microwatt_hour>(-5_747_232.0),
                 data_offset: 0,
-                reserved_tail: [0; 8],
+                reserved_0x28: [0; 4],
+                checksum: 0,
             },
             &bytes,
         )
