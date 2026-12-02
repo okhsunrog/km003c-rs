@@ -21,7 +21,12 @@ env:
   # the default profile.
   CARGO_PROFILE_DEV_DEBUG: 0
 
-# Every job pins 1.99.1, the toolchain rust-toolchain.toml selects anyway.
+# Every job pins 1.99.1, the toolchain rust-toolchain.toml selects anyway, and
+# removes the runner image's stable before rust-cache runs: rust-cache hashes
+# every installed toolchain into its key, and the image's stable (1.100.0 or
+# 1.100.1, depending on which image a runner has) changed the key and missed
+# the cache.
+#
 # Caches are written only from main: the repository cache limit is 10 GB, and
 # pull request caches pushed the main caches out. Pull requests restore the
 # main caches.
@@ -38,6 +43,9 @@ jobs:
         with:
           toolchain: 1.99.1
           components: clippy, rustfmt
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -61,6 +69,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -84,6 +95,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -101,6 +115,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: rust-1.99.1
@@ -124,6 +141,9 @@ jobs:
       - uses: astral-sh/setup-uv@v9.0.0
         with:
           python-version: "3.13"
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: km003c-slint -> target
@@ -164,6 +184,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
@@ -179,6 +202,9 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -199,6 +225,9 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: wasm32-unknown-unknown
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
           key: wasm-egui
