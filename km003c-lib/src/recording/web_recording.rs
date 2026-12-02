@@ -1,26 +1,12 @@
 //! Browser recording: bounded memory, cooperative encoding, browser download.
 use super::row::{RecordingOrigin, RecordingRow};
-use super::{RecordingFormat, RecordingMetadata, RecordingSummary};
+use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::MeasurementSample;
 use std::path::{Path, PathBuf};
+
 use tokio::sync::mpsc;
 
 const MAX_ROWS: usize = 128 * 1024 * 1024 / std::mem::size_of::<RecordingRow>();
-
-#[derive(Debug, thiserror::Error)]
-#[error("{0}")]
-pub struct RecordingError(pub String);
-
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum RecordingEvent {
-    Finished(RecordingSummary),
-    Interrupted(RecordingSummary, RecordingError),
-    Failed {
-        error: RecordingError,
-        journal: Option<PathBuf>,
-    },
-}
 
 /// A browser capture held in memory until it is downloaded.
 pub struct Recorder {
@@ -31,7 +17,7 @@ pub struct Recorder {
     metadata: RecordingMetadata,
     finishing: bool,
     event_rx: Option<mpsc::UnboundedReceiver<RecordingEvent>>,
-    interrupted: Option<String>,
+    interrupted: Option<RecordingError>,
     unload_guard: Option<crate::runtime::UnloadGuard>,
 }
 
@@ -69,10 +55,9 @@ impl Recorder {
             return Ok(());
         }
         if self.data.len().saturating_add(samples.len()) > MAX_ROWS {
-            let message = "Browser recording memory limit reached; saving collected samples".to_string();
-            self.interrupted = Some(message.clone());
+            self.interrupted = Some(RecordingError::MemoryLimit);
             self.request_finish();
-            return Err(RecordingError(message));
+            return Err(RecordingError::MemoryLimit);
         }
         for sample in samples {
             let row = RecordingRow::from_sample(*sample, self.origin, self.summary.rows);
@@ -105,11 +90,11 @@ impl Recorder {
             let _unload_guard = unload_guard;
             let event = match super::web_export::save_live(&summary.path, format, metadata, &rows).await {
                 Ok(()) => match interrupted {
-                    Some(reason) => RecordingEvent::Interrupted(summary, RecordingError(reason)),
+                    Some(reason) => RecordingEvent::Interrupted(summary, reason),
                     None => RecordingEvent::Finished(summary),
                 },
                 Err(error) => RecordingEvent::Failed {
-                    error: RecordingError(error),
+                    error: RecordingError::Browser(error),
                     journal: None,
                 },
             };

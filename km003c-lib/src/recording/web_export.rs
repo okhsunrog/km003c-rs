@@ -1,6 +1,9 @@
-//! Cooperative single-thread browser export. The 22-column desktop schema is retained.
+//! Cooperative single-thread browser export in the desktop recording schema.
+#[cfg(target_arch = "wasm32")]
 use super::row::RecordingRow;
+use super::row::{COLUMNS, Cell, Cells, ColumnKind};
 use super::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata};
+#[cfg(target_arch = "wasm32")]
 use crate::offline_view::OfflineRecordingView;
 use parquet::file::metadata::KeyValue;
 use parquet::{
@@ -14,127 +17,24 @@ use std::{sync::Arc, time::Duration};
 #[cfg(target_arch = "wasm32")]
 use wasm_bindgen::JsCast;
 
-#[derive(Clone, Copy)]
-enum Cell {
-    U32(u32),
-    U64(u64),
-    I64(i64),
-    F64(f64),
-    Bool(bool),
-}
-impl std::fmt::Display for Cell {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::U32(x) => x.fmt(f),
-            Self::U64(x) => x.fmt(f),
-            Self::I64(x) => x.fmt(f),
-            Self::F64(x) => x.fmt(f),
-            Self::Bool(x) => x.fmt(f),
-        }
+/// The Parquet schema of the recording columns; every column is optional, so
+/// an offline export can leave the ones the device does not store empty.
+fn parquet_schema() -> String {
+    let mut schema = String::from("message km003c {\n");
+    for column in &COLUMNS {
+        let (physical, logical) = match column.kind {
+            ColumnKind::U32 => ("INT32", " (INTEGER(32,false))"),
+            ColumnKind::U64 => ("INT64", " (INTEGER(64,false))"),
+            ColumnKind::I64 => ("INT64", ""),
+            ColumnKind::F64 => ("DOUBLE", ""),
+            ColumnKind::Bool => ("BOOLEAN", ""),
+        };
+        schema.push_str(&format!("OPTIONAL {physical} {}{logical};\n", column.name));
     }
+    schema.push('}');
+    schema
 }
-type Row = [Option<Cell>; 22];
-const HEADERS: [&str; 22] = [
-    "elapsed_us",
-    "sample_index",
-    "device_time_ms",
-    "sample_rate_hz",
-    "missing_samples",
-    "gap_duration_us",
-    "interpolated",
-    "cumulative_missing_samples",
-    "cumulative_interpolated_duration_us",
-    "discarded_repeats",
-    "cumulative_discarded_repeats",
-    "vbus_uv",
-    "ibus_ua",
-    "power_uw",
-    "charge_uah",
-    "energy_uwh",
-    "charge_throughput_uah",
-    "energy_throughput_uwh",
-    "cc1_uv",
-    "cc2_uv",
-    "dp_uv",
-    "dm_uv",
-];
-const SCHEMA: &str = r#"message km003c {
-OPTIONAL INT64 elapsed_us (INTEGER(64,false));
-OPTIONAL INT64 sample_index (INTEGER(64,false));
-OPTIONAL INT32 device_time_ms (INTEGER(32,false));
-OPTIONAL INT32 sample_rate_hz (INTEGER(32,false));
-OPTIONAL INT32 missing_samples (INTEGER(32,false));
-OPTIONAL INT64 gap_duration_us (INTEGER(64,false));
-OPTIONAL BOOLEAN interpolated;
-OPTIONAL INT64 cumulative_missing_samples (INTEGER(64,false));
-OPTIONAL INT64 cumulative_interpolated_duration_us (INTEGER(64,false));
-OPTIONAL INT32 discarded_repeats (INTEGER(32,false));
-OPTIONAL INT64 cumulative_discarded_repeats (INTEGER(64,false));
-OPTIONAL INT64 vbus_uv;
-OPTIONAL INT64 ibus_ua;
-OPTIONAL INT64 power_uw;
-OPTIONAL DOUBLE charge_uah;
-OPTIONAL DOUBLE energy_uwh;
-OPTIONAL DOUBLE charge_throughput_uah;
-OPTIONAL DOUBLE energy_throughput_uwh;
-OPTIONAL INT64 cc1_uv;
-OPTIONAL INT64 cc2_uv;
-OPTIONAL INT64 dp_uv;
-OPTIONAL INT64 dm_uv;
-}"#;
-fn live_row(row: &RecordingRow) -> Row {
-    [
-        Some(Cell::U64(row.elapsed_us)),
-        Some(Cell::U64(row.sample_index)),
-        Some(Cell::U32(row.device_time_ms)),
-        Some(Cell::U32(row.sample_rate_hz)),
-        Some(Cell::U32(row.missing_samples)),
-        Some(Cell::U64(row.gap_duration_us)),
-        Some(Cell::Bool(row.interpolated)),
-        Some(Cell::U64(row.cumulative_missing_samples)),
-        Some(Cell::U64(row.cumulative_interpolated_duration_us)),
-        Some(Cell::U32(row.discarded_repeats)),
-        Some(Cell::U64(row.cumulative_discarded_repeats)),
-        Some(Cell::I64(row.vbus_uv)),
-        Some(Cell::I64(row.ibus_ua)),
-        Some(Cell::I64(row.power_uw)),
-        Some(Cell::F64(row.charge_uah)),
-        Some(Cell::F64(row.energy_uwh)),
-        Some(Cell::F64(row.charge_throughput_uah)),
-        Some(Cell::F64(row.energy_throughput_uwh)),
-        Some(Cell::I64(row.cc1_uv)),
-        Some(Cell::I64(row.cc2_uv)),
-        Some(Cell::I64(row.dp_uv)),
-        Some(Cell::I64(row.dm_uv)),
-    ]
-}
-fn offline_row(view: &OfflineRecordingView, index: usize) -> Row {
-    let row = &view.samples[index];
-    [
-        Some(Cell::U64(row.elapsed_us)),
-        Some(Cell::U64(row.sample_index)),
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(Cell::I64(row.vbus_uv)),
-        Some(Cell::I64(row.ibus_ua)),
-        Some(Cell::I64(row.power_uw)),
-        Some(Cell::F64(row.charge_uah)),
-        Some(Cell::F64(row.energy_uwh)),
-        Some(Cell::F64(row.charge_throughput_uah)),
-        Some(Cell::F64(row.energy_throughput_uwh)),
-        None,
-        None,
-        None,
-        None,
-    ]
-}
+
 fn metadata(device: RecordingMetadata, source: &str) -> Vec<KeyValue> {
     [
         ("schema_version", RECORDING_SCHEMA_VERSION.to_string()),
@@ -159,7 +59,7 @@ pub(crate) async fn save_live(
     device: RecordingMetadata,
     rows: &[RecordingRow],
 ) -> Result<(), String> {
-    let bytes = encode(format, metadata(device, "live"), rows.len(), |i| live_row(&rows[i])).await?;
+    let bytes = encode(format, metadata(device, "live"), rows.len(), |i| rows[i].cells()).await?;
     download(path, &bytes).await
 }
 
@@ -194,7 +94,7 @@ pub(crate) async fn save_offline(
             view.log.metadata.is_finished().to_string(),
         ),
     ]);
-    let bytes = encode(format, metadata, view.samples.len(), |i| offline_row(view, i)).await?;
+    let bytes = encode(format, metadata, view.samples.len(), |i| view.samples[i].cells()).await?;
     download(path, &bytes).await
 }
 
@@ -202,13 +102,14 @@ async fn encode(
     format: RecordingFormat,
     metadata: Vec<KeyValue>,
     len: usize,
-    row: impl Fn(usize) -> Row,
+    row: impl Fn(usize) -> Cells,
 ) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     match format {
         RecordingFormat::Csv => {
             use std::io::Write;
-            writeln!(bytes, "{}", HEADERS.join(",")).map_err(|e| e.to_string())?;
+            let headers = COLUMNS.map(|column| column.name);
+            writeln!(bytes, "{}", headers.join(",")).map_err(|e| e.to_string())?;
             for start in (0..len).step_by(8192) {
                 for i in start..(start + 8192).min(len) {
                     for (column, cell) in row(i).iter().enumerate() {
@@ -225,7 +126,7 @@ async fn encode(
             }
         }
         RecordingFormat::Parquet => {
-            let schema = Arc::new(parse_message_type(SCHEMA).map_err(|e| e.to_string())?);
+            let schema = Arc::new(parse_message_type(&parquet_schema()).map_err(|e| e.to_string())?);
             let properties = Arc::new(
                 WriterProperties::builder()
                     .set_key_value_metadata(Some(metadata))
@@ -235,7 +136,7 @@ async fn encode(
             for start in (0..len).step_by(8192) {
                 let rows: Vec<_> = (start..(start + 8192).min(len)).map(&row).collect();
                 let mut group = writer.next_row_group().map_err(|e| e.to_string())?;
-                for index in 0..22 {
+                for (index, spec) in COLUMNS.iter().enumerate() {
                     let mut column = group
                         .next_column()
                         .map_err(|e| e.to_string())?
@@ -256,13 +157,14 @@ async fn encode(
                                 .map_err(|e| e.to_string())?;
                         }};
                     }
-                    match index {
-                        2 | 3 | 4 | 9 => write_column!(U32, Int32Type, |value: u32| value as i32),
-                        0 | 1 | 5 | 7 | 8 | 10 => write_column!(U64, Int64Type, |value: u64| value as i64),
-                        11 | 12 | 13 | 18..=21 => write_column!(I64, Int64Type, std::convert::identity),
-                        14..=17 => write_column!(F64, DoubleType, std::convert::identity),
-                        6 => write_column!(Bool, BoolType, std::convert::identity),
-                        _ => unreachable!(),
+                    // Parquet stores unsigned integers in the signed physical
+                    // type; the INTEGER(_, false) annotation reads them back.
+                    match spec.kind {
+                        ColumnKind::U32 => write_column!(U32, Int32Type, |value: u32| value.cast_signed()),
+                        ColumnKind::U64 => write_column!(U64, Int64Type, |value: u64| value.cast_signed()),
+                        ColumnKind::I64 => write_column!(I64, Int64Type, std::convert::identity),
+                        ColumnKind::F64 => write_column!(F64, DoubleType, std::convert::identity),
+                        ColumnKind::Bool => write_column!(Bool, BoolType, std::convert::identity),
                     }
                     column.close().map_err(|e| e.to_string())?;
                 }
@@ -306,6 +208,7 @@ async fn download(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
+    use super::super::row::COLUMN_COUNT;
     use super::*;
     use parquet::{
         file::reader::{FileReader, SerializedFileReader},
@@ -314,15 +217,16 @@ mod tests {
 
     #[test]
     fn live_and_offline_export_use_the_shared_schema() {
-        let live = live_row(&RecordingRow {
+        let live = super::super::row::RecordingRow {
             device_time_ms: u32::MAX,
             interpolated: true,
             ..Default::default()
-        });
+        }
+        .cells();
         assert!(matches!(live[2], Some(Cell::U32(u32::MAX))));
         assert!(matches!(live[6], Some(Cell::Bool(true))));
         let view = crate::offline_view::captured_test_view();
-        let offline = offline_row(&view, 0);
+        let offline = view.samples[0].cells();
         assert!(offline[2].is_none());
         assert!(matches!(offline[11], Some(Cell::I64(4_999_553))));
         let metadata = metadata(
@@ -337,8 +241,8 @@ mod tests {
         assert_eq!(metadata[2].value.as_deref(), Some("host_trapezoidal"));
     }
 
-    fn test_row() -> Row {
-        let mut row = [None; 22];
+    fn test_row() -> Cells {
+        let mut row = [None; COLUMN_COUNT];
         row[0] = Some(Cell::U64(20_000));
         row[1] = Some(Cell::U64(1));
         row[11] = Some(Cell::I64(5_000_000));

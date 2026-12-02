@@ -6,57 +6,18 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, SyncSender, TryRecvError, TrySendError};
 use std::thread::{self, JoinHandle};
 
-use polars::prelude::PolarsError;
-use thiserror::Error;
 use tracing::warn;
 
 use super::export::{OutputFile, parquet_metadata, rows_to_dataframe, write_atomically};
 use super::journal::{self, JournalHeader, JournalReader, JournalWriter};
 use super::row::{RecordingOrigin, RecordingRow};
-use super::{RecordingFormat, RecordingMetadata, RecordingSummary};
+use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::measurement::MeasurementSample;
 
 /// Rows per Parquet row group and per conversion step.
 const CHUNK_ROWS: usize = 8_192;
 /// Batches the UI may queue before the writer counts as behind.
 const CHANNEL_CAPACITY: usize = 32;
-
-#[derive(Debug, Error)]
-#[non_exhaustive]
-pub enum RecordingError {
-    #[error("output directory does not exist: {}", .0.display())]
-    MissingDirectory(PathBuf),
-    #[error("recording paths must be UTF-8: {}", .0.display())]
-    NonUtf8Path(PathBuf),
-    #[error("no recording format uses the extension of {}", .0.display())]
-    UnknownFormat(PathBuf),
-    #[error("the recording writer could not keep up; capture stopped rather than dropping rows")]
-    WriterBehind,
-    #[error("the recording writer stopped unexpectedly")]
-    WriterStopped,
-    #[error("{} is not a recording journal: {reason}", path.display())]
-    InvalidJournal { path: PathBuf, reason: String },
-    #[error(transparent)]
-    Io(#[from] io::Error),
-    #[error(transparent)]
-    Polars(#[from] PolarsError),
-}
-
-/// What a [`Recorder`] reports when it ends.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum RecordingEvent {
-    /// The file is complete.
-    Finished(RecordingSummary),
-    /// The capture stopped early; the file holds the rows up to the error.
-    Interrupted(RecordingSummary, RecordingError),
-    /// No file was written. The rows remain in `journal`, when there is one,
-    /// for [`recover_interrupted`] to convert later.
-    Failed {
-        error: RecordingError,
-        journal: Option<PathBuf>,
-    },
-}
 
 /// A live capture written on a background thread.
 ///

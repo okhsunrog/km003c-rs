@@ -1,15 +1,7 @@
-use super::RecordingError;
-use super::{RecordingFormat, RecordingMetadata};
+use super::{OfflineExportEvent, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::offline_view::OfflineRecordingView;
 use std::{path::PathBuf, sync::Arc};
 use tokio::sync::mpsc;
-
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum OfflineExportEvent {
-    Finished { path: PathBuf, rows: usize },
-    Failed(RecordingError),
-}
 
 pub struct OfflineExport {
     pub path: PathBuf,
@@ -34,7 +26,7 @@ impl OfflineExport {
                     path: destination,
                     rows: view.samples.len(),
                 },
-                Err(error) => OfflineExportEvent::Failed(RecordingError(error)),
+                Err(error) => OfflineExportEvent::Failed(RecordingError::Browser(error)),
             };
             let _ = tx.send(event);
         });

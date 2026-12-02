@@ -6,22 +6,20 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 
-use polars::df;
 use polars::prelude::{
     CsvReadOptions, CsvWriter, DataFrame, KeyValueMetadata, ParquetReader, ParquetWriter, PolarsResult, Schema,
     SerReader, SerWriter,
 };
 use uom::si::time::microsecond;
 
-use super::row::{RecordingOrigin, RecordingRow};
-use super::writer::RecordingError;
-use super::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata};
+use super::row::{COLUMNS, Cell, Cells, ColumnKind, RecordingOrigin, RecordingRow};
+use super::{OfflineExportEvent, RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::measurement::MeasurementSample;
-use crate::offline_view::OfflineRecordingView;
+use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
 
 const ROW_GROUP_SIZE: usize = 8_192;
 
-/// The 22 columns every recording and export has, with their types.
+/// The columns every recording and export has, with their types.
 pub fn recording_schema() -> Schema {
     rows_to_dataframe(&[])
         .expect("an empty frame")
@@ -45,34 +43,7 @@ impl OfflineRecordingView {
     /// does not store (device time, gap quality, CC1/CC2 and D+/D-) are null
     /// rather than zero.
     pub fn to_dataframe(&self) -> PolarsResult<DataFrame> {
-        let rows = &self.samples;
-        let unavailable_u32 = vec![None::<u32>; rows.len()];
-        let unavailable_u64 = vec![None::<u64>; rows.len()];
-        let unavailable_i64 = vec![None::<i64>; rows.len()];
-        df!(
-            "elapsed_us" => rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
-            "sample_index" => rows.iter().map(|row| row.sample_index).collect::<Vec<_>>(),
-            "device_time_ms" => unavailable_u32.clone(),
-            "sample_rate_hz" => unavailable_u32.clone(),
-            "missing_samples" => unavailable_u32.clone(),
-            "gap_duration_us" => unavailable_u64.clone(),
-            "interpolated" => vec![None::<bool>; rows.len()],
-            "cumulative_missing_samples" => unavailable_u64.clone(),
-            "cumulative_interpolated_duration_us" => unavailable_u64.clone(),
-            "discarded_repeats" => unavailable_u32,
-            "cumulative_discarded_repeats" => unavailable_u64,
-            "vbus_uv" => rows.iter().map(|row| row.vbus_uv).collect::<Vec<_>>(),
-            "ibus_ua" => rows.iter().map(|row| row.ibus_ua).collect::<Vec<_>>(),
-            "power_uw" => rows.iter().map(|row| row.power_uw).collect::<Vec<_>>(),
-            "charge_uah" => rows.iter().map(|row| row.charge_uah).collect::<Vec<_>>(),
-            "energy_uwh" => rows.iter().map(|row| row.energy_uwh).collect::<Vec<_>>(),
-            "charge_throughput_uah" => rows.iter().map(|row| row.charge_throughput_uah).collect::<Vec<_>>(),
-            "energy_throughput_uwh" => rows.iter().map(|row| row.energy_throughput_uwh).collect::<Vec<_>>(),
-            "cc1_uv" => unavailable_i64.clone(),
-            "cc2_uv" => unavailable_i64.clone(),
-            "dp_uv" => unavailable_i64.clone(),
-            "dm_uv" => unavailable_i64,
-        )
+        cells_to_dataframe(self.samples.iter().map(OfflineViewSample::cells))
     }
 }
 
@@ -124,30 +95,38 @@ pub fn write_offline_recording(
 }
 
 pub(crate) fn rows_to_dataframe(rows: &[RecordingRow]) -> PolarsResult<DataFrame> {
-    df!(
-        "elapsed_us" => rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
-        "sample_index" => rows.iter().map(|row| row.sample_index).collect::<Vec<_>>(),
-        "device_time_ms" => rows.iter().map(|row| row.device_time_ms).collect::<Vec<_>>(),
-        "sample_rate_hz" => rows.iter().map(|row| row.sample_rate_hz).collect::<Vec<_>>(),
-        "missing_samples" => rows.iter().map(|row| row.missing_samples).collect::<Vec<_>>(),
-        "gap_duration_us" => rows.iter().map(|row| row.gap_duration_us).collect::<Vec<_>>(),
-        "interpolated" => rows.iter().map(|row| row.interpolated).collect::<Vec<_>>(),
-        "cumulative_missing_samples" => rows.iter().map(|row| row.cumulative_missing_samples).collect::<Vec<_>>(),
-        "cumulative_interpolated_duration_us" => rows.iter().map(|row| row.cumulative_interpolated_duration_us).collect::<Vec<_>>(),
-        "discarded_repeats" => rows.iter().map(|row| row.discarded_repeats).collect::<Vec<_>>(),
-        "cumulative_discarded_repeats" => rows.iter().map(|row| row.cumulative_discarded_repeats).collect::<Vec<_>>(),
-        "vbus_uv" => rows.iter().map(|row| row.vbus_uv).collect::<Vec<_>>(),
-        "ibus_ua" => rows.iter().map(|row| row.ibus_ua).collect::<Vec<_>>(),
-        "power_uw" => rows.iter().map(|row| row.power_uw).collect::<Vec<_>>(),
-        "charge_uah" => rows.iter().map(|row| row.charge_uah).collect::<Vec<_>>(),
-        "energy_uwh" => rows.iter().map(|row| row.energy_uwh).collect::<Vec<_>>(),
-        "charge_throughput_uah" => rows.iter().map(|row| row.charge_throughput_uah).collect::<Vec<_>>(),
-        "energy_throughput_uwh" => rows.iter().map(|row| row.energy_throughput_uwh).collect::<Vec<_>>(),
-        "cc1_uv" => rows.iter().map(|row| row.cc1_uv).collect::<Vec<_>>(),
-        "cc2_uv" => rows.iter().map(|row| row.cc2_uv).collect::<Vec<_>>(),
-        "dp_uv" => rows.iter().map(|row| row.dp_uv).collect::<Vec<_>>(),
-        "dm_uv" => rows.iter().map(|row| row.dm_uv).collect::<Vec<_>>(),
-    )
+    cells_to_dataframe(rows.iter().map(RecordingRow::cells))
+}
+
+/// A frame with one typed column per schema column, null where a cell is
+/// empty.
+fn cells_to_dataframe(rows: impl Iterator<Item = Cells>) -> PolarsResult<DataFrame> {
+    let rows = rows.collect::<Vec<_>>();
+    let columns = COLUMNS
+        .iter()
+        .enumerate()
+        .map(|(index, column)| {
+            macro_rules! values {
+                ($variant:ident) => {
+                    rows.iter()
+                        .map(|row| match row[index] {
+                            Some(Cell::$variant(value)) => Some(value),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                };
+            }
+            let name = column.name.into();
+            match column.kind {
+                ColumnKind::U32 => polars::prelude::Column::new(name, values!(U32)),
+                ColumnKind::U64 => polars::prelude::Column::new(name, values!(U64)),
+                ColumnKind::I64 => polars::prelude::Column::new(name, values!(I64)),
+                ColumnKind::F64 => polars::prelude::Column::new(name, values!(F64)),
+                ColumnKind::Bool => polars::prelude::Column::new(name, values!(Bool)),
+            }
+        })
+        .collect();
+    DataFrame::new(rows.len(), columns)
 }
 
 /// Parquet key-value metadata shared by live and offline files.
@@ -237,14 +216,6 @@ pub(crate) fn write_atomically(
     partial.as_file().sync_all()?;
     partial.persist(path).map_err(|error| error.error)?;
     Ok(())
-}
-
-/// What an [`OfflineExport`] reports when it ends.
-#[derive(Debug)]
-#[non_exhaustive]
-pub enum OfflineExportEvent {
-    Finished { path: PathBuf, rows: usize },
-    Failed(RecordingError),
 }
 
 /// A downloaded offline recording written on a background thread.
