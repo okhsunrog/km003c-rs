@@ -35,10 +35,15 @@ jobs:
       - name: Configure GitHub Pages
         id: pages
         uses: actions/configure-pages@v6
-      - name: Install Trunk
-        run: cargo install trunk --version 0.21.14 --locked
-      - name: Install wasm-bindgen matching Cargo.lock
-        run: cargo install wasm-bindgen-cli --version "$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" --locked
+      - name: Read the wasm-bindgen version from Cargo.lock
+        id: wasm-bindgen
+        run: echo "version=$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
+      # Prebuilt release binaries instead of `cargo install`, which took
+      # about 5 minutes whenever the cache missed.
+      - name: Install Trunk and wasm-bindgen matching Cargo.lock
+        uses: taiki-e/install-action@v2
+        with:
+          tool: trunk@0.21.14,wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
       - name: Build static site
         env:
           PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
