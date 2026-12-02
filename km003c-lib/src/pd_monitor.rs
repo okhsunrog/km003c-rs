@@ -118,7 +118,7 @@ mod tests {
         assert_eq!(monitor.sink_attached(), Some(true));
         assert_eq!(monitor.contract().stage(), PdContractStage::Active);
         assert_eq!(
-            monitor.contract().request().map(|request| request.object_position()),
+            monitor.contract().request().map(crate::PdRequest::object_position),
             Some(2)
         );
 

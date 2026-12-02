@@ -71,9 +71,9 @@ impl std::fmt::Display for ReadResult {
         match self {
             ReadResult::Reject => write!(f, "Reject"),
             ReadResult::NotReadable => write!(f, "NotReadable"),
-            ReadResult::Data(size) => write!(f, "Data({}B)", size),
+            ReadResult::Data(size) => write!(f, "Data({size}B)"),
             ReadResult::Timeout => write!(f, "Timeout"),
-            ReadResult::Error(e) => write!(f, "Error({})", e),
+            ReadResult::Error(e) => write!(f, "Error({e})"),
         }
     }
 }
@@ -95,7 +95,7 @@ pub async fn scan(device: &mut KM003C, full: bool) -> Result {
 
     for (addr, size, name) in known_addresses {
         let result = try_read(device, *addr, *size).await;
-        println!("  0x{:08X} ({:16}): {}", addr, name, result);
+        println!("  0x{addr:08X} ({name:16}): {result}");
         results.insert(*addr, result);
         // Small delay to avoid overwhelming the device
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -121,7 +121,7 @@ pub async fn scan(device: &mut KM003C, full: bool) -> Result {
             continue;
         }
         let result = try_read(device, *addr, 64).await;
-        println!("  0x{:08X}: {}", addr, result);
+        println!("  0x{addr:08X}: {result}");
         results.insert(*addr, result);
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -136,7 +136,7 @@ pub async fn scan(device: &mut KM003C, full: bool) -> Result {
         }
         let result = try_read(device, addr, 16).await;
         if !matches!(result, ReadResult::NotReadable) {
-            println!("  0x{:08X}: {}", addr, result);
+            println!("  0x{addr:08X}: {result}");
         }
         results.insert(addr, result);
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -152,7 +152,7 @@ pub async fn scan(device: &mut KM003C, full: bool) -> Result {
         }
         let result = try_read(device, addr, 16).await;
         if !matches!(result, ReadResult::NotReadable) {
-            println!("  0x{:08X}: {}", addr, result);
+            println!("  0x{addr:08X}: {result}");
         }
         results.insert(addr, result);
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -178,16 +178,16 @@ pub async fn scan(device: &mut KM003C, full: bool) -> Result {
     }
 
     println!("Total addresses scanned: {}", results.len());
-    println!("  Data:        {}", data_count);
-    println!("  NotReadable: {}", not_readable_count);
-    println!("  Reject:      {}", reject_count);
-    println!("  Timeout:     {}", timeout_count);
-    println!("  Error:       {}", error_count);
+    println!("  Data:        {data_count}");
+    println!("  NotReadable: {not_readable_count}");
+    println!("  Reject:      {reject_count}");
+    println!("  Timeout:     {timeout_count}");
+    println!("  Error:       {error_count}");
 
     println!("\n\nAddresses that returned data:\n");
     for (addr, result) in &results {
         if matches!(result, ReadResult::Data(_)) {
-            println!("  0x{:08X}: {}", addr, result);
+            println!("  0x{addr:08X}: {result}");
         }
     }
 

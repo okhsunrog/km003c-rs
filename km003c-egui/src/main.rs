@@ -62,6 +62,10 @@ impl AppDirs {
         }
     }
 
+    #[cfg_attr(
+        target_arch = "wasm32",
+        allow(clippy::unused_self, reason = "browsers keep no preferences file")
+    )]
     fn load_preferences(&self) -> Preferences {
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -551,7 +555,7 @@ impl PowerMonitorApp {
                         self.reconnect_at = Some(Instant::now() + Self::RECONNECT_DELAY);
                         self.status = "Waiting for POWER-Z KM003C...".to_string();
                     } else {
-                        self.status = format!("Connection failed: {}", error);
+                        self.status = format!("Connection failed: {error}");
                     }
                 }
                 SessionEvent::Samples(samples) => {
@@ -661,7 +665,7 @@ impl PowerMonitorApp {
                     self.status = "Connected · acquisition stopped".to_string();
                 }
                 SessionEvent::Error(err) => {
-                    self.status = format!("Error: {}", err);
+                    self.status = format!("Error: {err}");
                 }
                 SessionEvent::Disconnected { retry_when_present } => {
                     self.stream_command_pending = false;
@@ -757,7 +761,7 @@ impl PowerMonitorApp {
         self.request_save_path(SaveTarget::Live, "km003c-live", "Save KM003C live recording");
     }
 
-    fn start_recording_at(&mut self, path: std::path::PathBuf) {
+    fn start_recording_at(&mut self, path: &std::path::Path) {
         let Some(state) = &self.device_state else {
             self.recording_status = "Connect the KM003C before starting a recording".to_string();
             return;
@@ -767,7 +771,7 @@ impl PowerMonitorApp {
         }
         let metadata = RecordingMetadata::from(state.as_ref());
         match Recorder::start(
-            path.clone(),
+            path.to_path_buf(),
             self.recording_format,
             metadata,
             self.data_points.back().copied(),
@@ -794,7 +798,7 @@ impl PowerMonitorApp {
         self.request_save_path(SaveTarget::Buffer, "km003c-buffer", "Export KM003C plot buffer");
     }
 
-    fn export_buffer_to(&mut self, path: std::path::PathBuf) {
+    fn export_buffer_to(&mut self, path: &std::path::Path) {
         let Some(state) = &self.measurement_source else {
             self.recording_status = "No live measurement source is available".to_string();
             return;
@@ -805,7 +809,7 @@ impl PowerMonitorApp {
         };
         let metadata = RecordingMetadata::from(state.as_ref());
         match Recorder::start(
-            path.clone(),
+            path.to_path_buf(),
             self.recording_format,
             metadata,
             Some(first),
@@ -842,7 +846,7 @@ impl PowerMonitorApp {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = title;
-            self.save_to(target, filename.into());
+            self.save_to(target, std::path::Path::new(&filename));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -872,7 +876,7 @@ impl PowerMonitorApp {
             Ok(path) => {
                 self.pending_save = None;
                 if let Some(path) = path {
-                    self.save_to(target, path);
+                    self.save_to(target, &path);
                 }
             }
             Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
@@ -880,7 +884,7 @@ impl PowerMonitorApp {
         }
     }
 
-    fn save_to(&mut self, target: SaveTarget, path: std::path::PathBuf) {
+    fn save_to(&mut self, target: SaveTarget, path: &std::path::Path) {
         match target {
             SaveTarget::Live => self.start_recording_at(path),
             SaveTarget::Buffer => self.export_buffer_to(path),
@@ -989,7 +993,7 @@ impl PowerMonitorApp {
         self.request_save_path(SaveTarget::Offline, &prefix, "Export KM003C offline recording");
     }
 
-    fn export_offline_log_to(&mut self, path: std::path::PathBuf) {
+    fn export_offline_log_to(&mut self, path: &std::path::Path) {
         if self.offline_export.is_some() {
             return;
         }
@@ -997,7 +1001,12 @@ impl PowerMonitorApp {
             self.offline_status = "Download an offline recording before exporting it".to_string();
             return;
         };
-        match OfflineExport::start(path.clone(), self.recording_format, device.clone(), Arc::clone(view)) {
+        match OfflineExport::start(
+            path.to_path_buf(),
+            self.recording_format,
+            device.clone(),
+            Arc::clone(view),
+        ) {
             Ok(task) => {
                 self.offline_status = format!("Exporting to {}", path.display());
                 self.offline_export = Some(task);
@@ -1079,9 +1088,9 @@ fn readable_color(ui: &egui::Ui, dark: egui::Color32) -> egui::Color32 {
         return dark;
     }
     egui::Color32::from_rgb(
-        (r as f32 * 0.45) as u8,
-        (g as f32 * 0.45) as u8,
-        (b as f32 * 0.45) as u8,
+        (f32::from(r) * 0.45) as u8,
+        (f32::from(g) * 0.45) as u8,
+        (f32::from(b) * 0.45) as u8,
     )
 }
 
@@ -2092,7 +2101,7 @@ mod tests {
             ],
         );
         for i in 3..12 {
-            draw(&mut app, i as f64 / 10.0, vec![]);
+            draw(&mut app, f64::from(i) / 10.0, vec![]);
         }
         assert!(app.chart_rects[2].unwrap().top() < before);
         assert!(
@@ -2388,7 +2397,7 @@ fn main() {
             match result {
                 Ok(()) => notice.remove(),
                 Err(error) => {
-                    notice.set_text_content(Some(&format!("Could not start egui (WebGPU required): {error:?}")))
+                    notice.set_text_content(Some(&format!("Could not start egui (WebGPU required): {error:?}")));
                 }
             }
         }

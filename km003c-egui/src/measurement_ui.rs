@@ -224,7 +224,7 @@ impl PowerMonitorApp {
             #[cfg(target_arch = "wasm32")]
             ui.add_enabled_ui(self.device_state.is_none() && !self.connection_attempt_in_flight, |ui| {
                 let previous = self.browser_devices.selected;
-                let label = self.browser_devices.selected_device().map(|d| d.serial_number().unwrap_or("KM003C").to_owned()).unwrap_or("Choose a meter".into());
+                let label = self.browser_devices.selected_device().map_or("Choose a meter".into(), |d| d.serial_number().unwrap_or("KM003C").to_owned());
                 egui::ComboBox::from_id_salt("permitted_meter").selected_text(label).show_ui(ui, |ui| {
                     for (index, device) in self.browser_devices.devices.iter().enumerate() {
                         ui.selectable_value(&mut self.browser_devices.selected, Some(index), device.serial_number().unwrap_or("KM003C"));
@@ -270,7 +270,7 @@ impl PowerMonitorApp {
         });
         let mut drag_started = false;
         if let Some(rect) = hovered {
-            let anchor = ((pointer.unwrap().x - rect.left()) / rect.width()).clamp(0.0, 1.0) as f64;
+            let anchor = f64::from(((pointer.unwrap().x - rect.left()) / rect.width()).clamp(0.0, 1.0));
             let (scroll, zoom, shift, pressed, double) = ui.input_mut(|i| {
                 let use_wheel = !self.charts_scrollable || i.modifiers.ctrl || i.modifiers.shift;
                 let scroll = if use_wheel {
@@ -294,12 +294,12 @@ impl PowerMonitorApp {
             } else if shift || scroll.x.abs() > scroll.y.abs() {
                 let delta = if shift { scroll.x + scroll.y } else { scroll.x };
                 self.time_view
-                    .pan(range, -delta as f64 / rect.width() as f64, first, last);
+                    .pan(range, f64::from(-delta) / f64::from(rect.width()), first, last);
             } else if scroll.y != 0.0 || zoom != 1.0 {
                 self.time_view.zoom(
                     range,
                     anchor,
-                    (scroll.y as f64 * 0.01).exp() * zoom as f64,
+                    (f64::from(scroll.y) * 0.01).exp() * f64::from(zoom),
                     (last - first).max(self.time_window.seconds().unwrap_or(1.0)).max(60.0) * 2.0,
                 );
             }
@@ -317,7 +317,7 @@ impl PowerMonitorApp {
                 if delta != 0.0 && !drag_started {
                     self.time_view.pan(
                         self.time_view.range(first, last, self.time_window.seconds()),
-                        -delta as f64 / width as f64,
+                        f64::from(-delta) / f64::from(width),
                         first,
                         last,
                     );
@@ -327,9 +327,9 @@ impl PowerMonitorApp {
             }
         }
         let range = self.time_view.range(first, last, self.time_window.seconds());
-        self.shared_cursor = hovered
-            .zip(pointer)
-            .map(|(rect, pos)| range[0] + (pos.x - rect.left()) as f64 / rect.width() as f64 * (range[1] - range[0]));
+        self.shared_cursor = hovered.zip(pointer).map(|(rect, pos)| {
+            range[0] + f64::from(pos.x - rect.left()) / f64::from(rect.width()) * (range[1] - range[0])
+        });
         range
     }
 

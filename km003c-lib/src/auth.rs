@@ -387,8 +387,7 @@ pub fn build_streaming_auth_payload(credential: &AuthCredential) -> [u8; 32] {
     // Bytes 0-7: Timestamp (milliseconds since epoch)
     let timestamp = crate::runtime::SystemTime::now()
         .duration_since(crate::runtime::SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis() as u64);
     plaintext[0..8].copy_from_slice(&timestamp.to_le_bytes());
 
     // Bytes 8-19: device or calibration authentication credential

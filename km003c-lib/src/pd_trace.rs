@@ -389,6 +389,7 @@ fn append_queue(
 
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "pyo3 methods take &self")]
 impl PdTraceStateEvent {
     #[getter]
     fn state_code(&self) -> u8 {
@@ -408,6 +409,7 @@ impl PdTraceStateEvent {
 
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "pyo3 methods take &self")]
 impl PdTraceProtocolEvent {
     #[getter(code)]
     fn py_code(&self) -> u8 {

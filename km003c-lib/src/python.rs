@@ -114,10 +114,10 @@ pub fn parse_raw_adc_data(data: &[u8], firmware: Option<&str>) -> PyResult<AdcDa
 pub fn parse_packet(data: &[u8], firmware: Option<&str>) -> PyResult<Packet> {
     let bytes = Bytes::from(data.to_vec());
     let raw_packet =
-        RawPacket::try_from(bytes).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))?;
+        RawPacket::try_from(bytes).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))?;
 
     Packet::from_raw_with_context(raw_packet, context_for(firmware)?)
-        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))
+        .map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))
 }
 
 /// Parse packet bytes using the graph rate selected by `StartGraph`.
@@ -166,7 +166,7 @@ pub fn parse_packet_with_graph_rate(data: &[u8], rate_index: u16, firmware: Opti
 pub fn parse_raw_packet(data: &[u8]) -> PyResult<RawPacket> {
     let bytes = Bytes::from(data.to_vec());
     let raw_packet =
-        RawPacket::try_from(bytes).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{}", e)))?;
+        RawPacket::try_from(bytes).map_err(|e| PyErr::new::<pyo3::exceptions::PyValueError, _>(format!("{e}")))?;
 
     Ok(raw_packet)
 }

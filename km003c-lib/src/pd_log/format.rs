@@ -137,28 +137,27 @@ pub fn message_type_name(message_type: MessageType) -> &'static str {
     }
 }
 
+/// The names whose flag is set, in order.
+pub(crate) fn set_flags<const N: usize>(flags: [(bool, &str); N]) -> Vec<&str> {
+    flags
+        .into_iter()
+        .filter_map(|(set, name)| set.then_some(name))
+        .collect()
+}
+
 /// One PDO as a short line, such as `Fixed 9V @ 3.0A (27W) [USB]`.
 pub fn format_pdo(pdo: &PowerDataObject) -> String {
     match pdo {
         PowerDataObject::FixedSupply(fixed) => {
             let voltage = fixed.voltage().volts();
             let current = fixed.max_current().amps();
-            let mut flags = Vec::new();
-            if fixed.dual_role_power() {
-                flags.push("DRP");
-            }
-            if fixed.usb_communications_capable() {
-                flags.push("USB");
-            }
-            if fixed.dual_role_data() {
-                flags.push("DRD");
-            }
-            if fixed.unconstrained_power() {
-                flags.push("UP");
-            }
-            if fixed.epr_mode_capable() {
-                flags.push("EPR");
-            }
+            let flags = set_flags([
+                (fixed.dual_role_power(), "DRP"),
+                (fixed.usb_communications_capable(), "USB"),
+                (fixed.dual_role_data(), "DRD"),
+                (fixed.unconstrained_power(), "UP"),
+                (fixed.epr_mode_capable(), "EPR"),
+            ]);
             let flags = if flags.is_empty() {
                 String::new()
             } else {

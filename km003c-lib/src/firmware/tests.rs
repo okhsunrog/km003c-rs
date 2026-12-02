@@ -282,7 +282,7 @@ async fn erase_failure_sends_no_ciphertext_and_crc_error_never_completes() {
         usb.replies[index] = Ok(response);
         let mut complete = false;
         let error = transfer_image(&mut usb, &image(4156), 41, |p| {
-            complete |= p.stage == FirmwareUpdateStage::Complete
+            complete |= p.stage == FirmwareUpdateStage::Complete;
         })
         .await
         .unwrap_err();

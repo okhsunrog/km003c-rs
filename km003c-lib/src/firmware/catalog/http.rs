@@ -108,14 +108,14 @@ impl FirmwareHttpTransport for PlatformFirmwareHttp {
         let mut response = builder
             .send()
             .await
-            .map_err(|e| e.without_url())?
+            .map_err(reqwest::Error::without_url)?
             .error_for_status()
-            .map_err(|e| e.without_url())?;
+            .map_err(reqwest::Error::without_url)?;
         if response.content_length().is_some_and(|n| n > MAX_PACKAGE_BYTES as u64) {
             return Err(invalid("firmware download exceeds 2 MiB"));
         }
         let mut bytes = Vec::new();
-        while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url())? {
+        while let Some(chunk) = response.chunk().await.map_err(reqwest::Error::without_url)? {
             if bytes.len() + chunk.len() > MAX_PACKAGE_BYTES {
                 return Err(invalid("firmware download exceeds 2 MiB"));
             }

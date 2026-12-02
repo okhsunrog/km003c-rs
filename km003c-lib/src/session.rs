@@ -629,15 +629,15 @@ async fn stream(
         }
 
         // Poll often enough that the device queue never overflows.
-        let delay_ms = if !acquiring {
-            100
-        } else {
+        let delay_ms = if acquiring {
             match current_rate {
                 SampleRate::Sps2 => 200,  // 5 requests/sec for 2 SPS
                 SampleRate::Sps10 => 50,  // 20 requests/sec for 10 SPS
                 SampleRate::Sps50 => 20,  // 50 requests/sec for 50 SPS
                 SampleRate::Sps1000 => 5, // 200 requests/sec for 1000 SPS
             }
+        } else {
+            100
         };
         crate::runtime::sleep(Duration::from_millis(delay_ms)).await;
     }

@@ -111,7 +111,7 @@ impl fmt::Display for PdRequest {
                 request.output_voltage().volts(),
                 request.operating_current().amps()
             ),
-            (PowerSource::EprRequest(request), _) => fmt_epr(f, position, request.rdo, &request.pdo),
+            (PowerSource::EprRequest(request), _) => fmt_epr(f, position, request.rdo, request.pdo),
             (PowerSource::Unknown(raw), Some(pdo)) => write!(
                 f,
                 "PDO#{position} ({}) @ {:.1}A",
@@ -123,7 +123,7 @@ impl fmt::Display for PdRequest {
     }
 }
 
-fn fmt_epr(f: &mut fmt::Formatter<'_>, position: u8, rdo: u32, pdo: &PowerDataObject) -> fmt::Result {
+fn fmt_epr(f: &mut fmt::Formatter<'_>, position: u8, rdo: u32, pdo: PowerDataObject) -> fmt::Result {
     match pdo {
         PowerDataObject::FixedSupply(fixed) => {
             let request = FixedVariableSupply(rdo);

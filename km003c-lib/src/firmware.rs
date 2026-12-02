@@ -474,7 +474,7 @@ async fn transfer_image(
             stage,
             bytes_written,
             total_bytes,
-        })
+        });
     };
     let ack_timeout = Duration::from_secs(2);
     report(FirmwareUpdateStage::Connecting, 0);

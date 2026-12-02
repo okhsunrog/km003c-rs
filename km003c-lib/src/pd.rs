@@ -414,6 +414,10 @@ pub struct PdEventStream {
 impl PdEventStream {
     /// Parse PD event stream from bytes
     /// Expected format: 12-byte preamble + repeated (6-byte header + wire data) events
+    #[allow(
+        clippy::needless_pass_by_value,
+        reason = "the records are slices of the frame, so callers hand it over"
+    )]
     pub fn from_bytes(bytes: Bytes) -> Result<Self, KMError> {
         if bytes.len() < PD_STATUS_SIZE {
             return Err(KMError::Truncated {
