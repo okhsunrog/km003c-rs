@@ -80,3 +80,35 @@ mod tests {
         assert_eq!(timeout(Duration::from_secs(1), async { 42 }).await.unwrap(), 42);
     }
 }
+
+/// Offer `bytes` to the user as a download named `name`.
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+pub async fn download(name: &str, bytes: &[u8]) -> Result<(), String> {
+    use wasm_bindgen::JsCast;
+
+    let result = (|| -> Result<_, wasm_bindgen::JsValue> {
+        let array = js_sys::Uint8Array::from(bytes);
+        let parts = js_sys::Array::new();
+        parts.push(&array);
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob)?;
+        let document = web_sys::window()
+            .ok_or("No browser window")?
+            .document()
+            .ok_or("No document")?;
+        let anchor = document.create_element("a")?.dyn_into::<web_sys::HtmlAnchorElement>()?;
+        anchor.set_href(&url);
+        anchor.set_download(name);
+        document.body().ok_or("No document body")?.append_child(&anchor)?;
+        anchor.click();
+        anchor.remove();
+        Ok(url)
+    })();
+    let url = result.map_err(|e| format!("Download failed: {e:?}"))?;
+    // Give the browser time to consume the object URL before releasing it.
+    wasm_bindgen_futures::spawn_local(async move {
+        crate::runtime::sleep(Duration::from_secs(30)).await;
+        let _ = web_sys::Url::revoke_object_url(&url);
+    });
+    Ok(())
+}

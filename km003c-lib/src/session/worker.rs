@@ -242,6 +242,7 @@ pub(super) async fn stream(
 
     let mut error_count = 0;
     let mut pd_trace_enabled = false;
+    let mut forward_frames = false;
     let mut reconnect_when_present = false;
     let mut terminal_error = None;
     let mut last_samples = Instant::now();
@@ -283,6 +284,7 @@ pub(super) async fn stream(
                     last_samples = Instant::now();
                 }
             }
+            Ok(SessionCommand::SetFrameForwarding(enabled)) => forward_frames = enabled,
             Ok(SessionCommand::SetPdTraceEnabled(enabled)) => {
                 pd_trace_enabled = enabled;
                 info!(
@@ -378,7 +380,18 @@ pub(super) async fn stream(
 
         // Request the regular streams and the opt-in firmware trace.
         let mask = acquisition_attribute_mask(acquiring, pd_trace_enabled);
-        match device.request_data(mask).await {
+        let response = device.request_frame(mask).await.and_then(|frame| {
+            if forward_frames {
+                let _ = tx.send(SessionEvent::Frame {
+                    frame: frame.clone(),
+                    rate: current_rate,
+                });
+            }
+            let raw = RawPacket::try_from(frame)?;
+            raw.validate_correlation(mask)?;
+            Packet::from_raw_with_context(raw, device.parse_context())
+        });
+        match response {
             Ok(packet) => {
                 error_count = 0;
 

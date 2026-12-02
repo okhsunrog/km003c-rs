@@ -1,5 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 mod browser_devices;
+mod capture_recording;
 mod chart_view;
 mod events;
 mod firmware_io;
@@ -160,6 +161,7 @@ enum SaveTarget {
     Live,
     Buffer,
     Offline,
+    Capture,
 }
 
 struct PowerMonitorApp {
@@ -225,6 +227,9 @@ struct PowerMonitorApp {
     pending_save: Option<(SaveTarget, tokio::sync::oneshot::Receiver<Option<std::path::PathBuf>>)>,
     /// Last recorder status shown to the user
     recording_status: String,
+    /// The `.km003c` capture being recorded
+    capture: Option<capture_recording::CaptureRecording>,
+    capture_status: String,
     /// Summary of the last completed recording
     last_recording: Option<RecordingSummary>,
     /// Device-side offline recording catalog
@@ -354,6 +359,8 @@ impl PowerMonitorApp {
             recording_format: preferences.recording_format,
             recorder: None,
             recording_status: "Not recording".to_string(),
+            capture: None,
+            capture_status: String::new(),
             last_recording: None,
             offline_catalog: Vec::new(),
             offline_selected: None,

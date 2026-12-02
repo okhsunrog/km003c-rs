@@ -363,6 +363,29 @@ impl PowerMonitorApp {
                 ui.label(format!("Completeness: {:.6}%", summary.completeness_percent()));
             }
             ui.small(&self.recording_status);
+
+            ui.separator();
+            ui.label("Capture: PD traffic and samples as the meter sends them (.km003c).");
+            match &self.capture {
+                Some(capture) => {
+                    let frames = capture.frames;
+                    if ui.button("Stop Capture").clicked() {
+                        self.stop_capture();
+                    }
+                    ui.label(format!("Responses: {frames}"));
+                }
+                None => {
+                    if ui
+                        .add_enabled(self.streaming, egui::Button::new("Record Capture"))
+                        .clicked()
+                    {
+                        self.start_capture();
+                    }
+                }
+            }
+            if !self.capture_status.is_empty() {
+                ui.small(&self.capture_status);
+            }
         }
     }
 
