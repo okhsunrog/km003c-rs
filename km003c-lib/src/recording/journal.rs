@@ -20,7 +20,7 @@ use super::row::{ROW_SIZE, RecordingRow};
 use super::writer::RecordingError;
 use super::{RecordingFormat, RecordingMetadata};
 
-const MAGIC: &[u8; 8] = b"KM3CJRN1";
+const MAGIC: &[u8; 8] = b"KM3CJRN2";
 pub(crate) const EXTENSION: &str = "km003c-journal";
 
 /// What the journal is recorded for.
@@ -65,6 +65,11 @@ impl JournalHeader {
         reader
             .read_exact(&mut magic)
             .map_err(|_| invalid("the header is incomplete"))?;
+        if &magic[..MAGIC.len()] == b"KM3CJRN1" {
+            return Err(invalid(
+                "it was written by km003c-lib 0.4 (journal format 1); recover it with that version",
+            ));
+        }
         if &magic[..MAGIC.len()] != MAGIC {
             return Err(invalid("the file does not start with the journal signature"));
         }

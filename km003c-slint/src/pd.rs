@@ -62,7 +62,7 @@ impl PdState {
                 match event.data {
                     PdEventData::Connect { .. } => self.tracker.observe_event(true, now),
                     PdEventData::Disconnect { .. } => self.tracker.observe_event(false, now),
-                    PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::DeviceStatus { .. } => {}
+                    PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::UnknownStatus { .. } => {}
                 }
                 let entry = self.logger.log_event(event);
                 self.contract.observe(&entry);

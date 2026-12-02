@@ -42,21 +42,21 @@ fn test_parse_packet_40010001() {
     );
 }
 
+/// The meter's confirmation of a MemoryRead for the hardware ID: type 0x44
+/// with bit 7 set and a data header counting four words, the request's
+/// address, size, 0xFFFFFFFF and CRC.
 #[test]
-fn test_ctrl0() {
-    let hex_data = "c4050101500401400c000000ffffffff74b2334f";
-    let bytes = hex_to_bytes(hex_data);
-    let packet = RawPacket::try_from(bytes).expect("Failed to parse packet");
-    println!("Ctrl0 Auth Packet: {:?}", packet);
+fn parses_memory_read_confirmation() {
+    let packet =
+        RawPacket::try_from(hex_to_bytes("c4050101500401400c000000ffffffff74b2334f")).expect("Failed to parse packet");
 
-    // Check if it's a Data packet with logical packets
-    if let Some(logical_packets) = packet.logical_packets() {
-        println!("Logical packets count: {}", logical_packets.len());
-        for (i, lp) in logical_packets.iter().enumerate() {
-            println!(
-                "  Logical packet {}: attr={:?}, next={}, size={}",
-                i, lp.attribute, lp.next, lp.size
-            );
-        }
-    }
+    assert_eq!(packet.packet_type(), PacketType::MemoryRead);
+    assert_eq!(packet.id(), 5);
+    let RawPacket::SimpleData { header, payload } = &packet else {
+        panic!("expected a data packet without logical packets, got {packet:?}");
+    };
+    assert!(header.reserved_flag());
+    assert_eq!(header.obj_count_words(), 4);
+    assert_eq!(payload[..4], 0x4001_0450_u32.to_le_bytes(), "hardware ID address");
+    assert_eq!(payload[4..8], 12_u32.to_le_bytes(), "hardware ID size");
 }

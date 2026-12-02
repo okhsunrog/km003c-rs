@@ -178,7 +178,7 @@ impl AdcCapture {
         if let Some(csv) = &mut csv {
             writeln!(
                 csv,
-                "capture_s,elapsed_us,sequence,vbus_uv,ibus_ua,power_uw,cc1_uv,cc2_uv,dp_uv,dm_uv,missing_samples"
+                "capture_s,elapsed_us,device_time_ms,vbus_uv,ibus_ua,power_uw,cc1_uv,cc2_uv,dp_uv,dm_uv,missing_samples"
             )?;
         }
         Ok(Self {
@@ -215,9 +215,9 @@ impl AdcCapture {
                 }
                 if (self.samples - 1).is_multiple_of(self.every) {
                     println!(
-                        "[capture +{capture_s:.3}s] ADC +{:.3}s seq={} VBUS={voltage:.3}V IBUS={:.3}A CC1={:.3}V CC2={:.3}V missing={}",
+                        "[capture +{capture_s:.3}s] ADC +{:.3}s t={}ms VBUS={voltage:.3}V IBUS={:.3}A CC1={:.3}V CC2={:.3}V missing={}",
                         sample.elapsed_seconds(),
-                        sample.sequence,
+                        sample.timestamp_ms,
                         sample.ibus_ua as f64 / 1e6,
                         sample.cc1_uv as f64 / 1e6,
                         sample.cc2_uv as f64 / 1e6,
@@ -252,7 +252,7 @@ fn write_adc_row(output: &mut impl Write, capture_s: f64, sample: MeasurementSam
         output,
         "{capture_s:.6},{},{},{},{},{},{},{},{},{},{}",
         sample.elapsed_us,
-        sample.sequence,
+        sample.timestamp_ms,
         sample.vbus_uv,
         sample.ibus_ua,
         sample.power_uw,
@@ -305,9 +305,9 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
                 event.title().to_uppercase()
             );
         }
-        DecodedPdEvent::DeviceStatus { timestamp, code, raw } => {
+        DecodedPdEvent::UnknownStatus { timestamp, code, raw } => {
             println!(
-                "[{:>8.3}s] Device status 0x{code:02X}: {raw:02X?}",
+                "[{:>8.3}s] Unknown status record 0x{code:02X}: {raw:02X?}",
                 timestamp.get::<millisecond>() / 1000.0
             );
         }
@@ -627,12 +627,11 @@ mod tests {
             adc_output: None,
         };
         let mut capture = AdcCapture::new(&args, GraphSampleRate::Sps50).unwrap();
-        let sample = |sequence| {
+        let sample = |timestamp_ms| {
             let vbus = ElectricPotential::new::<volt>(5.125);
             let ibus = ElectricCurrent::new::<ampere>(-0.015);
             AdcQueueSample {
-                sequence,
-                marker: 0,
+                timestamp_ms,
                 vbus,
                 ibus,
                 power: vbus * ibus,

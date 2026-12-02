@@ -271,8 +271,8 @@ pub enum PdEventData {
     },
     /// A reset, retry or receive error.
     Link(PdLinkEvent),
-    /// Another firmware status record, not a PD wire message.
-    DeviceStatus {
+    /// A status record whose code is not one of the known events.
+    UnknownStatus {
         code: u8,
         raw: Vec<u8>,
     },
@@ -309,11 +309,11 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
                 inner.set_item("title", event.title())?;
                 dict.set_item("Link", inner)?;
             }
-            Self::DeviceStatus { code, raw } => {
+            Self::UnknownStatus { code, raw } => {
                 let inner = PyDict::new(py);
                 inner.set_item("code", code)?;
                 inner.set_item("raw", raw)?;
-                dict.set_item("DeviceStatus", inner)?;
+                dict.set_item("UnknownStatus", inner)?;
             }
             Self::PdMessage { sop, wire_data } => {
                 let inner = PyDict::new(py);
@@ -394,7 +394,7 @@ impl PdEventStream {
                     (PD_EVENT_CODE_CONNECT, Some(cc), _) => PdEventData::Connect { cc },
                     (PD_EVENT_CODE_DISCONNECT, Some(cc), _) => PdEventData::Disconnect { cc },
                     (_, _, Some(event)) => PdEventData::Link(event),
-                    _ => PdEventData::DeviceStatus {
+                    _ => PdEventData::UnknownStatus {
                         code,
                         raw: record.to_vec(),
                     },
@@ -506,8 +506,8 @@ impl PdEvent {
                 event.title(),
                 self.sent_by_meter
             ),
-            PdEventData::DeviceStatus { code, raw } => format!(
-                "PdEvent(timestamp={}ms, type=device_status, code={code:#04x}, raw={raw:02X?})",
+            PdEventData::UnknownStatus { code, raw } => format!(
+                "PdEvent(timestamp={}ms, type=unknown_status, code={code:#04x}, raw={raw:02X?})",
                 self.timestamp.get::<millisecond>()
             ),
             PdEventData::PdMessage { sop, wire_data } => format!(

@@ -1,7 +1,7 @@
 //! Recording measurements to Parquet or CSV, and exporting offline logs.
 //!
-//! Every file shares one 23-column schema, [`RECORDING_SCHEMA_VERSION`]:
-//! device-relative time and sequence information, VBUS, current and power,
+//! Every file shares one 22-column schema, [`RECORDING_SCHEMA_VERSION`]:
+//! elapsed and device time, sample quality, VBUS, current and power,
 //! the CC and D+/D- voltages, and cumulative charge and energy. Integer
 //! electrical columns carry their unit in the name (`*_uv`, `*_ua`, `*_uw`).
 //!
@@ -34,7 +34,7 @@ pub use export::{
 pub use writer::{Recorder, RecordingError, RecordingEvent, RecoveryOutcome, recover_interrupted};
 
 /// Version of the column layout, stored in Parquet metadata.
-pub const RECORDING_SCHEMA_VERSION: &str = "1";
+pub const RECORDING_SCHEMA_VERSION: &str = "2";
 
 /// File format of a recording or export.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -112,8 +112,8 @@ pub struct RecordingSummary {
     pub missing_samples: u64,
     /// Time covered by interpolated intervals.
     pub interpolated_duration_us: u64,
-    /// Duplicate, stale or out-of-sequence samples left out.
-    pub discarded_sequence_samples: u64,
+    /// Samples the meter sent again, left out.
+    pub discarded_repeats: u64,
 }
 
 impl RecordingSummary {
@@ -125,7 +125,7 @@ impl RecordingSummary {
             elapsed_us: 0,
             missing_samples: 0,
             interpolated_duration_us: 0,
-            discarded_sequence_samples: 0,
+            discarded_repeats: 0,
         }
     }
 

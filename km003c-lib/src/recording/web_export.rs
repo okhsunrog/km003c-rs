@@ -1,4 +1,4 @@
-//! Cooperative single-thread browser export. The 23-column desktop schema is retained.
+//! Cooperative single-thread browser export. The 22-column desktop schema is retained.
 use super::row::RecordingRow;
 use super::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata};
 use crate::offline_view::OfflineRecordingView;
@@ -33,20 +33,19 @@ impl std::fmt::Display for Cell {
         }
     }
 }
-type Row = [Option<Cell>; 23];
-const HEADERS: [&str; 23] = [
+type Row = [Option<Cell>; 22];
+const HEADERS: [&str; 22] = [
     "elapsed_us",
     "sample_index",
-    "sequence",
-    "marker",
+    "device_time_ms",
     "sample_rate_hz",
     "missing_samples",
     "gap_duration_us",
     "interpolated",
     "cumulative_missing_samples",
     "cumulative_interpolated_duration_us",
-    "discarded_sequence_samples",
-    "cumulative_discarded_sequence_samples",
+    "discarded_repeats",
+    "cumulative_discarded_repeats",
     "vbus_uv",
     "ibus_ua",
     "power_uw",
@@ -62,16 +61,15 @@ const HEADERS: [&str; 23] = [
 const SCHEMA: &str = r#"message km003c {
 OPTIONAL INT64 elapsed_us (INTEGER(64,false));
 OPTIONAL INT64 sample_index (INTEGER(64,false));
-OPTIONAL INT32 sequence (INTEGER(32,false));
-OPTIONAL INT32 marker (INTEGER(32,false));
+OPTIONAL INT32 device_time_ms (INTEGER(32,false));
 OPTIONAL INT32 sample_rate_hz (INTEGER(32,false));
 OPTIONAL INT32 missing_samples (INTEGER(32,false));
 OPTIONAL INT64 gap_duration_us (INTEGER(64,false));
 OPTIONAL BOOLEAN interpolated;
 OPTIONAL INT64 cumulative_missing_samples (INTEGER(64,false));
 OPTIONAL INT64 cumulative_interpolated_duration_us (INTEGER(64,false));
-OPTIONAL INT32 discarded_sequence_samples (INTEGER(32,false));
-OPTIONAL INT64 cumulative_discarded_sequence_samples (INTEGER(64,false));
+OPTIONAL INT32 discarded_repeats (INTEGER(32,false));
+OPTIONAL INT64 cumulative_discarded_repeats (INTEGER(64,false));
 OPTIONAL INT64 vbus_uv;
 OPTIONAL INT64 ibus_ua;
 OPTIONAL INT64 power_uw;
@@ -88,16 +86,15 @@ fn live_row(row: &RecordingRow) -> Row {
     [
         Some(Cell::U64(row.elapsed_us)),
         Some(Cell::U64(row.sample_index)),
-        Some(Cell::U32(row.sequence)),
-        Some(Cell::U32(row.marker)),
+        Some(Cell::U32(row.device_time_ms)),
         Some(Cell::U32(row.sample_rate_hz)),
         Some(Cell::U32(row.missing_samples)),
         Some(Cell::U64(row.gap_duration_us)),
         Some(Cell::Bool(row.interpolated)),
         Some(Cell::U64(row.cumulative_missing_samples)),
         Some(Cell::U64(row.cumulative_interpolated_duration_us)),
-        Some(Cell::U32(row.discarded_sequence_samples)),
-        Some(Cell::U64(row.cumulative_discarded_sequence_samples)),
+        Some(Cell::U32(row.discarded_repeats)),
+        Some(Cell::U64(row.cumulative_discarded_repeats)),
         Some(Cell::I64(row.vbus_uv)),
         Some(Cell::I64(row.ibus_ua)),
         Some(Cell::I64(row.power_uw)),
@@ -116,7 +113,6 @@ fn offline_row(view: &OfflineRecordingView, index: usize) -> Row {
     [
         Some(Cell::U64(row.elapsed_us)),
         Some(Cell::U64(row.sample_index)),
-        None,
         None,
         None,
         None,
@@ -239,7 +235,7 @@ async fn encode(
             for start in (0..len).step_by(8192) {
                 let rows: Vec<_> = (start..(start + 8192).min(len)).map(&row).collect();
                 let mut group = writer.next_row_group().map_err(|e| e.to_string())?;
-                for index in 0..23 {
+                for index in 0..22 {
                     let mut column = group
                         .next_column()
                         .map_err(|e| e.to_string())?
@@ -261,11 +257,11 @@ async fn encode(
                         }};
                     }
                     match index {
-                        2 | 3 | 4 | 5 | 10 => write_column!(U32, Int32Type, |value: u32| value as i32),
-                        0 | 1 | 6 | 8 | 9 | 11 => write_column!(U64, Int64Type, |value: u64| value as i64),
-                        12 | 13 | 14 | 19 | 20 | 21 | 22 => write_column!(I64, Int64Type, std::convert::identity),
-                        15..=18 => write_column!(F64, DoubleType, std::convert::identity),
-                        7 => write_column!(Bool, BoolType, std::convert::identity),
+                        2 | 3 | 4 | 9 => write_column!(U32, Int32Type, |value: u32| value as i32),
+                        0 | 1 | 5 | 7 | 8 | 10 => write_column!(U64, Int64Type, |value: u64| value as i64),
+                        11 | 12 | 13 | 18..=21 => write_column!(I64, Int64Type, std::convert::identity),
+                        14..=17 => write_column!(F64, DoubleType, std::convert::identity),
+                        6 => write_column!(Bool, BoolType, std::convert::identity),
                         _ => unreachable!(),
                     }
                     column.close().map_err(|e| e.to_string())?;
@@ -319,16 +315,16 @@ mod tests {
     #[test]
     fn live_and_offline_export_use_the_shared_schema() {
         let live = live_row(&RecordingRow {
-            sequence: u32::MAX,
+            device_time_ms: u32::MAX,
             interpolated: true,
             ..Default::default()
         });
         assert!(matches!(live[2], Some(Cell::U32(u32::MAX))));
-        assert!(matches!(live[7], Some(Cell::Bool(true))));
+        assert!(matches!(live[6], Some(Cell::Bool(true))));
         let view = crate::offline_view::captured_test_view();
         let offline = offline_row(&view, 0);
         assert!(offline[2].is_none());
-        assert!(matches!(offline[12], Some(Cell::I64(4_999_553))));
+        assert!(matches!(offline[11], Some(Cell::I64(4_999_553))));
         let metadata = metadata(
             RecordingMetadata {
                 model: "KM003C".into(),
@@ -342,12 +338,12 @@ mod tests {
     }
 
     fn test_row() -> Row {
-        let mut row = [None; 23];
+        let mut row = [None; 22];
         row[0] = Some(Cell::U64(20_000));
         row[1] = Some(Cell::U64(1));
-        row[12] = Some(Cell::I64(5_000_000));
-        row[13] = Some(Cell::I64(-1_000_000));
-        row[15] = Some(Cell::F64(-100.25));
+        row[11] = Some(Cell::I64(5_000_000));
+        row[12] = Some(Cell::I64(-1_000_000));
+        row[14] = Some(Cell::F64(-100.25));
         row
     }
 
@@ -364,11 +360,11 @@ mod tests {
         let reader = SerializedFileReader::new(bytes::Bytes::from(data)).unwrap();
         assert_eq!(reader.num_row_groups(), 2);
         assert_eq!(reader.metadata().file_metadata().num_rows(), 8193);
-        assert_eq!(reader.metadata().file_metadata().schema_descr().num_columns(), 23);
+        assert_eq!(reader.metadata().file_metadata().schema_descr().num_columns(), 22);
         let row = reader.get_row_iter(None).unwrap().last().unwrap().unwrap();
         assert_eq!(row.get_ulong(0).unwrap(), 20_000);
-        assert_eq!(row.get_long(13).unwrap(), -1_000_000);
-        assert_eq!(row.get_double(15).unwrap(), -100.25);
+        assert_eq!(row.get_long(12).unwrap(), -1_000_000);
+        assert_eq!(row.get_double(14).unwrap(), -100.25);
         assert!(matches!(
             row.get_column_iter().nth(2).unwrap().1,
             parquet::record::Field::Null
@@ -386,11 +382,11 @@ mod tests {
         let data = encode(RecordingFormat::Csv, vec![], 1, |_| test_row()).await.unwrap();
         let text = String::from_utf8(data).unwrap();
         let mut lines = text.lines();
-        assert_eq!(lines.next().unwrap().split(',').count(), 23);
+        assert_eq!(lines.next().unwrap().split(',').count(), 22);
         let values: Vec<_> = lines.next().unwrap().split(',').collect();
-        assert_eq!(values.len(), 23);
+        assert_eq!(values.len(), 22);
         assert_eq!(values[2], "");
-        assert_eq!(values[13], "-1000000");
-        assert_eq!(values[15], "-100.25");
+        assert_eq!(values[12], "-1000000");
+        assert_eq!(values[14], "-100.25");
     }
 }

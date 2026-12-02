@@ -5,7 +5,7 @@ use crate::measurement::MeasurementSample;
 /// Journal record size: the fields of [`RecordingRow`] in declaration order,
 /// little-endian, with `interpolated` as one byte.
 #[cfg(feature = "polars")]
-pub(crate) const ROW_SIZE: usize = 157;
+pub(crate) const ROW_SIZE: usize = 153;
 
 /// Where a recording starts on the accumulator's timeline and totals.
 ///
@@ -19,7 +19,7 @@ pub(crate) struct RecordingOrigin {
     energy_throughput_uwh: f64,
     cumulative_missing_samples: u64,
     cumulative_interpolated_duration_us: u64,
-    cumulative_discarded_sequence_samples: u64,
+    cumulative_discarded_repeats: u64,
 }
 
 impl From<Option<MeasurementSample>> for RecordingOrigin {
@@ -32,7 +32,7 @@ impl From<Option<MeasurementSample>> for RecordingOrigin {
             energy_throughput_uwh: sample.energy_throughput_uwh,
             cumulative_missing_samples: sample.cumulative_missing_samples,
             cumulative_interpolated_duration_us: sample.cumulative_interpolated_duration_us,
-            cumulative_discarded_sequence_samples: sample.cumulative_discarded_sequence_samples,
+            cumulative_discarded_repeats: sample.cumulative_discarded_repeats,
         })
     }
 }
@@ -41,16 +41,15 @@ impl From<Option<MeasurementSample>> for RecordingOrigin {
 pub(crate) struct RecordingRow {
     pub(crate) elapsed_us: u64,
     pub(crate) sample_index: u64,
-    pub(crate) sequence: u32,
-    pub(crate) marker: u32,
+    pub(crate) device_time_ms: u32,
     pub(crate) sample_rate_hz: u32,
     pub(crate) missing_samples: u32,
     pub(crate) gap_duration_us: u64,
     pub(crate) interpolated: bool,
     pub(crate) cumulative_missing_samples: u64,
     pub(crate) cumulative_interpolated_duration_us: u64,
-    pub(crate) discarded_sequence_samples: u32,
-    pub(crate) cumulative_discarded_sequence_samples: u64,
+    pub(crate) discarded_repeats: u32,
+    pub(crate) cumulative_discarded_repeats: u64,
     pub(crate) vbus_uv: i64,
     pub(crate) ibus_ua: i64,
     pub(crate) power_uw: i64,
@@ -69,8 +68,7 @@ impl RecordingRow {
         Self {
             elapsed_us: sample.elapsed_us.saturating_sub(origin.elapsed_us),
             sample_index,
-            sequence: u32::from(sample.sequence),
-            marker: u32::from(sample.marker),
+            device_time_ms: sample.timestamp_ms,
             sample_rate_hz: u32::from(sample.sample_rate_hz),
             missing_samples: u32::from(sample.missing_samples),
             gap_duration_us: sample.gap_duration_us,
@@ -81,10 +79,10 @@ impl RecordingRow {
             cumulative_interpolated_duration_us: sample
                 .cumulative_interpolated_duration_us
                 .saturating_sub(origin.cumulative_interpolated_duration_us),
-            discarded_sequence_samples: sample.discarded_sequence_samples,
-            cumulative_discarded_sequence_samples: sample
-                .cumulative_discarded_sequence_samples
-                .saturating_sub(origin.cumulative_discarded_sequence_samples),
+            discarded_repeats: sample.discarded_repeats,
+            cumulative_discarded_repeats: sample
+                .cumulative_discarded_repeats
+                .saturating_sub(origin.cumulative_discarded_repeats),
             vbus_uv: sample.vbus_uv,
             ibus_ua: sample.ibus_ua,
             power_uw: sample.power_uw,
@@ -103,16 +101,15 @@ impl RecordingRow {
     pub(crate) fn encode(&self, out: &mut Vec<u8>) {
         out.extend_from_slice(&self.elapsed_us.to_le_bytes());
         out.extend_from_slice(&self.sample_index.to_le_bytes());
-        out.extend_from_slice(&self.sequence.to_le_bytes());
-        out.extend_from_slice(&self.marker.to_le_bytes());
+        out.extend_from_slice(&self.device_time_ms.to_le_bytes());
         out.extend_from_slice(&self.sample_rate_hz.to_le_bytes());
         out.extend_from_slice(&self.missing_samples.to_le_bytes());
         out.extend_from_slice(&self.gap_duration_us.to_le_bytes());
         out.push(u8::from(self.interpolated));
         out.extend_from_slice(&self.cumulative_missing_samples.to_le_bytes());
         out.extend_from_slice(&self.cumulative_interpolated_duration_us.to_le_bytes());
-        out.extend_from_slice(&self.discarded_sequence_samples.to_le_bytes());
-        out.extend_from_slice(&self.cumulative_discarded_sequence_samples.to_le_bytes());
+        out.extend_from_slice(&self.discarded_repeats.to_le_bytes());
+        out.extend_from_slice(&self.cumulative_discarded_repeats.to_le_bytes());
         for value in [self.vbus_uv, self.ibus_ua, self.power_uw] {
             out.extend_from_slice(&value.to_le_bytes());
         }
@@ -135,16 +132,15 @@ impl RecordingRow {
         Self {
             elapsed_us: fields.u64(),
             sample_index: fields.u64(),
-            sequence: fields.u32(),
-            marker: fields.u32(),
+            device_time_ms: fields.u32(),
             sample_rate_hz: fields.u32(),
             missing_samples: fields.u32(),
             gap_duration_us: fields.u64(),
             interpolated: fields.take::<1>()[0] != 0,
             cumulative_missing_samples: fields.u64(),
             cumulative_interpolated_duration_us: fields.u64(),
-            discarded_sequence_samples: fields.u32(),
-            cumulative_discarded_sequence_samples: fields.u64(),
+            discarded_repeats: fields.u32(),
+            cumulative_discarded_repeats: fields.u64(),
             vbus_uv: fields.i64(),
             ibus_ua: fields.i64(),
             power_uw: fields.i64(),
@@ -194,16 +190,15 @@ pub(crate) fn test_sample(elapsed_us: u64, missing: u64, interpolated_us: u64) -
     MeasurementSample {
         elapsed_us,
         sample_index: 100,
-        sequence: 42,
-        marker: 7,
+        timestamp_ms: 0x0007_002a,
         sample_rate_hz: 50,
         missing_samples: missing as u16,
         gap_duration_us: interpolated_us,
         interpolated: missing > 0,
         cumulative_missing_samples: missing,
         cumulative_interpolated_duration_us: interpolated_us,
-        discarded_sequence_samples: 0,
-        cumulative_discarded_sequence_samples: 0,
+        discarded_repeats: 0,
+        cumulative_discarded_repeats: 0,
         vbus_uv: 5_000_000,
         ibus_ua: -1_000_000,
         power_uw: -5_000_000,

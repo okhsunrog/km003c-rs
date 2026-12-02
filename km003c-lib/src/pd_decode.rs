@@ -79,7 +79,7 @@ pub enum DecodedPdEvent {
         sent_by_meter: bool,
         event: PdLinkEvent,
     },
-    DeviceStatus {
+    UnknownStatus {
         timestamp: Time,
         code: u8,
         raw: Vec<u8>,
@@ -153,7 +153,7 @@ impl PdSessionDecoder {
                     event: *link,
                 }
             }
-            PdEventData::DeviceStatus { code, raw } => DecodedPdEvent::DeviceStatus {
+            PdEventData::UnknownStatus { code, raw } => DecodedPdEvent::UnknownStatus {
                 timestamp: event.timestamp,
                 code: *code,
                 raw: raw.clone(),

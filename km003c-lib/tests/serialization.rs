@@ -146,7 +146,7 @@ fn adc_rate_lives_in_the_low_bits_of_the_cc2_average() {
     let adc = packet.get_adc().unwrap();
     assert_eq!(adc.sample_rate, Some(km003c_lib::adc::SampleRate::Sps50));
     assert_eq!(adc.sample_rate_raw, 2);
-    assert_eq!(adc.status_word & 0xff, 0xfe);
+    assert_eq!(adc.reserved_36 & 0xff, 0xfe);
     assert_eq!(
         adc.cc2_average.get::<uom::si::electric_potential::millivolt>(),
         f64::from(cc2_with_rate & !0b11)

@@ -402,7 +402,7 @@ mod tests {
                 std::env::temp_dir().join(format!("km003c-export-{}.{}", std::process::id(), format.extension()));
             write_log(&path, format, &device, captured_log()).unwrap();
             let frame = read_recording(&path).unwrap();
-            assert_eq!(frame.shape(), (1, 23));
+            assert_eq!(frame.shape(), (1, 22));
             assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(4_999_553));
             assert_eq!(frame.column("ibus_ua").unwrap().i64().unwrap().get(0), Some(-1_904_607));
             assert_eq!(

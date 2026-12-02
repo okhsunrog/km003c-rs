@@ -5,7 +5,7 @@ use uom::si::electric_potential::{microvolt, millivolt};
 use uom::si::f64::{ElectricCurrent, ElectricPotential, Frequency, Power, Time};
 use uom::si::frequency::hertz;
 use uom::si::time::millisecond;
-use zerocopy::byteorder::little_endian::{I32, U16};
+use zerocopy::byteorder::little_endian::{I32, U16, U32};
 use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout, Unaligned};
 
 #[cfg(feature = "serde")]
@@ -33,9 +33,10 @@ pub enum GraphSampleRate {
 }
 
 impl GraphSampleRate {
-    const SEQUENCE_TICKS_PER_SECOND: u16 = 1000;
+    /// The device clock that stamps samples ticks once per millisecond.
+    const DEVICE_CLOCK_HZ: u32 = 1000;
 
-    const fn sample_count_per_second(self) -> u16 {
+    const fn sample_count_per_second(self) -> u32 {
         match self {
             Self::Sps2 => 2,
             Self::Sps10 => 10,
@@ -44,9 +45,9 @@ impl GraphSampleRate {
         }
     }
 
-    /// Expected increment of the device's 1000 Hz sequence counter.
-    pub const fn sequence_step(self) -> u16 {
-        Self::SEQUENCE_TICKS_PER_SECOND / self.sample_count_per_second()
+    /// Device time between consecutive samples, in milliseconds.
+    pub const fn step_ms(self) -> u32 {
+        Self::DEVICE_CLOCK_HZ / self.sample_count_per_second()
     }
 
     /// Sampling frequency represented as a typed physical quantity.
@@ -54,9 +55,9 @@ impl GraphSampleRate {
         Frequency::new::<hertz>(f64::from(self.sample_count_per_second()))
     }
 
-    /// Frequency of the wrapping sequence counter used by graph samples.
-    pub fn sequence_counter_frequency() -> Frequency {
-        Frequency::new::<hertz>(f64::from(Self::SEQUENCE_TICKS_PER_SECOND))
+    /// Frequency of the device clock that stamps samples.
+    pub fn device_clock_frequency() -> Frequency {
+        Frequency::new::<hertz>(f64::from(Self::DEVICE_CLOCK_HZ))
     }
 
     /// Voltage represented by one auxiliary-line raw count.
@@ -70,8 +71,8 @@ impl GraphSampleRate {
         }
     }
 
-    /// Infer the configured rate from a contiguous sequence-counter step.
-    pub const fn from_sequence_step(step: u16) -> Option<Self> {
+    /// Infer the configured rate from the time between two samples.
+    pub const fn from_step_ms(step: u32) -> Option<Self> {
         match step {
             500 => Some(Self::Sps2),
             100 => Some(Self::Sps10),
@@ -81,17 +82,24 @@ impl GraphSampleRate {
         }
     }
 
-    /// Number of samples missing between two sequence counter values.
-    pub fn missing_samples(self, previous: u16, current: u16) -> u16 {
-        let elapsed_ticks = current.wrapping_sub(previous);
-        elapsed_ticks.saturating_sub(self.sequence_step()) / self.sequence_step()
+    /// Samples missing between two sample times, in milliseconds. A sample
+    /// at or before `previous` (a repeat) misses none.
+    pub fn missing_samples(self, previous_ms: u32, current_ms: u32) -> u32 {
+        let elapsed = device_elapsed_ms(previous_ms, current_ms).unwrap_or(0);
+        elapsed.saturating_sub(self.step_ms()) / self.step_ms()
     }
 }
 
-/// Elapsed device time between two values of the wrapping AdcQueue sequence counter.
-pub fn sequence_elapsed(previous: u16, current: u16) -> Time {
-    let elapsed_ticks = current.wrapping_sub(previous);
-    Time::new::<millisecond>(f64::from(elapsed_ticks))
+/// Device time from `previous_ms` forward to `current_ms`, across the 32-bit
+/// counter's wrap; `None` when `current_ms` lies before `previous_ms`.
+pub fn device_elapsed_ms(previous_ms: u32, current_ms: u32) -> Option<u32> {
+    let elapsed = current_ms.wrapping_sub(previous_ms);
+    (elapsed <= u32::MAX / 2).then_some(elapsed)
+}
+
+/// [`device_elapsed_ms`] as a time; `None` when `current_ms` comes first.
+pub fn device_elapsed(previous_ms: u32, current_ms: u32) -> Option<Time> {
+    device_elapsed_ms(previous_ms, current_ms).map(|ms| Time::new::<millisecond>(f64::from(ms)))
 }
 
 impl fmt::Display for GraphSampleRate {
@@ -121,10 +129,8 @@ impl fmt::Display for GraphSampleRate {
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 struct AdcQueueSampleWire {
-    /// Incrementing sequence number for detecting dropped samples
-    pub sequence: U16,
-    /// Marker/flags field (varies by firmware version and mode, not temperature)
-    pub marker: U16,
+    /// Device time in milliseconds: the low 32 bits of the uptime counter.
+    pub timestamp_ms: U32,
     /// VBUS voltage in microvolts (µV)
     pub vbus_uv: I32,
     /// IBUS current in microamperes (µA), signed
@@ -142,19 +148,16 @@ struct AdcQueueSampleWire {
 /// Lossless raw AdcQueue sample.
 ///
 /// The firmware stamps each sample with the low 32 bits of its millisecond
-/// uptime counter, the clock of the PD timestamps too: `sequence` holds bits
-/// 0-15 and `marker` bits 16-31, so [`timestamp_ms`](Self::timestamp_ms) is
-/// the full device time. The four auxiliary-line fields are device counts
-/// rather than voltages; converting them requires the sample rate selected
-/// by `StartGraph`.
+/// uptime counter, the clock of the PD timestamps too. Earlier readings split
+/// it into a 16-bit "sequence" and a "marker". The four auxiliary-line fields
+/// are device counts rather than voltages; converting them requires the
+/// sample rate selected by `StartGraph`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(get_all, skip_from_py_object))]
 pub struct AdcQueueSampleRaw {
-    /// Device time in milliseconds, bits 0-15.
-    pub sequence: u16,
-    /// Device time in milliseconds, bits 16-31 (historically called a marker).
-    pub marker: u16,
+    /// Device time in milliseconds, on the clock of the PD timestamps.
+    pub timestamp_ms: u32,
     pub vbus_uv: i32,
     pub ibus_ua: i32,
     pub cc1_raw: u16,
@@ -166,8 +169,7 @@ pub struct AdcQueueSampleRaw {
 impl From<AdcQueueSampleWire> for AdcQueueSampleRaw {
     fn from(raw: AdcQueueSampleWire) -> Self {
         Self {
-            sequence: raw.sequence.get(),
-            marker: raw.marker.get(),
+            timestamp_ms: raw.timestamp_ms.get(),
             vbus_uv: raw.vbus_uv.get(),
             ibus_ua: raw.ibus_ua.get(),
             cc1_raw: raw.cc1_raw.get(),
@@ -181,8 +183,7 @@ impl From<AdcQueueSampleWire> for AdcQueueSampleRaw {
 impl From<AdcQueueSampleRaw> for AdcQueueSampleWire {
     fn from(raw: AdcQueueSampleRaw) -> Self {
         Self {
-            sequence: U16::new(raw.sequence),
-            marker: U16::new(raw.marker),
+            timestamp_ms: U32::new(raw.timestamp_ms),
             vbus_uv: I32::new(raw.vbus_uv),
             ibus_ua: I32::new(raw.ibus_ua),
             cc1_raw: U16::new(raw.cc1_raw),
@@ -241,17 +242,18 @@ impl AdcQueueRawData {
         }
     }
 
-    pub fn sequence_range(&self) -> Option<(u16, u16)> {
+    /// Device times of the first and last sample, in milliseconds.
+    pub fn time_range(&self) -> Option<(u32, u32)> {
         self.samples
             .first()
             .zip(self.samples.last())
-            .map(|(first, last)| (first.sequence, last.sequence))
+            .map(|(first, last)| (first.timestamp_ms, last.timestamp_ms))
     }
 
     pub fn has_dropped_samples(&self, rate: GraphSampleRate) -> bool {
         self.samples
             .windows(2)
-            .any(|window| rate.missing_samples(window[0].sequence, window[1].sequence) > 0)
+            .any(|window| rate.missing_samples(window[0].timestamp_ms, window[1].timestamp_ms) > 0)
     }
 
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -268,10 +270,8 @@ impl AdcQueueRawData {
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "python", pyo3::pyclass(skip_from_py_object, name = "AdcQueueSample"))]
 pub struct AdcQueueSample {
-    /// Device time in milliseconds, bits 0-15.
-    pub sequence: u16,
-    /// Device time in milliseconds, bits 16-31 (historically called a marker).
-    pub marker: u16,
+    /// Device time in milliseconds, on the clock of the PD timestamps.
+    pub timestamp_ms: u32,
     pub vbus: ElectricPotential,
     pub ibus: ElectricCurrent,
     pub power: Power,
@@ -281,21 +281,7 @@ pub struct AdcQueueSample {
     pub vdm: ElectricPotential,
 }
 
-impl AdcQueueSampleRaw {
-    /// The sample's device time in milliseconds: the low 32 bits of the
-    /// firmware's uptime counter, on the clock of the PD timestamps.
-    pub const fn timestamp_ms(&self) -> u32 {
-        (self.marker as u32) << 16 | self.sequence as u32
-    }
-}
-
 impl AdcQueueSample {
-    /// The sample's device time in milliseconds: the low 32 bits of the
-    /// firmware's uptime counter, on the clock of the PD timestamps.
-    pub const fn timestamp_ms(&self) -> u32 {
-        (self.marker as u32) << 16 | self.sequence as u32
-    }
-
     /// Convert a raw sample using the units for the configured graph rate.
     pub fn from_raw(raw: AdcQueueSampleRaw, rate: GraphSampleRate) -> Self {
         let vbus = ElectricPotential::new::<microvolt>(f64::from(raw.vbus_uv));
@@ -303,8 +289,7 @@ impl AdcQueueSample {
         let auxiliary_voltage_lsb = rate.auxiliary_voltage_lsb();
 
         Self {
-            sequence: raw.sequence,
-            marker: raw.marker,
+            timestamp_ms: raw.timestamp_ms,
             vbus,
             ibus,
             power: vbus * ibus,
@@ -331,19 +316,21 @@ impl AdcQueueData {
         Ok(AdcQueueRawData::from_bytes(bytes)?.decode(rate))
     }
 
-    /// Get the sequence number range of samples in this queue
-    pub fn sequence_range(&self) -> Option<(u16, u16)> {
+    /// Device times of the first and last sample, in milliseconds.
+    pub fn time_range(&self) -> Option<(u32, u32)> {
         self.samples
             .first()
             .zip(self.samples.last())
-            .map(|(first, last)| (first.sequence, last.sequence))
+            .map(|(first, last)| (first.timestamp_ms, last.timestamp_ms))
     }
 
     /// Check for dropped samples using the configured graph rate.
     pub fn has_dropped_samples(&self) -> bool {
-        self.samples
-            .windows(2)
-            .any(|window| self.rate.missing_samples(window[0].sequence, window[1].sequence) > 0)
+        self.samples.windows(2).any(|window| {
+            self.rate
+                .missing_samples(window[0].timestamp_ms, window[1].timestamp_ms)
+                > 0
+        })
     }
 }
 
@@ -355,9 +342,9 @@ impl AdcQueueRawData {
         self.samples.clone()
     }
 
-    #[pyo3(name = "sequence_range")]
-    fn py_sequence_range(&self) -> Option<(u16, u16)> {
-        self.sequence_range()
+    #[pyo3(name = "time_range")]
+    fn py_time_range(&self) -> Option<(u32, u32)> {
+        self.time_range()
     }
 
     #[pyo3(name = "has_dropped_samples")]
@@ -399,9 +386,9 @@ impl AdcQueueData {
         self.samples.clone()
     }
 
-    #[pyo3(name = "sequence_range")]
-    fn py_sequence_range(&self) -> Option<(u16, u16)> {
-        self.sequence_range()
+    #[pyo3(name = "time_range")]
+    fn py_time_range(&self) -> Option<(u32, u32)> {
+        self.time_range()
     }
 
     #[pyo3(name = "has_dropped_samples")]
@@ -422,12 +409,8 @@ impl AdcQueueData {
 #[pyo3::pymethods]
 impl AdcQueueSample {
     #[getter]
-    fn sequence(&self) -> u16 {
-        self.sequence
-    }
-    #[getter]
-    fn marker(&self) -> u16 {
-        self.marker
+    fn timestamp_ms(&self) -> u32 {
+        self.timestamp_ms
     }
     #[getter]
     fn vbus_v(&self) -> f64 {
@@ -460,8 +443,8 @@ impl AdcQueueSample {
 
     fn __repr__(&self) -> String {
         format!(
-            "AdcQueueSample(seq={}, vbus={:.3}V, ibus={:.3}A, power={:.3}W)",
-            self.sequence,
+            "AdcQueueSample(t={}ms, vbus={:.3}V, ibus={:.3}A, power={:.3}W)",
+            self.timestamp_ms,
             self.vbus.get::<volt>(),
             self.ibus.get::<ampere>(),
             self.power.get::<watt>()

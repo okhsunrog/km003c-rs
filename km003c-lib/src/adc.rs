@@ -86,9 +86,9 @@ pub struct AdcDataRaw {
     pub vdp_mv: U16,           // 0.1 millivolts (instantaneous)
     pub vdm_mv: U16,           // 0.1 millivolts (instantaneous)
     pub internal_vdd_raw: U16, // Internal VDD (0.1 millivolts)
-    /// A firmware status word; the AdcQueue rate setter writes 0x8000 (V1.9.9).
-    /// Its meaning is unknown.
-    pub status_word: U16,
+    /// Constant 0x8000 that the AdcQueue rate setter writes (V1.9.9
+    /// `0x14402`); no firmware code reads it.
+    pub reserved_36: U16,
     /// Averaged CC2 in millivolts. The firmware puts the AdcQueue rate index
     /// (0-3) in the low two bits, so the voltage has a 4 mV resolution.
     pub vcc2_avg_and_rate: U16,
@@ -142,8 +142,9 @@ pub struct AdcDataSimple {
     pub sample_rate: Option<SampleRate>,
     /// The two-bit rate index as sent.
     pub sample_rate_raw: u8,
-    /// A firmware status word preserved from the payload (observed 0x8000).
-    pub status_word: u16,
+    /// Payload bytes 36-37, a constant 0x8000 the firmware never reads,
+    /// kept so the reply re-encodes byte for byte.
+    pub reserved_36: u16,
 }
 
 impl From<AdcDataRaw> for AdcDataSimple {
@@ -174,7 +175,7 @@ impl From<AdcDataRaw> for AdcDataSimple {
             internal_vdd: ElectricPotential::new::<millivolt>(f64::from(raw.internal_vdd_raw.get()) / 10.0),
             sample_rate: SampleRate::try_from(rate_index).ok(),
             sample_rate_raw: rate_index,
-            status_word: raw.status_word.get(),
+            reserved_36: raw.reserved_36.get(),
         }
     }
 }
@@ -197,7 +198,7 @@ impl From<AdcDataSimple> for AdcDataRaw {
             vdp_mv: U16::new((data.vdp.get::<millivolt>() * 10.0).round() as u16),
             vdm_mv: U16::new((data.vdm.get::<millivolt>() * 10.0).round() as u16),
             internal_vdd_raw: U16::new((data.internal_vdd.get::<millivolt>() * 10.0).round() as u16),
-            status_word: U16::new(data.status_word),
+            reserved_36: U16::new(data.reserved_36),
             // Averaged fields are in 1 mV units; CC2's low two bits hold the rate index.
             vcc2_avg_and_rate: U16::new(
                 (data.cc2_average.get::<millivolt>().round() as u16 & !0b11)
@@ -314,8 +315,8 @@ impl AdcDataSimple {
         self.sample_rate_raw
     }
     #[getter]
-    fn status_word(&self) -> u16 {
-        self.status_word
+    fn reserved_36(&self) -> u16 {
+        self.reserved_36
     }
     #[getter]
     fn vbus_uncalibrated_average_raw(&self) -> i32 {

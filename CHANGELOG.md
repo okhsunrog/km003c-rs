@@ -118,6 +118,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Names that described what fields were guessed to be now say what they are:
+  - AdcQueue samples carry one `timestamp_ms: u32`, the meter's time,
+    instead of `sequence` and `marker`; it is bytes 0-3 of the sample.
+    `sequence_range` is `time_range`, `GraphSampleRate::sequence_step` is
+    `step_ms`, `from_sequence_step` is `from_step_ms`,
+    `sequence_counter_frequency` is `device_clock_frequency`, and
+    `sequence_elapsed` is `device_elapsed` / `device_elapsed_ms` (which
+    return `None` for a sample before the previous one).
+    `MeasurementSample` has `timestamp_ms` too, and its
+    `discarded_sequence_samples` counters are `discarded_repeats` and
+    `cumulative_discarded_repeats`; `RecordingSummary` likewise.
+  - The recording schema is version 2 with 22 columns: `device_time_ms`
+    replaces `sequence` and `marker`, and the discard columns are
+    `discarded_repeats` / `cumulative_discarded_repeats`. `pd capture
+    --adc-output` writes `device_time_ms` as well. Crash journals written by
+    0.4 have to be recovered with 0.4.
+  - `PdEventData::DeviceStatus` and `DecodedPdEvent::DeviceStatus` are
+    `UnknownStatus`: with the known events decoded, only status records with
+    an unrecognised code remain. The PD log calls them `Unknown status record`.
+  - `AdcDataRaw::status_word` and `AdcDataSimple::status_word` are
+    `reserved_36`: a constant 0x8000 the firmware never reads.
+
 - `AdcDataSimple::temperature` is an `Option`: `None` when the meter reports
   raw -32768, which it does while streaming at 1000 SPS and for one sample
   period after a rate change, where -256 °C used to be shown. Python's
@@ -156,6 +178,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- `km003c adc stream` printed and counted the AdcQueue samples the meter
+  sends a second time. It now drops them, reports how many, and shows each
+  sample's device time in milliseconds instead of its low 16 bits.
 
 - PdTrace Type-C states had the wrong names: the table followed a string blob
   rather than the firmware's pointer table (V1.9.9 image `0x69d10`). A

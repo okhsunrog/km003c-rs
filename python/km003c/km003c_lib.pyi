@@ -74,15 +74,14 @@ class AdcData:
     internal_vdd_v: float
     sample_rate: SampleRate | None
     sample_rate_raw: int
-    status_word: int
+    reserved_36: int
     vbus_uncalibrated_average_raw: int
     ibus_uncalibrated_average_raw: int
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
 
 class AdcQueueSample:
-    sequence: int
-    marker: int
+    timestamp_ms: int
     vbus_v: float
     ibus_a: float
     power_w: float
@@ -96,14 +95,13 @@ class AdcQueueSample:
 class AdcQueueData:
     rate_index: int
     samples: list[AdcQueueSample]
-    def sequence_range(self) -> tuple[int, int] | None: ...
+    def time_range(self) -> tuple[int, int] | None: ...
     def has_dropped_samples(self) -> bool: ...
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
 
 class AdcQueueSampleRaw:
-    sequence: int
-    marker: int
+    timestamp_ms: int
     vbus_uv: int
     ibus_ua: int
     cc1_raw: int
@@ -114,7 +112,7 @@ class AdcQueueSampleRaw:
 class AdcQueueRawData:
     samples: list[AdcQueueSampleRaw]
     def decode(self, rate_index: int) -> AdcQueueData: ...
-    def sequence_range(self) -> tuple[int, int] | None: ...
+    def time_range(self) -> tuple[int, int] | None: ...
     def has_dropped_samples(self, rate_index: int) -> bool: ...
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
@@ -128,8 +126,9 @@ class PdStatus:
     def __repr__(self) -> str: ...
     def __str__(self) -> str: ...
 
-# One-key dictionary naming the active variant: {"Connect": None},
-# {"Disconnect": None}, {"DeviceStatus": {"code": int, "raw": list[int]}},
+# One-key dictionary naming the active variant: {"Connect": {"cc": int}},
+# {"Disconnect": {"cc": int}}, {"Link": {"code": int, "title": str}},
+# {"UnknownStatus": {"code": int, "raw": list[int]}},
 # or {"PdMessage": {"sop": int, "wire_data": list[int]}}.
 PdEventData = dict[str, Any]
 
