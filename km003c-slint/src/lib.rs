@@ -20,8 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use km003c_lib::{
-    AppearanceTheme, DeviceState, SampleRate, MeasurementAccumulator, MeasurementSample, Metric, Preferences,
-    RecordingFormat, Session, SessionEvent,
+    AppearanceTheme, DeviceState, MeasurementAccumulator, MeasurementSample, Metric, Preferences, RecordingFormat,
+    SampleRate, Session, SessionEvent,
 };
 use slint::wgpu_30::WGPUConfiguration;
 use slint::{FilterModel, Model, VecModel};
