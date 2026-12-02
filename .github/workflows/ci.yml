@@ -150,13 +150,26 @@ jobs:
         os: [macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v7
+      # On Windows, unpacking the cache and running cargo on the C: drive is
+      # slow; a ReFS Dev Drive holding the checkout, CARGO_HOME and the
+      # toolchain avoids most of that.
+      - uses: samypr100/setup-dev-drive@v4
+        if: runner.os == 'Windows'
+        with:
+          drive-size: 10GB
+          workspace-copy: true
+          env-mapping: |
+            CARGO_HOME,{{ DEV_DRIVE }}/.cargo
+            RUSTUP_HOME,{{ DEV_DRIVE }}/.rustup
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@v2
         with:
+          workspaces: ${{ env.DEV_DRIVE_WORKSPACE || '.' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets --all-features --locked
+        working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
 
   python:
     name: Python bindings
