@@ -95,18 +95,22 @@ impl PowerMonitorApp {
         let unix_seconds = km003c_lib::runtime::SystemTime::now()
             .duration_since(km003c_lib::runtime::SystemTime::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
-        let extension = self.recording_format.extension();
+        let (extension, label) = if target == SaveTarget::Capture {
+            capture_recording::capture_file_type()
+        } else {
+            (self.recording_format.extension(), self.recording_format.label())
+        };
         let filename = format!("{prefix}-{unix_seconds}.{extension}");
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = title;
+            let _ = (title, label);
             self.save_to(target, std::path::Path::new(&filename));
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
             let dialog = rfd::AsyncFileDialog::new()
                 .set_title(title)
-                .add_filter(self.recording_format.label(), &[extension])
+                .add_filter(label, &[extension])
                 .set_file_name(filename);
             let (tx, rx) = tokio::sync::oneshot::channel();
             km003c_lib::runtime::spawn(async move {
@@ -143,6 +147,7 @@ impl PowerMonitorApp {
             SaveTarget::Live => self.start_recording_at(path),
             SaveTarget::Buffer => self.export_buffer_to(path),
             SaveTarget::Offline => self.export_offline_log_to(path),
+            SaveTarget::Capture => self.start_capture_at(path),
         }
     }
 

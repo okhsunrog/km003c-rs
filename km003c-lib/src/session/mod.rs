@@ -12,6 +12,7 @@ use crate::runtime::Instant;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
 use futures_util::StreamExt;
 use thiserror::Error;
 use tokio::sync::{mpsc, oneshot};
@@ -19,8 +20,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::device::{PID, VID};
 use crate::error::KMError;
-use crate::message::PayloadData;
-use crate::packet::{Attribute, AttributeSet};
+use crate::message::{Packet, PayloadData};
+use crate::packet::{Attribute, AttributeSet, RawPacket};
 use crate::pd::{PdEvent, PdStatus};
 use crate::{
     AdcQueueSample, DeviceConfig, DeviceSelector, DeviceState, KM003C, LogMetadata, OfflineLog, PdTrace, SampleRate,
@@ -48,6 +49,10 @@ pub enum SessionEvent {
     PdStatusUpdate(PdStatus),
     /// Firmware Type-C and protocol-engine trace.
     PdTrace(PdTrace),
+    /// A response as the meter sent it, recorded with AdcQueue at `rate`;
+    /// sent only while [`Session::set_frame_forwarding`] is on, for
+    /// recording captures.
+    Frame { frame: Bytes, rate: SampleRate },
     /// Device offline-recording catalog.
     OfflineCatalog(Vec<LogMetadata>),
     /// Complete selected offline recording.
@@ -85,6 +90,8 @@ pub enum SessionCommand {
     SetStreaming(bool),
     /// Enable or disable firmware PD trace collection.
     SetPdTraceEnabled(bool),
+    /// Send every response as [`SessionEvent::Frame`] as well.
+    SetFrameForwarding(bool),
     /// Fetch the catalog of recordings stored by the device.
     RequestOfflineCatalog,
     /// Download one catalog entry from device memory.
@@ -167,6 +174,12 @@ impl Session {
 
     pub fn set_pd_trace_enabled(&self, enabled: bool) -> Result<(), SessionClosed> {
         self.send(SessionCommand::SetPdTraceEnabled(enabled))
+    }
+
+    /// Send every response as [`SessionEvent::Frame`] too, to record a
+    /// capture. A new connection starts with forwarding off.
+    pub fn set_frame_forwarding(&self, enabled: bool) -> Result<(), SessionClosed> {
+        self.send(SessionCommand::SetFrameForwarding(enabled))
     }
 
     pub fn request_offline_catalog(&self) -> Result<(), SessionClosed> {

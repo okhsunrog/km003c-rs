@@ -14,8 +14,6 @@ use parquet::{
 #[cfg(target_arch = "wasm32")]
 use std::path::Path;
 use std::{sync::Arc, time::Duration};
-#[cfg(target_arch = "wasm32")]
-use wasm_bindgen::JsCast;
 
 /// The Parquet schema of the recording columns; every column is optional, so
 /// an offline export can leave the ones the device does not store empty.
@@ -60,7 +58,7 @@ pub(crate) async fn save_live(
     rows: &[RecordingRow],
 ) -> Result<(), String> {
     let bytes = encode(format, metadata(device, "live"), rows.len(), |i| rows[i].cells()).await?;
-    download(path, &bytes).await
+    crate::runtime::download(&path.to_string_lossy(), &bytes).await
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -95,7 +93,7 @@ pub(crate) async fn save_offline(
         ),
     ]);
     let bytes = encode(format, metadata, view.samples.len(), |i| view.samples[i].cells()).await?;
-    download(path, &bytes).await
+    crate::runtime::download(&path.to_string_lossy(), &bytes).await
 }
 
 async fn encode(
@@ -175,35 +173,6 @@ async fn encode(
         }
     }
     Ok(bytes)
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn download(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let result = (|| -> Result<_, wasm_bindgen::JsValue> {
-        let array = js_sys::Uint8Array::from(bytes);
-        let parts = js_sys::Array::new();
-        parts.push(&array);
-        let blob = web_sys::Blob::new_with_u8_array_sequence(&parts)?;
-        let url = web_sys::Url::create_object_url_with_blob(&blob)?;
-        let document = web_sys::window()
-            .ok_or("No browser window")?
-            .document()
-            .ok_or("No document")?;
-        let anchor = document.create_element("a")?.dyn_into::<web_sys::HtmlAnchorElement>()?;
-        anchor.set_href(&url);
-        anchor.set_download(&path.to_string_lossy());
-        document.body().ok_or("No document body")?.append_child(&anchor)?;
-        anchor.click();
-        anchor.remove();
-        Ok(url)
-    })();
-    let url = result.map_err(|e| format!("Download failed: {e:?}"))?;
-    // Give the browser time to consume the object URL before releasing it.
-    wasm_bindgen_futures::spawn_local(async move {
-        crate::runtime::sleep(Duration::from_secs(30)).await;
-        let _ = web_sys::Url::revoke_object_url(&url);
-    });
-    Ok(())
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

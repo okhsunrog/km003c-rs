@@ -164,6 +164,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   decodes PD events and measurements. `KM003C::request_frame` returns a
   response unparsed, and `recording::write_measurement_recording` writes
   measurements in the recording schema.
+- The egui app records `.km003c` captures (Record Capture in Live Capture):
+  to a file on the desktop, to a download in the browser. The session sends
+  each response as `SessionEvent::Frame` while
+  `Session::set_frame_forwarding` is on, and `runtime::download` offers bytes
+  as a browser download.
 
 ### Changed
 

@@ -45,6 +45,10 @@ impl PowerMonitorApp {
                     if self.pd_trace_enabled {
                         let _ = self.session.set_pd_trace_enabled(true);
                     }
+                    // A new connection starts without forwarding frames.
+                    if self.capture.is_some() {
+                        let _ = self.session.set_frame_forwarding(true);
+                    }
                 }
                 SessionEvent::ConnectionFailed {
                     error,
@@ -120,6 +124,7 @@ impl PowerMonitorApp {
                     self.pd.observe_status(&status, Instant::now());
                     self.pd_status = Some(status);
                 }
+                SessionEvent::Frame { frame, rate } => self.record_frame(&frame, rate),
                 SessionEvent::PdTrace(trace) => {
                     self.pd_timeline.invalidate_live();
                     for entry in trace.entries() {
