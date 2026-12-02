@@ -48,7 +48,7 @@ pub use message::{Packet, PayloadData};
 pub use offline::{LogMetadata, LogMetadataResponse, OfflineLog, OfflineLogSample, OfflineLogSampleRaw};
 pub use offline_view::{OfflineRecordingView, OfflineViewSample};
 pub use packet::{Attribute, AttributeSet, LogicalPacket, PacketPeek, RawPacket};
-pub use pd::{CcLine, PdEvent, PdEventData, PdEventStream, PdLinkEvent, PdReceiveError, PdStatus};
+pub use pd::{CcLine, PdEvent, PdEventData, PdEventStream, PdLinkEvent, PdReceiveError, PdStatus, Sop};
 pub use pd_connection::PdConnectionTracker;
 #[cfg(feature = "usbpd")]
 pub use pd_contract::{PdContract, PdContractStage};
@@ -57,7 +57,7 @@ pub use pd_decode::{
     DecodedPdEvent, DecodedPdMessage, PdChunkState, PdChunkStatus, PdDecodeError, PdDecodeFailure, PdSessionDecoder,
 };
 #[cfg(feature = "usbpd")]
-pub use pd_log::{PdLogCategory, PdLogEntry, PdLogger};
+pub use pd_log::{PdLogCategory, PdLogEntry, PdLogKind, PdLogger};
 pub use pd_trace::{
     PdProtocolTraceEventKind, PdTrace, PdTraceCategory, PdTraceEntry, PdTraceProtocolEvent, PdTraceStateEvent,
     PdTypeCState,

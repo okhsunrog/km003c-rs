@@ -140,6 +140,67 @@ impl std::fmt::Display for CcLine {
     }
 }
 
+/// The start-of-packet ordered set a PD message travelled with, which names
+/// its recipient: the port partner (SOP) or a cable plug (SOP', SOP'').
+///
+/// The meter records it as an index 0-4, in the order of its receiver's
+/// ordered-set table (V1.9.9 `0x525f8`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub enum Sop {
+    Sop,
+    SopPrime,
+    SopDoublePrime,
+    DebugPrime,
+    DebugDoublePrime,
+    /// An index the receiver does not produce.
+    Unknown(u8),
+}
+
+impl Sop {
+    /// The ordered set the meter's index names.
+    pub const fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Sop,
+            1 => Self::SopPrime,
+            2 => Self::SopDoublePrime,
+            3 => Self::DebugPrime,
+            4 => Self::DebugDoublePrime,
+            other => Self::Unknown(other),
+        }
+    }
+
+    /// The index the meter records.
+    pub const fn index(self) -> u8 {
+        match self {
+            Self::Sop => 0,
+            Self::SopPrime => 1,
+            Self::SopDoublePrime => 2,
+            Self::DebugPrime => 3,
+            Self::DebugDoublePrime => 4,
+            Self::Unknown(index) => index,
+        }
+    }
+
+    /// Whether the message is addressed to the port partner, not a cable plug.
+    pub const fn is_port(self) -> bool {
+        matches!(self, Self::Sop)
+    }
+}
+
+impl std::fmt::Display for Sop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Sop => f.write_str("SOP"),
+            Self::SopPrime => f.write_str("SOP'"),
+            Self::SopDoublePrime => f.write_str("SOP''"),
+            Self::DebugPrime => f.write_str("SOP'_Debug"),
+            Self::DebugDoublePrime => f.write_str("SOP''_Debug"),
+            Self::Unknown(index) => write!(f, "SOP#{index}"),
+        }
+    }
+}
+
 /// A receive failure the meter's PD decoder reported: the high nibble of a
 /// status record with event 6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -279,7 +340,7 @@ pub enum PdEventData {
         raw: Vec<u8>,
     },
     PdMessage {
-        sop: u8,
+        sop: Sop,
         wire_data: Vec<u8>,
     },
 }
@@ -319,7 +380,7 @@ impl<'py> pyo3::IntoPyObject<'py> for PdEventData {
             }
             Self::PdMessage { sop, wire_data } => {
                 let inner = PyDict::new(py);
-                inner.set_item("sop", sop)?;
+                inner.set_item("sop", sop.index())?;
                 inner.set_item("wire_data", wire_data)?;
                 dict.set_item("PdMessage", inner)?;
             }
@@ -417,7 +478,7 @@ impl PdEventStream {
                 bytes[offset + 3],
                 bytes[offset + 4],
             ]);
-            let sop = bytes[offset + 5];
+            let sop = Sop::from_index(bytes[offset + 5]);
 
             // Calculate wire data length: wire_len = (size_flag & mask) - offset
             let encoded_size = size_flag & PD_EVENT_SIZE_MASK;
@@ -458,7 +519,7 @@ impl PdEventStream {
     }
 
     /// Helper: get all PD messages, ignoring connection events
-    pub fn pd_messages(&self) -> impl Iterator<Item = (DeviceTime, u8, &[u8])> {
+    pub fn pd_messages(&self) -> impl Iterator<Item = (DeviceTime, Sop, &[u8])> {
         self.events.iter().filter_map(|e| match &e.data {
             PdEventData::PdMessage { sop, wire_data } => Some((e.timestamp, *sop, wire_data.as_slice())),
             _ => None,

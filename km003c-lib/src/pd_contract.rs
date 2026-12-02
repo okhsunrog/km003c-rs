@@ -10,7 +10,10 @@
 
 use std::fmt;
 
-use crate::pd_log::{PdLogCategory, PdLogEntry};
+use usbpd::protocol_layer::message::header::{ControlMessageType, DataMessageType, ExtendedMessageType, MessageType};
+
+use crate::pd::PdLinkEvent;
+use crate::pd_log::{PdLogEntry, PdLogKind};
 
 /// How far the negotiation of the current contract got.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -45,14 +48,16 @@ impl PdContract {
     pub fn observe(&mut self, entry: &PdLogEntry) {
         // SOP' and SOP'' address the cable plugs. Their resets and control
         // responses do not negotiate the source/sink power contract on SOP.
-        if entry.sop.is_some_and(|sop| sop != 0) {
+        if entry.sop.is_some_and(|sop| !sop.is_port()) {
             return;
         }
-        match (entry.category, entry.title.as_str()) {
-            (PdLogCategory::Connect | PdLogCategory::Disconnect, _) | (_, "Soft_Reset" | "Hard Reset") => {
-                *self = Self::default()
-            }
-            (PdLogCategory::Request, _) => {
+        use MessageType::{Control, Data, Extended};
+        match entry.kind {
+            PdLogKind::Connect { .. }
+            | PdLogKind::Disconnect { .. }
+            | PdLogKind::Link(PdLinkEvent::HardReset)
+            | PdLogKind::Message(Control(ControlMessageType::SoftReset)) => *self = Self::default(),
+            PdLogKind::Message(Data(DataMessageType::Request | DataMessageType::EprRequest)) => {
                 self.request = entry
                     .details
                     .first()
@@ -60,15 +65,23 @@ impl PdContract {
                 self.stage = PdContractStage::Requested;
                 self.carried_over = false;
             }
-            (_, "Source_Capabilities" | "EPR_Source_Capabilities") => {
+            PdLogKind::Message(
+                Data(DataMessageType::SourceCapabilities) | Extended(ExtendedMessageType::EprSourceCapabilities),
+            ) => {
                 *self = Self {
                     stage: PdContractStage::Offered,
                     ..Self::default()
                 };
             }
-            (_, "Accept") if self.stage == PdContractStage::Requested => self.stage = PdContractStage::Accepted,
-            (_, "Reject") if self.stage == PdContractStage::Requested => self.stage = PdContractStage::Rejected,
-            (_, "PS_RDY") if self.stage == PdContractStage::Accepted => self.stage = PdContractStage::Active,
+            PdLogKind::Message(Control(ControlMessageType::Accept)) if self.stage == PdContractStage::Requested => {
+                self.stage = PdContractStage::Accepted
+            }
+            PdLogKind::Message(Control(ControlMessageType::Reject)) if self.stage == PdContractStage::Requested => {
+                self.stage = PdContractStage::Rejected
+            }
+            PdLogKind::Message(Control(ControlMessageType::PsRdy)) if self.stage == PdContractStage::Accepted => {
+                self.stage = PdContractStage::Active
+            }
             _ => {}
         }
     }
@@ -136,7 +149,7 @@ mod tests {
             timestamp: crate::DeviceTime::from_millis(0),
             sent_by_meter: false,
             data: PdEventData::PdMessage {
-                sop: 0,
+                sop: crate::pd::Sop::from_index(0),
                 wire_data: hex::decode(wire_hex).unwrap(),
             },
         }
@@ -175,7 +188,7 @@ mod tests {
             for hex in ["a305", "a607", "a405", "ad05"] {
                 let mut event = message(hex);
                 if let PdEventData::PdMessage { sop: address, .. } = &mut event.data {
-                    *address = sop;
+                    *address = crate::pd::Sop::from_index(sop);
                 }
                 follow(&mut contract, &mut logger, &[event]);
                 assert_eq!(contract.stage(), PdContractStage::Requested);
@@ -184,7 +197,7 @@ mod tests {
             assert_eq!(contract.stage(), PdContractStage::Active);
             let mut cable_reset = message("ad05");
             if let PdEventData::PdMessage { sop: address, .. } = &mut cable_reset.data {
-                *address = sop;
+                *address = crate::pd::Sop::from_index(sop);
             }
             follow(&mut contract, &mut logger, &[cable_reset]);
             assert_eq!(contract.stage(), PdContractStage::Active);

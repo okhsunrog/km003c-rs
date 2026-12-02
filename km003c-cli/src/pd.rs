@@ -312,7 +312,7 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
 fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabilities>) {
     let message = &decoded.message;
     println!(
-        "[{:>8.3}s] SOP{}{}: {:<20} ({})",
+        "[{:>8.3}s] {}{}: {:<20} ({})",
         decoded.timestamp.as_seconds(),
         decoded.sop,
         if decoded.sent_by_meter { " (sent by meter)" } else { "" },
@@ -364,25 +364,25 @@ fn print_chunk_status(status: PdChunkStatus) {
     let message_type = message_type_name(MessageType::Extended(status.message_type));
     match status.state {
         PdChunkState::Request { chunk_number } => println!(
-            "[{timestamp:>8.3}s] SOP{}: Chunk Request (chunk={chunk_number}, type={message_type})",
+            "[{timestamp:>8.3}s] {}: Chunk Request (chunk={chunk_number}, type={message_type})",
             status.sop
         ),
         PdChunkState::Pending {
             received_chunk,
             next_chunk,
         } => println!(
-            "[{timestamp:>8.3}s] SOP{}: {message_type} chunk {received_chunk} received, waiting for chunk {next_chunk}",
+            "[{timestamp:>8.3}s] {}: {message_type} chunk {received_chunk} received, waiting for chunk {next_chunk}",
             status.sop
         ),
         PdChunkState::Requested { chunk_number } => println!(
-            "[{timestamp:>8.3}s] SOP{}: {message_type} chunk {chunk_number} requested",
+            "[{timestamp:>8.3}s] {}: {message_type} chunk {chunk_number} requested",
             status.sop
         ),
         PdChunkState::Unsupported {
             chunk_number,
             data_size,
         } => println!(
-            "[{timestamp:>8.3}s] SOP{}: Chunked {message_type} (chunk {chunk_number}, {data_size} bytes) - not assembled",
+            "[{timestamp:>8.3}s] {}: Chunked {message_type} (chunk {chunk_number}, {data_size} bytes) - not assembled",
             status.sop
         ),
     }
@@ -390,7 +390,7 @@ fn print_chunk_status(status: PdChunkStatus) {
 
 fn print_failure(failure: &PdDecodeFailure) {
     println!(
-        "[{:>8.3}s] SOP{}: Failed to parse: {} (Hex: {:02X?})",
+        "[{:>8.3}s] {}: Failed to parse: {} (Hex: {:02X?})",
         failure.timestamp.as_seconds(),
         failure.sop,
         failure.error,

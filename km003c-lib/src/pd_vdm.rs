@@ -7,6 +7,7 @@
 //! the PD stream. The decoding is [`DiscoverIdentityAck`] from `usbpd`; this
 //! module only words it.
 
+use crate::pd::Sop;
 use usbpd::protocol_layer::message::Message;
 use usbpd::protocol_layer::message::data::vendor_defined::{
     ActiveCableTermination, ActiveCableVdo1, ActiveCableVdo2, ActiveElement, CableAssembly, CableLatency,
@@ -23,8 +24,8 @@ use usbpd::protocol_layer::message::header::SpecificationRevision;
 
 /// Who answers Discover Identity on a KM003C SOP number: the port partner on
 /// SOP (0), a cable plug or VPD on SOP' (1) and SOP'' (2).
-pub fn identity_responder(sop: u8) -> IdentityResponder {
-    if sop == 0 {
+pub fn identity_responder(sop: Sop) -> IdentityResponder {
+    if sop.is_port() {
         IdentityResponder::PortPartner
     } else {
         IdentityResponder::CablePlug
@@ -34,7 +35,7 @@ pub fn identity_responder(sop: u8) -> IdentityResponder {
 /// Decode a Discover Identity ACK seen on `sop` in a message of `revision`,
 /// or `None` for any other VDM.
 pub fn discover_identity(
-    sop: u8,
+    sop: Sop,
     revision: SpecificationRevision,
     header: VdmHeader,
     vdos: &[u32],
@@ -71,7 +72,7 @@ pub fn vid_label(vid: u16) -> String {
 
 /// Decode a Discover Identity ACK from a captured wire message (message
 /// header first) seen on `sop`, or `None` for any other message.
-pub fn discover_identity_from_wire(sop: u8, wire_data: &[u8]) -> Option<DiscoverIdentityAck> {
+pub fn discover_identity_from_wire(sop: Sop, wire_data: &[u8]) -> Option<DiscoverIdentityAck> {
     if wire_data.len() < 2 {
         return None;
     }
@@ -81,7 +82,7 @@ pub fn discover_identity_from_wire(sop: u8, wire_data: &[u8]) -> Option<Discover
 
 /// Detail lines for a vendor defined message seen on `sop`: the VDM header,
 /// then the identity for a Discover Identity ACK or the raw VDOs otherwise.
-pub fn describe_vdm(sop: u8, revision: SpecificationRevision, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
+pub fn describe_vdm(sop: Sop, revision: SpecificationRevision, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
     let mut lines = vec![describe_header(header)];
     if let Some(ack) = discover_identity(sop, revision, header, vdos) {
         lines.extend(describe_identity(&ack));
@@ -130,13 +131,13 @@ pub fn describe_svids(ack: &DiscoverSvidsAck) -> String {
 }
 
 /// One line per mode of a Discover Modes ACK seen on `sop`.
-pub fn describe_modes(sop: u8, ack: &DiscoverModesAck) -> Vec<String> {
+pub fn describe_modes(sop: Sop, ack: &DiscoverModesAck) -> Vec<String> {
     ack.modes()
         .iter()
         .enumerate()
         .map(|(index, &mode)| {
             let description = match (ack.svid(), sop) {
-                (TBT_SVID, 0) => describe_thunderbolt_device_mode(ThunderboltDeviceModeVdo(mode)),
+                (TBT_SVID, Sop::Sop) => describe_thunderbolt_device_mode(ThunderboltDeviceModeVdo(mode)),
                 (TBT_SVID, _) => describe_thunderbolt_cable_mode(ThunderboltCableModeVdo(mode)),
                 (DPTC_SID, _) => describe_displayport_capabilities(DisplayPortCapabilities(mode)),
                 _ => format!("0x{mode:08X}"),
@@ -824,7 +825,7 @@ mod tests {
         let vdo1 = 0b011 << 21 | 0b10 << 18 | 1 << 13 | 0b11 << 11 | 0b01 << 5 | 1 << 4 | 1 << 3;
         let vdo2 = 70 << 24 | 80 << 16 | 0b010 << 12 | 2 << 6 | 1 << 3 | 1;
         let lines = describe_vdm(
-            1,
+            Sop::from_index(1),
             R3,
             ack_header(),
             &[0b100 << 27 | 1 << 26 | 0x1234, 7, 0x5678_0100, vdo1, vdo2],
@@ -851,7 +852,7 @@ mod tests {
         let id_header = 1 << 31 | 1 << 30 | 0b010 << 27 | 0b011 << 23 | 0x1209;
         let ufp = 0b011 << 29 | 1 << 26 | 0b010;
         let dfp = 0b010 << 29 | 0b011 << 24 | 2;
-        let lines = describe_vdm(0, R3, ack_header(), &[id_header, 0, 0, ufp, 0, dfp]);
+        let lines = describe_vdm(Sop::from_index(0), R3, ack_header(), &[id_header, 0, 0, ufp, 0, dfp]);
         assert_eq!(
             lines[1],
             format!(
@@ -863,8 +864,8 @@ mod tests {
         assert_eq!(lines[3], "UFP: USB 3.2 device, USB 3.2/USB4 Gen 2");
         assert_eq!(lines[4], "DFP: USB 3.2/USB 2.0 host, port 2");
         // On SOP' the same bits announce a passive cable, whose Cable VDO is missing here.
-        assert!(discover_identity(0, R3, ack_header(), &[0b011 << 27, 0, 0]).is_some());
-        assert!(discover_identity(1, R3, ack_header(), &[0b011 << 27, 0, 0]).is_none());
+        assert!(discover_identity(Sop::from_index(0), R3, ack_header(), &[0b011 << 27, 0, 0]).is_some());
+        assert!(discover_identity(Sop::from_index(1), R3, ack_header(), &[0b011 << 27, 0, 0]).is_none());
     }
 
     #[test]
@@ -876,13 +877,13 @@ mod tests {
                 .with_data(0x42),
         );
         assert_eq!(
-            describe_vdm(0, R3, header, &[1]),
+            describe_vdm(Sop::from_index(0), R3, header, &[1]),
             ["Unstructured VDM, VID 0x2E8A, data 0x0042", "VDOs: 0x00000001"]
         );
-        assert!(discover_identity_from_wire(1, &[]).is_none());
-        assert!(discover_identity_from_wire(1, &[0x8F]).is_none());
+        assert!(discover_identity_from_wire(Sop::from_index(1), &[]).is_none());
+        assert!(discover_identity_from_wire(Sop::from_index(1), &[0x8F]).is_none());
         // A GoodCRC is not a VDM.
-        assert!(discover_identity_from_wire(1, &[0x41, 0x02]).is_none());
+        assert!(discover_identity_from_wire(Sop::from_index(1), &[0x41, 0x02]).is_none());
         // A deprecated voltage code says what it counts as.
         assert_eq!(voltage_name(MaxVbusVoltage::V30), "20 V (deprecated 30 V code)");
     }
@@ -896,15 +897,15 @@ mod tests {
                 .with_command(VdmCommand::DiscoverIdentity),
         );
         let vdos = [0b011 << 27 | 0x05AC, 0, 0, 0x0000_0640];
-        let lines = describe_vdm(1, SpecificationRevision::R2_0, svdm_1_0, &vdos);
+        let lines = describe_vdm(Sop::from_index(1), SpecificationRevision::R2_0, svdm_1_0, &vdos);
         assert_eq!(lines[0], "Discover Identity ACK, PD SID, SVDM 1.0");
         assert_eq!(
             lines[3],
             "Product type VDOs not decoded (a PD 2.0 message uses another layout): 0x00000640"
         );
         // A PD 3.x cable answering in SVDM 1.0 keeps its PD 3.x VDOs.
-        assert!(describe_vdm(1, R3, svdm_1_0, &vdos)[3].starts_with("Passive cable: "));
-        let lines = describe_vdm(1, R3, ack_header(), &[0b011 << 27, 0, 0, 1 << 21]);
+        assert!(describe_vdm(Sop::from_index(1), R3, svdm_1_0, &vdos)[3].starts_with("Passive cable: "));
+        let lines = describe_vdm(Sop::from_index(1), R3, ack_header(), &[0b011 << 27, 0, 0, 1 << 21]);
         assert_eq!(
             lines[3],
             "Product type VDOs not decoded (VDO version 1 is not a known layout): 0x00200000"
@@ -918,14 +919,14 @@ mod tests {
         // Discover SVIDs ACK of a USB4 Gen 3 passive cable.
         let header = VdmHeader::from(0xFF00_A042);
         assert_eq!(
-            describe_vdm(1, R3, header, &[0x8087_1E4E, 0]),
+            describe_vdm(Sop::from_index(1), R3, header, &[0x8087_1E4E, 0]),
             [
                 "Discover SVIDs ACK, PD SID, SVDM 2.0",
                 "SVIDs: 0x8087 (Thunderbolt), 0x1E4E"
             ]
         );
         assert_eq!(
-            describe_vdm(1, R3, header, &[0x0001_0002; 6])[1],
+            describe_vdm(Sop::from_index(1), R3, header, &[0x0001_0002; 6])[1],
             "SVIDs: 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002, 0x0001, 0x0002 \
              (more follow)"
         );
@@ -933,7 +934,7 @@ mod tests {
         let modes = VdmHeader::from(0x8087_A043);
         let cable = u32::from(TBT_MODE) | 0b011 << 16 | 0b01 << 19 | 1 << 22 | 1 << 25;
         assert_eq!(
-            describe_vdm(1, R3, modes, &[cable]),
+            describe_vdm(Sop::from_index(1), R3, modes, &[cable]),
             [
                 "Discover Modes ACK, SVID 0x8087, SVDM 2.0",
                 "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt cable, 10 and 20 Gb/s, Gen 3/Gen 4 rounded and \
@@ -941,11 +942,11 @@ mod tests {
             ]
         );
         assert_eq!(
-            describe_vdm(0, R3, modes, &[u32::from(TBT_MODE) | 1 << 16])[1],
+            describe_vdm(Sop::from_index(0), R3, modes, &[u32::from(TBT_MODE) | 1 << 16])[1],
             "Mode 1 of 0x8087 (Thunderbolt): Thunderbolt device, Thunderbolt 3 adapter"
         );
         assert_eq!(
-            describe_vdm(0, R3, VdmHeader::from(0xFF01_A043), &[0x0000_0C05])[1],
+            describe_vdm(Sop::from_index(0), R3, VdmHeader::from(0xFF01_A043), &[0x0000_0C05])[1],
             "Mode 1 of 0xFF01 (DisplayPort): DisplayPort UFP_D (sink), captive plug, pins CD, DP 1.3 rates (HBR3)"
         );
     }

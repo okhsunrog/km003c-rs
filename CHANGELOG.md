@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Sop` names the start-of-packet ordered set of a PD message (SOP, SOP',
+  SOP'', and the two debug sets) instead of a bare index; logs print `SOP'`
+  where they printed `SOP1`. Python keeps the index.
+- `PdLogEntry::kind` (`PdLogKind`) says what an entry records — connect,
+  link event, message type, chunk, parse error — so code can act on entries
+  without matching their display titles. `PdContract` and `is_good_crc` use it.
+
 - Responses decode by firmware version. `FirmwareVersion` and `ParseContext`
   (`Packet::from_raw_with_context`, set by `KM003C` from the meter's reported
   version) pick the layout of the nearest older release checked on a meter;

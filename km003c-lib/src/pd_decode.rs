@@ -13,13 +13,13 @@ use usbpd::protocol_layer::message::header::{ExtendedMessageType, Header, Messag
 use usbpd::protocol_layer::message::{Message, ParseError, Payload};
 
 use crate::device_time::DeviceTime;
-use crate::pd::{CcLine, PdEvent, PdEventData, PdLinkEvent};
+use crate::pd::{CcLine, PdEvent, PdEventData, PdLinkEvent, Sop};
 
 /// A semantically decoded USB PD message with its KM003C capture metadata.
 #[derive(Debug, Clone)]
 pub struct DecodedPdMessage {
     pub timestamp: DeviceTime,
-    pub sop: u8,
+    pub sop: Sop,
     /// The meter transmitted this message itself rather than receiving it.
     pub sent_by_meter: bool,
     pub message: Message,
@@ -38,7 +38,7 @@ pub enum PdChunkState {
 #[derive(Debug, Clone, Copy)]
 pub struct PdChunkStatus {
     pub timestamp: DeviceTime,
-    pub sop: u8,
+    pub sop: Sop,
     pub message_type: ExtendedMessageType,
     pub state: PdChunkState,
 }
@@ -56,7 +56,7 @@ pub enum PdDecodeError {
 #[derive(Debug, Clone)]
 pub struct PdDecodeFailure {
     pub timestamp: DeviceTime,
-    pub sop: u8,
+    pub sop: Sop,
     pub error: PdDecodeError,
     pub wire_data: Vec<u8>,
 }
@@ -167,7 +167,7 @@ impl PdSessionDecoder {
     fn decode_message(
         &mut self,
         timestamp: DeviceTime,
-        sop: u8,
+        sop: Sop,
         sent_by_meter: bool,
         wire_data: &[u8],
     ) -> DecodedPdEvent {
@@ -212,7 +212,7 @@ impl PdSessionDecoder {
     fn decode_chunk(
         &mut self,
         timestamp: DeviceTime,
-        sop: u8,
+        sop: Sop,
         sent_by_meter: bool,
         wire_data: &[u8],
         chunk: ChunkDescriptor,
@@ -280,7 +280,7 @@ impl PdSessionDecoder {
         }
     }
 
-    fn failure(&self, timestamp: DeviceTime, sop: u8, error: PdDecodeError, wire_data: &[u8]) -> DecodedPdEvent {
+    fn failure(&self, timestamp: DeviceTime, sop: Sop, error: PdDecodeError, wire_data: &[u8]) -> DecodedPdEvent {
         DecodedPdEvent::Error(PdDecodeFailure {
             timestamp,
             sop,

@@ -109,7 +109,7 @@ impl PdState {
 fn row(entry: &PdLogEntry) -> PdRow {
     PdRow {
         time: format!("{:.3} s", entry.timestamp_seconds).into(),
-        sop: entry.sop.map(|sop| format!("SOP{sop}")).unwrap_or_default().into(),
+        sop: entry.sop.map(|sop| sop.to_string()).unwrap_or_default().into(),
         title: entry.title.as_str().into(),
         header: entry.header.clone().unwrap_or_default().into(),
         details: entry.details.join("\n").into(),
@@ -164,7 +164,10 @@ mod tests {
         PdEvent {
             timestamp: km003c_lib::DeviceTime::from_millis(0),
             sent_by_meter: false,
-            data: PdEventData::PdMessage { sop: 0, wire_data },
+            data: PdEventData::PdMessage {
+                sop: km003c_lib::Sop::Sop,
+                wire_data,
+            },
         }
     }
 
