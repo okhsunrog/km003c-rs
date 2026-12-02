@@ -24,6 +24,7 @@ const RECORD_STOP_THRESHOLD_OFFSET: usize = 0x06;
 const RECORD_MAX_SAMPLES_OFFSET: usize = 0x08;
 const RECORD_FILE_LETTER_OFFSET: usize = 0x0a;
 const RECORD_DATA_OFFSET_OFFSET: usize = 0x0c;
+const CLOCK_BASE_OFFSET: usize = 0x10;
 // Timeout tables at V1.9.9 image offsets 0x6a5cc and 0x6a5dc, in ms.
 const AUTO_DIM_TIMEOUTS_MS: [u32; 4] = [0, 15_000, 30_000, 60_000];
 const SCREEN_SAVER_TIMEOUTS_MS: [u32; 4] = [0, 30_000, 60_000, 120_000];
@@ -106,7 +107,13 @@ mod serde_big_array {
 }
 
 impl Settings {
-    /// Parse both settings blocks and validate their independent CRC-32 values.
+    /// Parse both settings blocks.
+    ///
+    /// The stored CRCs are not enforced: the reply is the firmware's live
+    /// copy, and firmware 2.x changes settings-A offset 0x10 at run time
+    /// (StreamingAuth stores the clock base there) without updating the CRC,
+    /// which covers the block as last saved. [`Self::settings_a_checksum_matches`]
+    /// and [`Self::settings_b_checksum_matches`] report the comparison.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, KMError> {
         let bytes: [u8; SETTINGS_SIZE] = bytes.try_into().map_err(|_| {
             KMError::InvalidPacket(format!(
@@ -114,15 +121,29 @@ impl Settings {
                 bytes.len()
             ))
         })?;
-
-        validate_checksum("Settings-A", &bytes[..SETTINGS_A_SIZE], SETTINGS_A_CHECKSUM_OFFSET)?;
-        validate_checksum(
-            "Settings-B",
-            &bytes[SETTINGS_B_OFFSET..],
-            SETTINGS_B_CHECKSUM_OFFSET - SETTINGS_B_OFFSET,
-        )?;
-
         Ok(Self { bytes })
+    }
+
+    /// Whether settings-A's stored CRC-32 covers its current contents. False
+    /// on firmware 2.x after StreamingAuth until the meter saves its settings.
+    pub fn settings_a_checksum_matches(&self) -> bool {
+        checksum_matches(&self.bytes[..SETTINGS_A_SIZE], SETTINGS_A_CHECKSUM_OFFSET)
+    }
+
+    /// Whether settings-B's stored CRC-32 covers its current contents.
+    pub fn settings_b_checksum_matches(&self) -> bool {
+        checksum_matches(
+            &self.bytes[SETTINGS_B_OFFSET..],
+            SETTINGS_B_CHECKSUM_OFFSET - SETTINGS_B_OFFSET,
+        )
+    }
+
+    /// Unix time, in seconds, at which the meter powered on: firmware 2.x
+    /// derives it from the host's clock in StreamingAuth (host time − uptime)
+    /// and keeps it at settings-A offset 0x10. `None` while unset (all ones).
+    pub fn clock_base_unix_seconds(&self) -> Option<u32> {
+        let value = read_u32(&self.bytes, CLOCK_BASE_OFFSET);
+        (value != u32::MAX).then_some(value)
     }
 
     /// Serialize the exact captured settings payload, including unknown fields.
@@ -274,15 +295,8 @@ impl Settings {
     }
 }
 
-fn validate_checksum(name: &str, block: &[u8], checksum_offset: usize) -> Result<(), KMError> {
-    let stored = read_u32(block, checksum_offset);
-    let calculated = crc32fast::hash(&block[..checksum_offset]);
-    if stored != calculated {
-        return Err(KMError::InvalidPacket(format!(
-            "{name} checksum mismatch: stored 0x{stored:08x}, calculated 0x{calculated:08x}"
-        )));
-    }
-    Ok(())
+fn checksum_matches(block: &[u8], checksum_offset: usize) -> bool {
+    read_u32(block, checksum_offset) == crc32fast::hash(&block[..checksum_offset])
 }
 
 fn timeout(table_ms: [u32; 4], index: u8) -> Option<Time> {
@@ -341,6 +355,9 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
         dict.set_item("selected_main_page", self.selected_main_page())?;
         dict.set_item("device_name", self.device_name())?;
         dict.set_item("settings_a_checksum", self.settings_a_checksum())?;
+        dict.set_item("settings_a_checksum_matches", self.settings_a_checksum_matches())?;
+        dict.set_item("settings_b_checksum_matches", self.settings_b_checksum_matches())?;
+        dict.set_item("clock_base_unix_seconds", self.clock_base_unix_seconds())?;
         dict.set_item("settings_b_checksum", self.settings_b_checksum())?;
         dict.set_item("raw", hex::encode(self.to_bytes()))?;
         Ok(dict)

@@ -219,6 +219,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reading settings failed on firmware 2.x after StreamingAuth: the meter
+  stores its clock base at settings-A offset 0x10 at run time without updating
+  the block's CRC. `Settings` no longer rejects the reply; it reports
+  `settings_a_checksum_matches`/`settings_b_checksum_matches` and exposes
+  `clock_base_unix_seconds`. Found through open-powerz's notes.
+- `DeviceConfig::hid()` documented PD polling, but replies longer than one
+  64-byte HID report have been reported to reboot the meter; the docs now
+  limit HID to ADC.
+
 - On firmware 2.x the ADC reply's bytes 38-43 were decoded as CC2/D+/D-
   averages (reading, for example, a 61 V CC2 average), PdTrace millisecond
   stamps as seconds, and receive markers 0x86/0x87 as unknown states.

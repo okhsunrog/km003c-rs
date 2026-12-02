@@ -63,12 +63,27 @@ fn settings_semantic_packet_round_trips_losslessly() {
 }
 
 #[test]
-fn rejects_corrupted_settings_checksums() {
-    let mut settings_a_corrupted = captured_settings();
-    settings_a_corrupted[0x08] ^= 1;
-    assert!(Settings::from_bytes(&settings_a_corrupted).is_err());
+fn reports_checksums_without_rejecting_live_settings() {
+    let settings = Settings::from_bytes(&captured_settings()).unwrap();
+    assert!(settings.settings_a_checksum_matches());
+    assert!(settings.settings_b_checksum_matches());
+    assert_eq!(settings.clock_base_unix_seconds(), None);
+
+    // Firmware 2.x stores the clock base at 0x10 after StreamingAuth without
+    // updating the CRC; the reply must still parse.
+    let mut live = captured_settings();
+    live[0x10..0x14].copy_from_slice(&0x6b0f_897d_u32.to_le_bytes());
+    let settings = Settings::from_bytes(&live).unwrap();
+    assert!(!settings.settings_a_checksum_matches());
+    assert!(settings.settings_b_checksum_matches());
+    assert_eq!(settings.clock_base_unix_seconds(), Some(0x6b0f_897d));
+    assert_eq!(settings.to_bytes().as_slice(), live);
 
     let mut settings_b_corrupted = captured_settings();
     settings_b_corrupted[0x70] ^= 1;
-    assert!(Settings::from_bytes(&settings_b_corrupted).is_err());
+    assert!(
+        !Settings::from_bytes(&settings_b_corrupted)
+            .unwrap()
+            .settings_b_checksum_matches()
+    );
 }
