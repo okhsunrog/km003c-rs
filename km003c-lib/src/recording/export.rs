@@ -110,8 +110,12 @@ pub fn write_offline_recording(
             view.log.metadata.interval.get::<microsecond>().round().to_string(),
         ),
         (
-            "km003c.offline.flags".to_string(),
-            format!("0x{:04x}", view.log.metadata.flags),
+            "km003c.offline.max_samples".to_string(),
+            view.log.metadata.max_samples.to_string(),
+        ),
+        (
+            "km003c.offline.finished".to_string(),
+            view.log.metadata.is_finished().to_string(),
         ),
     ]);
     write_atomically(path, |partial| {

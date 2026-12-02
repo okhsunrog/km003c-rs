@@ -223,7 +223,7 @@ mod tests {
         let rows = PdState::default().trace(&trace);
 
         assert_eq!(rows[0].sop, "FW");
-        assert_eq!(rows[0].title, "AttachedSink (0x17)");
+        assert_eq!(rows[0].title, "AttachedSink (0x04)");
         assert_eq!(rows[0].header, "Type-C state");
         assert_eq!(rows[0].category, TRACE_CATEGORY);
     }

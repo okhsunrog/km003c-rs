@@ -190,8 +190,12 @@ pub(crate) async fn save_offline(
                 .to_string(),
         ),
         KeyValue::new(
-            "km003c.offline.flags".into(),
-            format!("0x{:04x}", view.log.metadata.flags),
+            "km003c.offline.max_samples".into(),
+            view.log.metadata.max_samples.to_string(),
+        ),
+        KeyValue::new(
+            "km003c.offline.finished".into(),
+            view.log.metadata.is_finished().to_string(),
         ),
     ]);
     let bytes = encode(format, metadata, view.samples.len(), |i| offline_row(view, i)).await?;

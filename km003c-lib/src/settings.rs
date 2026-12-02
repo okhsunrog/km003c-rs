@@ -1,8 +1,9 @@
 //! Read-only parsing for the two persisted KM003C settings blocks.
 
-use uom::si::f64::{Ratio, Time};
+use uom::si::electric_current::milliampere;
+use uom::si::f64::{ElectricCurrent, Ratio, Time};
 use uom::si::ratio::percent;
-use uom::si::time::microsecond;
+use uom::si::time::{millisecond, second};
 
 use crate::error::KMError;
 
@@ -16,7 +17,16 @@ pub const SETTINGS_SIZE: usize = SETTINGS_A_SIZE + SETTINGS_B_SIZE;
 const SETTINGS_A_CHECKSUM_OFFSET: usize = 0x5c;
 const SETTINGS_B_OFFSET: usize = SETTINGS_A_SIZE;
 const SETTINGS_B_CHECKSUM_OFFSET: usize = SETTINGS_B_OFFSET + 0x50;
-const SAMPLE_INTERVAL_OFFSET: usize = 0x08;
+// Settings-A offsets of the offline recorder's configuration (V1.9.9
+// accessors 0x454ce, 0x4548c, 0x454c2, 0x45498 and 0x45488).
+const RECORD_START_THRESHOLD_OFFSET: usize = 0x04;
+const RECORD_STOP_THRESHOLD_OFFSET: usize = 0x06;
+const RECORD_MAX_SAMPLES_OFFSET: usize = 0x08;
+const RECORD_FILE_LETTER_OFFSET: usize = 0x0a;
+const RECORD_DATA_OFFSET_OFFSET: usize = 0x0c;
+// Timeout tables at V1.9.9 image offsets 0x6a5cc and 0x6a5dc, in ms.
+const AUTO_DIM_TIMEOUTS_MS: [u32; 4] = [0, 15_000, 30_000, 60_000];
+const SCREEN_SAVER_TIMEOUTS_MS: [u32; 4] = [0, 30_000, 60_000, 120_000];
 const DEVICE_NAME_OFFSET: usize = 0x70;
 const DEVICE_NAME_END: usize = 0xb0;
 
@@ -36,8 +46,14 @@ mod fields {
         __: B1,
         pub uncalibrated: bool,
         pub brightness_percent: B7,
+        pub auto_dim_timeout: B2,
+        pub screen_saver_timeout: B2,
         #[skip]
-        __: B22,
+        __: B2,
+        pub theme_color: B3,
+        pub record_interval_seconds: B8,
+        #[skip]
+        __: B5,
     }
 
     #[bitfield(bytes = 4)]
@@ -164,9 +180,60 @@ impl Settings {
         Ratio::new::<percent>(f64::from(percent_value))
     }
 
-    /// ADC sample interval stored in the settings block.
-    pub fn sample_interval(&self) -> Time {
-        Time::new::<microsecond>(f64::from(read_u16(&self.bytes, SAMPLE_INTERVAL_OFFSET)))
+    /// Delay before the display dims to 10 % ("Reduce brightness"); `None`
+    /// when off.
+    pub fn auto_dim_timeout(&self) -> Option<Time> {
+        timeout(AUTO_DIM_TIMEOUTS_MS, self.settings_a_fields().auto_dim_timeout())
+    }
+
+    /// Delay before the screen saver starts; `None` when off.
+    pub fn screen_saver_timeout(&self) -> Option<Time> {
+        timeout(
+            SCREEN_SAVER_TIMEOUTS_MS,
+            self.settings_a_fields().screen_saver_timeout(),
+        )
+    }
+
+    /// Index into the firmware's eight-colour theme palette.
+    pub fn theme_color(&self) -> u8 {
+        self.settings_a_fields().theme_color()
+    }
+
+    /// Offline recording "Save interval": time between stored samples.
+    pub fn record_interval(&self) -> Time {
+        Time::new::<second>(f64::from(self.settings_a_fields().record_interval_seconds()))
+    }
+
+    /// Offline recording "Start rule": recording starts automatically once
+    /// IBUS exceeds this; zero disables automatic start.
+    pub fn record_start_threshold(&self) -> ElectricCurrent {
+        ElectricCurrent::new::<milliampere>(f64::from(read_u16(&self.bytes, RECORD_START_THRESHOLD_OFFSET)))
+    }
+
+    /// Offline recording "End rule": recording stops after IBUS stays below
+    /// this for 201 consecutive polls.
+    pub fn record_stop_threshold(&self) -> ElectricCurrent {
+        ElectricCurrent::new::<milliampere>(f64::from(read_u16(&self.bytes, RECORD_STOP_THRESHOLD_OFFSET)))
+    }
+
+    /// Samples after which an offline recording stops (10000 by default).
+    pub fn record_max_samples(&self) -> u16 {
+        read_u16(&self.bytes, RECORD_MAX_SAMPLES_OFFSET)
+    }
+
+    /// Letter of the next recording's file name, `A` to `Z`; the firmware
+    /// reads any other stored byte as `A`.
+    pub fn record_file_letter(&self) -> char {
+        match self.bytes[RECORD_FILE_LETTER_OFFSET] {
+            letter @ b'A'..=b'Z' => char::from(letter),
+            _ => 'A',
+        }
+    }
+
+    /// Offset in the recording area where the last recording's data ended,
+    /// rounded to 256 bytes when it stopped.
+    pub fn record_data_offset(&self) -> u32 {
+        read_u32(&self.bytes, RECORD_DATA_OFFSET_OFFSET)
     }
 
     /// Display orientation index stored by firmware, in the range 0..=3.
@@ -218,6 +285,13 @@ fn validate_checksum(name: &str, block: &[u8], checksum_offset: usize) -> Result
     Ok(())
 }
 
+fn timeout(table_ms: [u32; 4], index: u8) -> Option<Time> {
+    match table_ms[usize::from(index)] {
+        0 => None,
+        ms => Some(Time::new::<millisecond>(f64::from(ms))),
+    }
+}
+
 fn read_u16(bytes: &[u8], offset: usize) -> u16 {
     u16::from_le_bytes(bytes[offset..offset + 2].try_into().expect("validated settings offset"))
 }
@@ -234,8 +308,9 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
 
     fn into_pyobject(self, py: pyo3::Python<'py>) -> Result<Self::Output, Self::Error> {
         use pyo3::types::PyDictMethods;
+        use uom::si::electric_current::milliampere;
         use uom::si::ratio::percent;
-        use uom::si::time::microsecond;
+        use uom::si::time::second;
 
         let dict = pyo3::types::PyDict::new(py);
         dict.set_item("settings_a_flags", self.settings_a_flags())?;
@@ -243,7 +318,24 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
         dict.set_item("language_selection", self.language_selection())?;
         dict.set_item("uncalibrated", self.is_uncalibrated())?;
         dict.set_item("brightness_percent", self.brightness().get::<percent>())?;
-        dict.set_item("sample_interval_us", self.sample_interval().get::<microsecond>())?;
+        dict.set_item("auto_dim_timeout_s", self.auto_dim_timeout().map(|t| t.get::<second>()))?;
+        dict.set_item(
+            "screen_saver_timeout_s",
+            self.screen_saver_timeout().map(|t| t.get::<second>()),
+        )?;
+        dict.set_item("theme_color", self.theme_color())?;
+        dict.set_item("record_interval_s", self.record_interval().get::<second>())?;
+        dict.set_item(
+            "record_start_threshold_ma",
+            self.record_start_threshold().get::<milliampere>(),
+        )?;
+        dict.set_item(
+            "record_stop_threshold_ma",
+            self.record_stop_threshold().get::<milliampere>(),
+        )?;
+        dict.set_item("record_max_samples", self.record_max_samples())?;
+        dict.set_item("record_file_letter", self.record_file_letter().to_string())?;
+        dict.set_item("record_data_offset", self.record_data_offset())?;
         dict.set_item("screen_orientation", self.screen_orientation())?;
         dict.set_item("mtools_device_mode", self.mtools_device_mode())?;
         dict.set_item("selected_main_page", self.selected_main_page())?;
