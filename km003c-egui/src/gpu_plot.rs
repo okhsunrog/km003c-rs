@@ -212,7 +212,7 @@ impl GpuPlot {
             self.is_live = matches!(series, Series::Live { .. });
             self.offline = match series {
                 Series::Offline(view) => view.cloned(),
-                _ => None,
+                Series::Live { .. } => None,
             };
         }
         let key = (series.version(), series.len(), min_time);

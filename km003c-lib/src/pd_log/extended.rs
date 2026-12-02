@@ -171,11 +171,11 @@ pub fn describe_status(sop: Sop, status: &Status) -> String {
 /// One line for a PPS_Status message.
 pub fn describe_pps_status(status: &PpsStatus) -> String {
     let voltage = match status.output_voltage_mv() {
-        Some(mv) => format!("{:.2} V", mv as f64 / 1000.0),
+        Some(mv) => format!("{:.2} V", f64::from(mv) / 1000.0),
         None => "voltage not reported".to_string(),
     };
     let current = match status.output_current_ma() {
-        Some(ma) => format!("{:.2} A", ma as f64 / 1000.0),
+        Some(ma) => format!("{:.2} A", f64::from(ma) / 1000.0),
         None => "current not reported".to_string(),
     };
     format!(

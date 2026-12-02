@@ -600,7 +600,7 @@ pub fn describe_ufp(ufp: UfpVdo) -> String {
             match ufp.vconn_power().power() {
                 Some(power) => line.push_str(&format!(
                     ", needs VCONN {} W",
-                    power.get::<uom::si::power::milliwatt>() as f64 / 1000.0
+                    f64::from(power.get::<uom::si::power::milliwatt>()) / 1000.0
                 )),
                 None => line.push_str(", needs VCONN"),
             }

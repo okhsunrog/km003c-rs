@@ -200,15 +200,12 @@ impl FirmwareCatalog {
             }
             return Ok(latest);
         }
-        fn numbers(value: &str) -> Option<Vec<u32>> {
-            value.split('.').map(|part| part.parse().ok()).collect()
-        }
         let mut newest: Option<(&FirmwareRelease, Vec<u32>, Vec<u32>)> = None;
         let mut ambiguous = false;
         for release in &self.releases {
-            let version = numbers(release.version.split_whitespace().next().unwrap_or(""))
+            let version = version_numbers(release.version.split_whitespace().next().unwrap_or(""))
                 .ok_or_else(|| invalid("cannot order firmware versions; select a build ID"))?;
-            let date = numbers(&release.date)
+            let date = version_numbers(&release.date)
                 .filter(|date| date.len() == 3)
                 .ok_or_else(|| invalid("cannot order firmware build dates; select a build ID"))?;
             match &newest {
@@ -531,7 +528,7 @@ impl<T: FirmwareHttpTransport> FirmwareCatalogClient<T> {
                 let mut catalog = self
                     .mirror_catalog()
                     .await
-                    .map_err(|mirror| fallback_error(&official, mirror))?;
+                    .map_err(|mirror| fallback_error(&official, &mirror))?;
                 catalog.fallback_reason = Some(official.to_string());
                 Ok(catalog)
             }
@@ -546,10 +543,10 @@ impl<T: FirmwareHttpTransport> FirmwareCatalogClient<T> {
                 if catalog.source() == FirmwareSource::Official
                     && !catalog.releases().iter().any(|release| release.version == selector) =>
             {
-                let mirror = self.mirror_catalog().await.map_err(|e| fallback_error(&official, e))?;
+                let mirror = self.mirror_catalog().await.map_err(|e| fallback_error(&official, &e))?;
                 let release = mirror
                     .select_release(selector)
-                    .map_err(|e| fallback_error(&official, e))?;
+                    .map_err(|e| fallback_error(&official, &e))?;
                 self.download(release).await
             }
             Err(error) => Err(error),
@@ -564,7 +561,7 @@ impl<T: FirmwareHttpTransport> FirmwareCatalogClient<T> {
                 let mut download = self
                     .mirror_download(release)
                     .await
-                    .map_err(|mirror| fallback_error(&official, mirror))?;
+                    .map_err(|mirror| fallback_error(&official, &mirror))?;
                 download.fallback_reason = Some(official.to_string());
                 Ok(download)
             }
@@ -619,7 +616,12 @@ fn matching_release<'a>(catalog: &'a FirmwareCatalog, wanted: &FirmwareRelease) 
     }
     Ok(release)
 }
-fn fallback_error(official: &FirmwareCatalogError, mirror: FirmwareCatalogError) -> FirmwareCatalogError {
+/// The numeric parts of a dotted version such as `2.0.7`.
+fn version_numbers(value: &str) -> Option<Vec<u32>> {
+    value.split('.').map(|part| part.parse().ok()).collect()
+}
+
+fn fallback_error(official: &FirmwareCatalogError, mirror: &FirmwareCatalogError) -> FirmwareCatalogError {
     FirmwareCatalogError::Fallback {
         official: official.to_string(),
         mirror: mirror.to_string(),
@@ -664,7 +666,7 @@ mod tests {
         let xml = XML
             .replace("453828", &image.metadata().size.to_string())
             .replace("7C80B54E", &format!("{:08X}", image.metadata().crc32));
-        let json = mirror_json(vec![mirror_entry(bytes)]);
+        let json = mirror_json(&[mirror_entry(bytes)]);
         let official = FirmwareCatalog::parse_xml(&xml).unwrap().releases()[0].clone();
         let mirror = FirmwareCatalog::parse_json(&json).unwrap().releases()[0].clone();
         (xml, json, official, mirror)
@@ -776,7 +778,7 @@ mod tests {
         let bytes = crate::firmware::tests::package(4156, &[]);
         let (_, _, wanted, _) = catalog_fixture(&bytes);
         let wrong_build = crate::firmware::tests::package(4172, &[]);
-        let json = mirror_json(vec![mirror_entry(&wrong_build)]);
+        let json = mirror_json(&[mirror_entry(&wrong_build)]);
         let client = scripted(vec![
             reply(FirmwareSource::Official, &wanted.key, Err(invalid("missing object"))),
             reply(FirmwareSource::Mirror, "catalog.json", Ok(json.into_bytes())),
@@ -844,14 +846,14 @@ mod tests {
         })
     }
 
-    fn mirror_json(entries: Vec<serde_json::Value>) -> String {
+    fn mirror_json(entries: &[serde_json::Value]) -> String {
         serde_json::json!({"schema_version": 1, "model": "KM003C", "releases": entries}).to_string()
     }
 
     #[test]
     fn mirror_checks_whole_package_hash_including_non_firmware_trailer() {
         let bytes = crate::firmware::tests::package(4156, &[1, 2]);
-        let catalog = FirmwareCatalog::parse_json(&mirror_json(vec![mirror_entry(&bytes)])).unwrap();
+        let catalog = FirmwareCatalog::parse_json(&mirror_json(&[mirror_entry(&bytes)])).unwrap();
         let release = &catalog.releases()[0];
         assert_eq!(
             release.download_url().unwrap(),
@@ -880,7 +882,7 @@ mod tests {
     fn duplicate_versions_require_a_build_id_instead_of_selecting_first_entry() {
         let a = crate::firmware::tests::package(4156, &[1]);
         let b = crate::firmware::tests::package(4156, &[2]);
-        let catalog = FirmwareCatalog::parse_json(&mirror_json(vec![mirror_entry(&a), mirror_entry(&b)])).unwrap();
+        let catalog = FirmwareCatalog::parse_json(&mirror_json(&[mirror_entry(&a), mirror_entry(&b)])).unwrap();
         let version = &catalog.releases()[0].version;
         assert!(catalog.release(version).is_none());
         let error = catalog.select_release(version).unwrap_err().to_string();
@@ -903,12 +905,9 @@ mod tests {
         ] {
             let mut entry = original.clone();
             entry[field] = value;
-            assert!(
-                FirmwareCatalog::parse_json(&mirror_json(vec![entry])).is_err(),
-                "{field}"
-            );
+            assert!(FirmwareCatalog::parse_json(&mirror_json(&[entry])).is_err(), "{field}");
         }
-        assert!(FirmwareCatalog::parse_json(&mirror_json(vec![original.clone(), original])).is_err());
+        assert!(FirmwareCatalog::parse_json(&mirror_json(&[original.clone(), original])).is_err());
         assert!(FirmwareCatalog::parse_json(r#"{"schema_version":2,"model":"KM003C","releases":[]}"#).is_err());
     }
 

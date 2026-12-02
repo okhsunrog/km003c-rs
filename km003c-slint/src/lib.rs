@@ -67,6 +67,7 @@ struct Charts {
 type Buffers = Arc<Charts>;
 
 /// Requests from the UI thread to the task that owns the files.
+#[derive(Debug, Clone, Copy)]
 enum UiCommand {
     StartRecording(RecordingFormat),
     StopRecording,
@@ -327,10 +328,10 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         save_preferences.clone(),
     );
 
-    if !headless {
-        install_renderer(&app, buffers);
-    } else {
+    if headless {
         info!("Headless MCP inspection uses software rendering; GPU charts require a windowed backend");
+    } else {
+        install_renderer(&app, buffers);
     }
     app.run().expect("event loop failed");
 
@@ -719,13 +720,13 @@ impl Pump {
             SessionEvent::StreamingStopped => update_ui(&self.app, status("Acquisition stopped".to_string())),
             SessionEvent::StreamingStarted(new_rate) => {
                 // Samples are placed by index, so a new rate starts a new series.
-                if new_rate != self.rate {
+                if new_rate == self.rate {
+                    self.accumulator.reset_continuity();
+                } else {
                     for buffer in &self.buffers.buffers {
                         buffer.clear();
                     }
                     self.accumulator.reset();
-                } else {
-                    self.accumulator.reset_continuity();
                 }
                 self.rate = new_rate;
                 update_ui(
@@ -747,7 +748,7 @@ impl Pump {
                 }
             }
             SessionEvent::PdTrace(trace) => {
-                let rows = self.pd.trace(&trace);
+                let rows = pd::trace_rows(&trace);
                 apply_pd_update(&self.app, pd::PdUpdate { rows, contract: None });
             }
             SessionEvent::Connected(state) => {

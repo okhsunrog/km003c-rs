@@ -430,7 +430,7 @@ where
             FirmwareInstallStage::Transfer(p.stage),
             p.bytes_written,
             p.total_bytes,
-        )
+        );
     })
     .await?;
     report(

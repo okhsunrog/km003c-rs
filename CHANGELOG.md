@@ -157,6 +157,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The workspace enables a set of clippy lints (inlined format arguments,
+  `From` for lossless casts, `let ... else`, pass-by-value for small `Copy`
+  types and by reference for unconsumed arguments, and others) and forbids
+  `unsafe` outside the Slint app, whose Android code calls JNI.
 - The egui WebUSB filters use `device::VID` and `device::PID` instead of
   literals.
 - `FirmwareImage::parse` performs every installability check, so a

@@ -154,8 +154,7 @@ fn describe_device(check: &FirmwareDeviceCheck, target: &str) {
         check
             .installed
             .as_ref()
-            .map(|i| i.version.as_str())
-            .unwrap_or("unavailable in DFU"),
+            .map_or("unavailable in DFU", |i| i.version.as_str()),
         target
     );
 }

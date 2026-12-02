@@ -5,7 +5,7 @@ use km003c_lib::{Attribute, AttributeSet, DeviceConfig, KM003C, SampleRate};
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut device = KM003C::new(DeviceConfig::vendor().skip_reset()).await?;
-    let initial_level = device.state().map(|state| state.auth_level).unwrap_or(0);
+    let initial_level = device.state().map_or(0, |state| state.auth_level);
     println!("Initial authentication level: {initial_level}");
 
     let result = device.authenticate_calibration().await?;
@@ -20,7 +20,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     device.stop_graph_mode().await?;
 
     let response = response?;
-    let samples = response.get_adc_queue().map(|queue| queue.samples.len()).unwrap_or(0);
+    let samples = response.get_adc_queue().map_or(0, |queue| queue.samples.len());
     println!("AdcQueue samples received after level-2 auth: {samples}");
 
     Ok(())

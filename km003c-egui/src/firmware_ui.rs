@@ -277,8 +277,7 @@ impl PowerMonitorApp {
                         .firmware
                         .selected
                         .and_then(|i| self.firmware.releases.get(i))
-                        .map(build_label)
-                        .unwrap_or_else(|| "Select a build".into());
+                        .map_or_else(|| "Select a build".into(), build_label);
                     egui::ComboBox::from_id_salt("firmware_build")
                         .selected_text(label)
                         .show_ui(ui, |ui| {
@@ -413,8 +412,7 @@ fn preview(ui: &mut egui::Ui, check: &FirmwareDeviceCheck, image: &FirmwareImage
     let current = check
         .installed
         .as_ref()
-        .map(|f| format!("{} ({})", f.version, f.date))
-        .unwrap_or_else(|| "DFU recovery".into());
+        .map_or_else(|| "DFU recovery".into(), |f| format!("{} ({})", f.version, f.date));
     ui.label(format!(
         "{current} → {} ({})",
         image.metadata().version,

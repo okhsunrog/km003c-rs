@@ -50,7 +50,7 @@ fn test_adcqueue_parsing() {
                     assert_eq!(sample1.timestamp.as_millis(), 8 << 16 | 59905);
                     assert!((sample1.vbus.get::<volt>() - 9.220).abs() < 0.01);
                 }
-                other => panic!("Expected AdcQueue, got {:?}", other),
+                other => panic!("Expected AdcQueue, got {other:?}"),
             }
         }
         _ => panic!("Expected DataResponse"),

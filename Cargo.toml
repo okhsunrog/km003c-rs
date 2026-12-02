@@ -24,3 +24,22 @@ tracing-subscriber = "0.3.23"
 uom = { package = "uom-ng", version = "0.40.0" }
 # Discover Identity decoding lives on this branch of the fork until it is released.
 usbpd = { git = "https://github.com/okhsunrog/usbpd", branch = "feat/discover-identity" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+cast_lossless = "warn"
+cloned_instead_of_copied = "warn"
+if_not_else = "warn"
+implicit_clone = "warn"
+items_after_statements = "warn"
+manual_let_else = "warn"
+map_unwrap_or = "warn"
+match_wildcard_for_single_variants = "warn"
+needless_pass_by_value = "warn"
+redundant_closure_for_method_calls = "warn"
+semicolon_if_nothing_returned = "warn"
+trivially_copy_pass_by_ref = "warn"
+uninlined_format_args = "warn"
+unused_self = "warn"

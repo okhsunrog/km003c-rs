@@ -125,6 +125,7 @@ impl SampleRate {
 
 #[cfg(feature = "python")]
 #[pyo3::pymethods]
+#[allow(clippy::trivially_copy_pass_by_ref, reason = "pyo3 methods take &self")]
 impl SampleRate {
     #[getter(hz)]
     fn py_hz(&self) -> f64 {

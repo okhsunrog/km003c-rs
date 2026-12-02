@@ -390,7 +390,7 @@ impl RawPacket {
                 // Check each logical packet's attribute
                 for lp in logical_packets {
                     if !request_set.contains(lp.attribute) {
-                        let expected: Vec<u16> = request_set.iter().map(|a| a.into()).collect();
+                        let expected: Vec<u16> = request_set.iter().map(std::convert::Into::into).collect();
                         let actual: Vec<u16> = logical_packets.iter().map(|lp| lp.attribute.into()).collect();
 
                         return Err(KMError::AttributeMismatch { expected, actual });

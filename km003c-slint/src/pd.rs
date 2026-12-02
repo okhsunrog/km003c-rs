@@ -65,11 +65,6 @@ impl PdState {
         (contract != before).then(|| contract.to_string())
     }
 
-    /// Rows for the firmware's Type-C and protocol-engine trace.
-    pub fn trace(&self, trace: &PdTrace) -> Vec<PdRow> {
-        trace.entries().iter().map(trace_row).collect()
-    }
-
     /// The sink line and the CC/VBUS line for a status update.
     pub fn status(&mut self, status: &PdStatus, now: Instant) -> PdStatusLines {
         let before = self.monitor.contract().clone();
@@ -92,6 +87,11 @@ impl PdState {
             contract: self.contract_if_changed(&before),
         }
     }
+}
+
+/// Rows for the firmware's Type-C and protocol-engine trace.
+pub fn trace_rows(trace: &PdTrace) -> Vec<PdRow> {
+    trace.entries().iter().map(trace_row).collect()
 }
 
 fn row(entry: &PdLogEntry) -> PdRow {
@@ -209,7 +209,7 @@ mod tests {
             protocol_events: Vec::new(),
         };
 
-        let rows = PdState::default().trace(&trace);
+        let rows = trace_rows(&trace);
 
         assert_eq!(rows[0].sop, "FW");
         assert_eq!(rows[0].title, "AttachedSink (0x04)");

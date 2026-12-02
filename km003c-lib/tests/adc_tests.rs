@@ -60,7 +60,7 @@ fn test_adc_data_packet() {
                 _ => panic!("Expected ADC payload"),
             }
         }
-        _ => panic!("Expected DataResponse packet, got {:?}", packet),
+        _ => panic!("Expected DataResponse packet, got {packet:?}"),
     }
 }
 
@@ -81,8 +81,7 @@ fn test_adc_request_generation() {
     let expected_bytes = [0x0c, 0x00, 0x02, 0x00];
     assert_eq!(
         header_bytes, expected_bytes,
-        "ADC request should generate [0c, 00, 02, 00], got {:02x?}",
-        header_bytes
+        "ADC request should generate [0c, 00, 02, 00], got {header_bytes:02x?}"
     );
 
     // Also verify packet structure
@@ -203,7 +202,7 @@ fn test_adc_response_parsing_real_data() {
                 _ => panic!("Expected ADC payload"),
             }
         }
-        _ => panic!("Expected DataResponse packet, got {:?}", packet),
+        _ => panic!("Expected DataResponse packet, got {packet:?}"),
     }
 }
 

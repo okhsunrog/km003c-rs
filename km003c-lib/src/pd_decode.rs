@@ -173,7 +173,7 @@ impl PdSessionDecoder {
         wire_data: &Bytes,
     ) -> DecodedPdEvent {
         if wire_data.is_empty() {
-            return self.failure(timestamp, sop, PdDecodeError::EmptyMessage, wire_data);
+            return Self::failure(timestamp, sop, PdDecodeError::EmptyMessage, wire_data);
         }
 
         match parse_message_with_state(wire_data, self.source_capabilities.as_ref()) {
@@ -206,7 +206,7 @@ impl PdSessionDecoder {
                     message_type,
                 },
             ),
-            Err(error) => self.failure(timestamp, sop, error.into(), wire_data),
+            Err(error) => Self::failure(timestamp, sop, error.into(), wire_data),
         }
     }
 
@@ -243,7 +243,7 @@ impl PdSessionDecoder {
 
         let (header, extended_header, chunk_data) = match Message::parse_extended_chunk(wire_data) {
             Ok(parts) => parts,
-            Err(error) => return self.failure(timestamp, sop, error.into(), wire_data),
+            Err(error) => return Self::failure(timestamp, sop, error.into(), wire_data),
         };
 
         match self.epr_assembler.process_chunk(header, extended_header, chunk_data) {
@@ -276,12 +276,12 @@ impl PdSessionDecoder {
             }),
             Err(error) => {
                 self.epr_assembler.reset();
-                self.failure(timestamp, sop, error.into(), wire_data)
+                Self::failure(timestamp, sop, error.into(), wire_data)
             }
         }
     }
 
-    fn failure(&self, timestamp: DeviceTime, sop: Sop, error: PdDecodeError, wire_data: &Bytes) -> DecodedPdEvent {
+    fn failure(timestamp: DeviceTime, sop: Sop, error: PdDecodeError, wire_data: &Bytes) -> DecodedPdEvent {
         DecodedPdEvent::Error(PdDecodeFailure {
             timestamp,
             sop,

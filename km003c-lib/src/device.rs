@@ -118,26 +118,26 @@ impl fmt::Display for DeviceState {
 
         // Helper to create a content line with label and value
         fn line(label: &str, value: &str) -> String {
-            let content = format!(" {}: {}", label, value);
-            format!("│{:<W$}│", content, W = W)
+            let content = format!(" {label}: {value}");
+            format!("│{content:<W$}│")
         }
 
         let sep = format!("├{:─<W$}┤", "", W = W);
 
         writeln!(f, "┌{:─<W$}┐", "", W = W)?;
         writeln!(f, "│{:^W$}│", "POWER-Z KM003C Device Information", W = W)?;
-        writeln!(f, "{}", sep)?;
+        writeln!(f, "{sep}")?;
         writeln!(f, "{}", line("Model", &self.info.model))?;
         writeln!(f, "{}", line("Hardware Version", &self.info.hw_version))?;
         writeln!(f, "{}", line("Mfg Date", &self.info.mfg_date))?;
-        writeln!(f, "{}", sep)?;
+        writeln!(f, "{sep}")?;
         writeln!(f, "{}", line("Firmware Version", &self.info.fw_version))?;
         writeln!(f, "{}", line("Firmware Date", &self.info.fw_date))?;
-        writeln!(f, "{}", sep)?;
+        writeln!(f, "{sep}")?;
         writeln!(f, "{}", line("Serial ID", &self.info.serial_id))?;
         writeln!(f, "{}", line("UUID", &self.info.uuid))?;
         writeln!(f, "{}", line("Hardware ID", &format!("{}", self.hardware_id)))?;
-        writeln!(f, "{}", sep)?;
+        writeln!(f, "{sep}")?;
         writeln!(f, "{}", line("Auth Level", &format!("{}", self.auth_level)))?;
         writeln!(f, "{}", line("AdcQueue Enabled", &format!("{}", self.adcqueue_enabled)))?;
         write!(f, "└{:─<W$}┘", "", W = W)
@@ -514,16 +514,17 @@ impl KM003C {
         // serial number of the device that was just reset.
         let reopen_selector = match &config.selector {
             DeviceSelector::SerialNumber(_) | DeviceSelector::PortPath { .. } => config.selector.clone(),
-            _ => device_info
-                .serial_number()
-                .map(|serial| DeviceSelector::SerialNumber(serial.to_string()))
-                .unwrap_or(DeviceSelector::First),
+            _ => device_info.serial_number().map_or(DeviceSelector::First, |serial| {
+                DeviceSelector::SerialNumber(serial.to_string())
+            }),
         };
 
         let mut device = timeout(DEFAULT_TIMEOUT, async { device_info.open().await }).await??;
 
         // Optionally reset device (skip on MacOS if having issues)
-        if !config.skip_reset {
+        if config.skip_reset {
+            debug!("Skipping USB reset (skip_reset=true)");
+        } else {
             info!("Resetting device...");
             device.reset().await?;
             // CRITICAL: Device needs 1.5 seconds to fully initialize after reset
@@ -534,8 +535,6 @@ impl KM003C {
                 find_device(&reopen_selector).await?.open().await.map_err(KMError::from)
             })
             .await??;
-        } else {
-            debug!("Skipping USB reset (skip_reset=true)");
         }
 
         Self::attach(device, &config).await
@@ -1111,14 +1110,14 @@ impl KM003C {
     ///
     /// Returns `false` in Basic mode or if authentication failed.
     pub fn is_authenticated(&self) -> bool {
-        self.state().map(|s| s.is_authenticated()).unwrap_or(false)
+        self.state().is_some_and(DeviceState::is_authenticated)
     }
 
     /// Check if AdcQueue streaming is enabled (Full mode only)
     ///
     /// Returns `false` in Basic mode or if not authenticated for streaming.
     pub fn adcqueue_enabled(&self) -> bool {
-        self.state().map(|s| s.adcqueue_enabled).unwrap_or(false)
+        self.state().is_some_and(|s| s.adcqueue_enabled)
     }
 
     /// Authenticate with the device's calibration credential and enter auth level 2.

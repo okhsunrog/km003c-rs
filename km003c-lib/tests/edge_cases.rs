@@ -24,8 +24,8 @@ fn test_packet_too_short_for_header() {
                 expected: 4,
                 ..
             }) => {}
-            Ok(_) => panic!("{}: Expected error but got Ok", description),
-            Err(other) => panic!("{}: Expected a truncated header, got: {:?}", description, other),
+            Ok(_) => panic!("{description}: Expected error but got Ok"),
+            Err(other) => panic!("{description}: Expected a truncated header, got: {other:?}"),
         }
     }
 }
@@ -45,7 +45,7 @@ fn test_minimum_valid_packet() {
         }
         Ok(RawPacket::SimpleData { .. }) => panic!("Expected Ctrl packet"),
         Ok(RawPacket::Data { .. }) => panic!("Expected Ctrl packet"),
-        Err(e) => panic!("Expected success, got error: {:?}", e),
+        Err(e) => panic!("Expected success, got error: {e:?}"),
     }
 }
 

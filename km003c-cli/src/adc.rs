@@ -197,7 +197,7 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
     }
 
     let state = device.state().expect("device initialized");
-    println!("{}\n", state);
+    println!("{state}\n");
 
     println!("Init complete!\n");
 
@@ -212,7 +212,7 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
 
     // Brief warmup - start polling quickly to avoid large initial batch
     let warmup_ms: u64 = 200;
-    println!("Brief warmup {}ms...\n", warmup_ms);
+    println!("Brief warmup {warmup_ms}ms...\n");
     tokio::time::sleep(Duration::from_millis(warmup_ms)).await;
 
     println!("{}", "=".repeat(90));
@@ -246,13 +246,10 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
                 };
 
                 // Extract AdcQueue data from the parsed packet
-                let queue_data = match packet.get_adc_queue() {
-                    Some(data) => data,
-                    None => {
-                        tracing::debug!("No AdcQueue data in response");
-                        tokio::time::sleep(Duration::from_millis(20)).await;
-                        continue;
-                    }
+                let Some(queue_data) = packet.get_adc_queue() else {
+                    tracing::debug!("No AdcQueue data in response");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                    continue;
                 };
 
                 if queue_data.samples.is_empty() {
@@ -323,13 +320,13 @@ pub async fn stream(device: &mut KM003C, args: StreamArgs) -> Result {
     // Statistics
     let elapsed = start_time.elapsed().as_secs_f64();
     println!("Statistics:");
-    println!("  Duration: {:.1}s", elapsed);
-    println!("  Packets received: {}", packet_count);
-    println!("  Total samples: {}", total_samples);
+    println!("  Duration: {elapsed:.1}s");
+    println!("  Packets received: {packet_count}");
+    println!("  Total samples: {total_samples}");
     if packet_count > 0 {
         println!(
             "  Average samples/packet: {:.1}",
-            total_samples as f64 / packet_count as f64
+            total_samples as f64 / f64::from(packet_count)
         );
     }
     if let Some(rate) = time_statistics.delivered_sample_rate() {
