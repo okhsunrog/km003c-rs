@@ -62,7 +62,7 @@ impl PdState {
                 match event.data {
                     PdEventData::Connect { .. } => self.tracker.observe_event(true, now),
                     PdEventData::Disconnect { .. } => self.tracker.observe_event(false, now),
-                    PdEventData::PdMessage { .. } | PdEventData::DeviceStatus { .. } => {}
+                    PdEventData::PdMessage { .. } | PdEventData::Link(_) | PdEventData::DeviceStatus { .. } => {}
                 }
                 let entry = self.logger.log_event(event);
                 self.contract.observe(&entry);
@@ -147,6 +147,7 @@ fn category_index(category: PdLogCategory) -> i32 {
         PdLogCategory::Control | PdLogCategory::Diagnostic => 4,
         PdLogCategory::Extended => 5,
         PdLogCategory::Error => 6,
+        PdLogCategory::Reset => 9,
     }
 }
 
@@ -164,6 +165,7 @@ mod tests {
             .collect();
         PdEvent {
             timestamp: Time::new::<millisecond>(0.0),
+            sent_by_meter: false,
             data: PdEventData::PdMessage { sop: 0, wire_data },
         }
     }

@@ -60,7 +60,6 @@ from .km003c_lib import (
     # Attribute constants
     ATT_ADC,
     ATT_ADC_QUEUE,
-    ATT_ADC_QUEUE_10K,
     ATT_SETTINGS,
     ATT_PD_PACKET,
     ATT_PD_TRACE,
@@ -140,7 +139,6 @@ __all__ = [
     # Attribute constants
     "ATT_ADC",
     "ATT_ADC_QUEUE",
-    "ATT_ADC_QUEUE_10K",
     "ATT_SETTINGS",
     "ATT_PD_PACKET",
     "ATT_PD_TRACE",

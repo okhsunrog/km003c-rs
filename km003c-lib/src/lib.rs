@@ -46,7 +46,7 @@ pub use message::{Packet, PayloadData};
 pub use offline::{LogMetadata, LogMetadataResponse, OfflineLog, OfflineLogSample, OfflineLogSampleRaw};
 pub use offline_view::{OfflineRecordingView, OfflineViewSample};
 pub use packet::{Attribute, AttributeSet, LogicalPacket, PacketPeek, RawPacket};
-pub use pd::{CcLine, PdEvent, PdEventData, PdEventStream, PdStatus};
+pub use pd::{CcLine, PdEvent, PdEventData, PdEventStream, PdLinkEvent, PdReceiveError, PdStatus};
 pub use pd_connection::PdConnectionTracker;
 #[cfg(feature = "usbpd")]
 pub use pd_contract::{PdContract, PdContractStage};

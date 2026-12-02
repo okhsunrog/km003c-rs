@@ -63,6 +63,12 @@ impl SampleRate {
     }
 }
 
+/// [`AdcDataRaw::temp_raw`] when the firmware has no temperature reading.
+///
+/// Setting a sample rate writes it, and only the 2, 10 and 50 SPS paths replace
+/// it with a reading, so it stays while streaming at 1000 SPS.
+pub const TEMPERATURE_NOT_MEASURED: i16 = i16::MIN;
+
 #[derive(Debug, Clone, Copy, FromBytes, IntoBytes, KnownLayout, Immutable, Unaligned)]
 #[repr(C)]
 pub struct AdcDataRaw {
@@ -72,7 +78,8 @@ pub struct AdcDataRaw {
     pub ibus_avg_ua: I32,      // Microamps (µA)
     pub vbus_ori_avg_raw: I32, // Uncalibrated
     pub ibus_ori_avg_raw: I32, // Uncalibrated
-    // Temperature register, LSB = 1/128 °C (7.8125 m°C)
+    /// Temperature register, LSB = 1/128 °C (7.8125 m°C);
+    /// [`TEMPERATURE_NOT_MEASURED`] when the firmware has no reading.
     pub temp_raw: I16,
     pub vcc1_tenth_mv: U16,    // 0.1 millivolts
     pub vcc2_raw: U16,         // 0.1 millivolts (instantaneous)
@@ -112,8 +119,9 @@ pub struct AdcDataSimple {
     /// Uncalibrated IBUS average preserved verbatim from the device.
     pub ibus_uncalibrated_average_raw: i32,
 
-    // Temperature
-    pub temperature: ThermodynamicTemperature,
+    /// Meter temperature. `None` while the firmware has no reading: it is not
+    /// measured at 1000 SPS, nor for one sample period after a rate change.
+    pub temperature: Option<ThermodynamicTemperature>,
 
     // USB data lines
     pub vdp: ElectricPotential,
@@ -154,7 +162,8 @@ impl From<AdcDataRaw> for AdcDataSimple {
             ibus_average: ElectricCurrent::new::<microampere>(f64::from(raw.ibus_avg_ua.get())),
             vbus_uncalibrated_average_raw: raw.vbus_ori_avg_raw.get(),
             ibus_uncalibrated_average_raw: raw.ibus_ori_avg_raw.get(),
-            temperature: ThermodynamicTemperature::new::<degree_celsius>(f64::from(raw.temp_raw.get()) / 128.0),
+            temperature: (raw.temp_raw.get() != TEMPERATURE_NOT_MEASURED)
+                .then(|| ThermodynamicTemperature::new::<degree_celsius>(f64::from(raw.temp_raw.get()) / 128.0)),
             vdp: ElectricPotential::new::<millivolt>(f64::from(raw.vdp_mv.get()) / 10.0),
             vdm: ElectricPotential::new::<millivolt>(f64::from(raw.vdm_mv.get()) / 10.0),
             vdp_average: ElectricPotential::new::<millivolt>(f64::from(raw.vdp_avg_mv.get())),
@@ -180,7 +189,9 @@ impl From<AdcDataSimple> for AdcDataRaw {
             vbus_ori_avg_raw: I32::new(data.vbus_uncalibrated_average_raw),
             ibus_ori_avg_raw: I32::new(data.ibus_uncalibrated_average_raw),
             // Encode temperature back to raw register: °C * 128
-            temp_raw: I16::new((data.temperature.get::<degree_celsius>() * 128.0).round() as i16),
+            temp_raw: I16::new(data.temperature.map_or(TEMPERATURE_NOT_MEASURED, |temperature| {
+                (temperature.get::<degree_celsius>() * 128.0).round() as i16
+            })),
             vcc1_tenth_mv: U16::new((data.cc1.get::<millivolt>() * 10.0).round() as u16),
             vcc2_raw: U16::new((data.cc2.get::<millivolt>() * 10.0).round() as u16),
             vdp_mv: U16::new((data.vdp.get::<millivolt>() * 10.0).round() as u16),
@@ -208,17 +219,25 @@ impl AdcDataSimple {
     pub fn power_abs(&self) -> Power {
         self.power.abs()
     }
+
+    /// The temperature as `25.6 °C`, or `n/a` while it is not measured.
+    pub fn temperature_label(&self) -> String {
+        self.temperature.map_or_else(
+            || "n/a".to_string(),
+            |temperature| format!("{:.1} °C", temperature.get::<degree_celsius>()),
+        )
+    }
 }
 
 impl fmt::Display for AdcDataSimple {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "VBUS: {:.3} V, IBUS: {:.3} A, Power: {:.3} W, Temp: {:.1} °C, Rate: {}",
+            "VBUS: {:.3} V, IBUS: {:.3} A, Power: {:.3} W, Temp: {}, Rate: {}",
             self.vbus.get::<volt>(),
             self.ibus.get::<ampere>(),
             self.power.get::<watt>(),
-            self.temperature.get::<degree_celsius>(),
+            self.temperature_label(),
             self.sample_rate.map_or_else(
                 || format!("Unknown ({})", self.sample_rate_raw),
                 |rate| rate.to_string()
@@ -251,8 +270,8 @@ impl AdcDataSimple {
         self.ibus_average.get::<ampere>()
     }
     #[getter]
-    fn temp_c(&self) -> f64 {
-        self.temperature.get::<degree_celsius>()
+    fn temp_c(&self) -> Option<f64> {
+        self.temperature.map(|temperature| temperature.get::<degree_celsius>())
     }
     #[getter]
     fn vdp_v(&self) -> f64 {
@@ -309,11 +328,11 @@ impl AdcDataSimple {
 
     fn __repr__(&self) -> String {
         format!(
-            "AdcData(vbus={:.3}V, ibus={:.3}A, power={:.3}W, temp={:.1}°C)",
+            "AdcData(vbus={:.3}V, ibus={:.3}A, power={:.3}W, temp={})",
             self.vbus.get::<volt>(),
             self.ibus.get::<ampere>(),
             self.power.get::<watt>(),
-            self.temperature.get::<degree_celsius>()
+            self.temperature_label()
         )
     }
 

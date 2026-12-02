@@ -40,8 +40,8 @@ pub struct PdContract {
 }
 
 impl PdContract {
-    /// Follow one log entry. Connect, Disconnect and Soft_Reset clear the
-    /// contract; the negotiation messages advance it.
+    /// Follow one log entry. Connect, Disconnect, Soft_Reset and Hard Reset
+    /// clear the contract; the negotiation messages advance it.
     pub fn observe(&mut self, entry: &PdLogEntry) {
         // SOP' and SOP'' address the cable plugs. Their resets and control
         // responses do not negotiate the source/sink power contract on SOP.
@@ -49,7 +49,9 @@ impl PdContract {
             return;
         }
         match (entry.category, entry.title.as_str()) {
-            (PdLogCategory::Connect | PdLogCategory::Disconnect, _) | (_, "Soft_Reset") => *self = Self::default(),
+            (PdLogCategory::Connect | PdLogCategory::Disconnect, _) | (_, "Soft_Reset" | "Hard Reset") => {
+                *self = Self::default()
+            }
             (PdLogCategory::Request, _) => {
                 self.request = entry
                     .details
@@ -134,6 +136,7 @@ mod tests {
     fn message(wire_hex: &str) -> PdEvent {
         PdEvent {
             timestamp: Time::new::<millisecond>(0.0),
+            sent_by_meter: false,
             data: PdEventData::PdMessage {
                 sop: 0,
                 wire_data: hex::decode(wire_hex).unwrap(),
@@ -201,6 +204,7 @@ mod tests {
             &mut logger,
             &[PdEvent {
                 timestamp: Time::new::<millisecond>(0.0),
+                sent_by_meter: false,
                 data: PdEventData::Disconnect { cc: CcLine::Cc1 },
             }],
         );

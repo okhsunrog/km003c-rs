@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use clap::{Args, Subcommand};
 use km003c_lib::packet::{Attribute, AttributeSet};
-use km003c_lib::pd::PdEventData;
+use km003c_lib::pd::{PdEventData, PdLinkEvent};
 use km003c_lib::pd_log::{describe_extended, describe_revision, format_header, message_type_name};
 use km003c_lib::uom::si::electric_current::ampere;
 use km003c_lib::uom::si::electric_potential::volt;
@@ -289,6 +289,22 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
                 timestamp.get::<millisecond>() / 1000.0
             );
         }
+        DecodedPdEvent::Link {
+            timestamp,
+            sent_by_meter,
+            event,
+        } => {
+            let origin = match event {
+                PdLinkEvent::HardReset | PdLinkEvent::CableReset if *sent_by_meter => " (sent by meter)",
+                PdLinkEvent::HardReset | PdLinkEvent::CableReset => " (received)",
+                _ => "",
+            };
+            println!(
+                "[{:>8.3}s] ** {} **{origin}",
+                timestamp.get::<millisecond>() / 1000.0,
+                event.title().to_uppercase()
+            );
+        }
         DecodedPdEvent::DeviceStatus { timestamp, code, raw } => {
             println!(
                 "[{:>8.3}s] Device status 0x{code:02X}: {raw:02X?}",
@@ -304,9 +320,10 @@ fn print_decoded(decoded: &DecodedPdEvent, source_caps: Option<&SourceCapabiliti
 fn print_message(decoded: &DecodedPdMessage, source_caps: Option<&SourceCapabilities>) {
     let message = &decoded.message;
     println!(
-        "[{:>8.3}s] SOP{}: {:<20} ({})",
+        "[{:>8.3}s] SOP{}{}: {:<20} ({})",
         decoded.timestamp.get::<millisecond>() / 1000.0,
         decoded.sop,
+        if decoded.sent_by_meter { " (sent by meter)" } else { "" },
         message_type_name(message.header.message_type()),
         format_header(decoded.sop, &message.header),
     );
