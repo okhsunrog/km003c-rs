@@ -169,6 +169,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   each response as `SessionEvent::Frame` while
   `Session::set_frame_forwarding` is on, and `runtime::download` offers bytes
   as a browser download.
+- `Timeline` puts measurements, PD status blocks and described PD events on
+  one axis, the meter's clock extended past restarts and the wrap. It fills
+  from a live session (bounded by `TimelineCapacity`) or from a capture
+  (`Timeline::from_capture`) and answers time lookups for a chart with PD
+  markers and a linked message list.
 
 ### Changed
 

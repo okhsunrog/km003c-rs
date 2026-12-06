@@ -34,6 +34,8 @@ pub mod preferences;
 pub mod recording;
 pub mod session;
 pub mod settings;
+#[cfg(feature = "usbpd")]
+pub mod timeline;
 
 #[cfg(feature = "python")]
 pub mod python;
@@ -84,6 +86,8 @@ pub use recording::{
 pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 pub use session::{Session, SessionClosed, SessionCommand, SessionEvent};
 pub use settings::Settings;
+#[cfg(feature = "usbpd")]
+pub use timeline::{Timed, Timeline, TimelineCapacity};
 pub use uom;
 #[cfg(feature = "usbpd")]
 pub use usbpd;
