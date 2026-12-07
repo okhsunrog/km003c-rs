@@ -127,7 +127,7 @@ GUI application featuring:
 - Firmware upgrades, downgrades and reinstalls from the official server, archive or a local
   `.mencrypt` package, with confirmation, verified backup and readback progress
 
-### `km003c-slint` (experimental)
+### `km003c-slint`
 New UI development focuses on [Slint](https://slint.dev). The egui monitor remains supported on
 desktop and in the browser while Slint gains feature parity. Any decision to
 retire egui also depends on validating the Slint experience in the browser.
@@ -135,7 +135,7 @@ retire egui also depends on validating the Slint experience in the browser.
 The Slint monitor runs on desktop and on Android phones with a USB-connected meter.
 
 The plot uses GPU compute by default. To run its WebGL 2-compatible drawing
-path on desktop, use `cargo run --manifest-path km003c-slint/Cargo.toml
+path on desktop, use `cargo run -p km003c-slint
 --no-default-features --features desktop,plot-webgl`. In this mode the CPU
 finds the minimum and maximum in each visible pixel column of dense traces.
 The GPU draws the lines in both modes. A browser frontend using the Slint plot
@@ -383,8 +383,7 @@ root. See [browser instructions](km003c-egui/WEB.md).
 ```bash
 cargo run --bin km003c-egui
 
-# The experimental Slint GUI is a separate workspace.
-cd km003c-slint && cargo run --release
+cargo run --release -p km003c-slint
 ```
 
 The GUI records the complete AdcQueue sample set, independently of which three
@@ -562,7 +561,7 @@ The research repository contains:
 - AdcQueue high-speed streaming (2-1000 SPS)
 - USB PD message capture and parsing
 - Memory read for device info/calibration
-- Real-time GUI with plotting, on desktop and (experimentally) Android
+- Real-time GUIs with plotting, on desktop, in the browser and on Android
 
 ### Validation
 
@@ -600,7 +599,7 @@ Hardware commands are deliberately separate from the offline CI gate; use
 ## Requirements
 
 - **Rust**: 1.99.1 or newer
-- **Platforms**: Linux, Windows, macOS; Android for the experimental `km003c-slint`
+- **Platforms**: Linux, Windows, macOS; Android for `km003c-slint`
 - **Hardware**: POWER-Z KM003C
 
 ## Contributing

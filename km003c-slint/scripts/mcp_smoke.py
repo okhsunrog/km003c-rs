@@ -131,14 +131,28 @@ def exercise(binary, output, backend="headless-software"):
                 deadline = time.monotonic() + 15
                 while True:
                     try:
-                        client.find(root, "Soft_Reset", "Button")
+                        client.find(root, "Reject", "Button")
                         break
                     except AssertionError:
                         if time.monotonic() >= deadline:
                             raise
                         time.sleep(0.1)
-                client.click(root, "Soft_Reset")
-                client.find(root, "Packet details", "Text")
+                # The Reject's packet label on the chart.
+                client.click(root, "Reject")
+                # Picking a label opens the packet list on that packet.
+                rows = client.data(
+                    "query_element_descendants",
+                    elementHandle=root,
+                    queryStack=[{"matchDescendants": True}, {"matchElementAccessibleRole": "ListItem"}],
+                    findAll=True,
+                ).get("elementHandles", [])
+                # A row and its base items share a handle; count labels once.
+                selected = {
+                    properties["accessibleLabel"]
+                    for properties in (client.data("get_element_properties", elementHandle=row) for row in rows)
+                    if properties.get("accessibleItemSelected")
+                }
+                assert selected == {"20.004 s SOP Reject"}, selected
                 client.screenshot(window, output / "capture-packet.png")
                 client.click(root, "Live charts")
 
