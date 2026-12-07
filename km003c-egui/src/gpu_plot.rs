@@ -10,6 +10,7 @@ use egui_plot::{
 use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView};
 use realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView, wgpu};
 
+use crate::capture_view::CaptureDocument;
 use crate::metric_color::MetricColor;
 
 /// WebGPU only in browsers: the compute renderer cannot run on WebGL.
@@ -44,6 +45,8 @@ pub enum Series<'a> {
         total: u64,
     },
     Offline(Option<&'a Arc<OfflineRecordingView>>),
+    /// The measurements of an opened capture, on its own time axis.
+    Capture(&'a Arc<CaptureDocument>),
 }
 
 impl Series<'_> {
@@ -51,6 +54,7 @@ impl Series<'_> {
         match self {
             Self::Live { samples, .. } => samples.len(),
             Self::Offline(view) => view.map_or(0, |view| view.samples.len()),
+            Self::Capture(document) => document.timeline.samples().len(),
         }
     }
 
@@ -97,7 +101,7 @@ impl Series<'_> {
     fn first_index(self) -> u64 {
         match self {
             Self::Live { total, .. } => total.saturating_sub(self.len() as u64),
-            Self::Offline(_) => 0,
+            Self::Offline(_) | Self::Capture(_) => 0,
         }
     }
 
@@ -105,6 +109,7 @@ impl Series<'_> {
         match self {
             Self::Live { total, .. } => total,
             Self::Offline(_) => self.len() as u64,
+            Self::Capture(document) => document.timeline.version(),
         }
     }
 
@@ -122,6 +127,10 @@ impl Series<'_> {
                 )
             }
             Self::Offline(None) => unreachable!(),
+            Self::Capture(document) => {
+                let sample = &document.timeline.samples()[index];
+                PlotPoint::new(document.seconds(sample.time_ms), metric.value(&sample.value))
+            }
         }
     }
 
@@ -149,6 +158,7 @@ pub struct GpuPlot {
     // Keep the Arc to make source identity stable even if an allocator reuses
     // the address of a recording replaced by another download.
     offline: Option<Arc<OfflineRecordingView>>,
+    capture: Option<Arc<CaptureDocument>>,
     is_live: bool,
     metric: Option<Metric>,
     color: Option<egui::Color32>,
@@ -169,6 +179,7 @@ impl GpuPlot {
             texture_id: None,
             texture_size: [0; 2],
             offline: None,
+            capture: None,
             is_live: true,
             metric: None,
             color: None,
@@ -194,8 +205,10 @@ impl GpuPlot {
     fn sync_bounds(&mut self, series: Series<'_>, metric: Metric, min_time: Option<f64>) {
         let same_source = match series {
             Series::Live { .. } => self.is_live,
+            Series::Capture(document) => self.capture.as_ref().is_some_and(|old| Arc::ptr_eq(old, document)),
             Series::Offline(view) => {
                 !self.is_live
+                    && self.capture.is_none()
                     && match (&self.offline, view) {
                         (Some(old), Some(new)) => Arc::ptr_eq(old, new),
                         (None, None) => true,
@@ -212,7 +225,11 @@ impl GpuPlot {
             self.is_live = matches!(series, Series::Live { .. });
             self.offline = match series {
                 Series::Offline(view) => view.cloned(),
-                Series::Live { .. } => None,
+                Series::Live { .. } | Series::Capture(_) => None,
+            };
+            self.capture = match series {
+                Series::Capture(document) => Some(Arc::clone(document)),
+                Series::Live { .. } | Series::Offline(_) => None,
             };
         }
         let key = (series.version(), series.len(), min_time);

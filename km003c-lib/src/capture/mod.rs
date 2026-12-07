@@ -102,22 +102,29 @@ pub struct CaptureMetadata {
 }
 
 impl CaptureMetadata {
+    /// Metadata for a capture of a meter starting now, written by this
+    /// program.
+    pub fn new(model: impl Into<String>, firmware: impl Into<String>, hardware: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            firmware: firmware.into(),
+            hardware: hardware.into(),
+            software: concat!("km003c-rs ", env!("CARGO_PKG_VERSION")).to_string(),
+            started_unix_ms: crate::runtime::SystemTime::now()
+                .duration_since(crate::runtime::SystemTime::UNIX_EPOCH)
+                .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
+            ..Self::default()
+        }
+    }
+
     /// Metadata for a capture from `state`, without the meter's serial number
     /// and UUID unless `identify` is set.
     pub fn from_device(state: &DeviceState, identify: bool) -> Self {
         let info = &state.info;
         Self {
-            model: info.model.clone(),
-            firmware: info.fw_version.clone(),
-            hardware: info.hw_version.clone(),
-            software: concat!("km003c-rs ", env!("CARGO_PKG_VERSION")).to_string(),
-            started_unix_ms: crate::runtime::SystemTime::now()
-                .duration_since(crate::runtime::SystemTime::UNIX_EPOCH)
-                .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
-            title: None,
-            note: None,
             serial: identify.then(|| info.serial_id.clone()),
             uuid: identify.then(|| info.uuid.clone()),
+            ..Self::new(&info.model, &info.fw_version, &info.hw_version)
         }
     }
 

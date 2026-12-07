@@ -174,6 +174,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a live session (bounded by `TimelineCapacity`) or from a capture
   (`Timeline::from_capture`) and answers time lookups for a chart with PD
   markers and a linked message list.
+- The egui app opens `.km003c` captures (Open capture…, or a path on the
+  command line) on one screen: the charts with a marker per PD message,
+  coloured by type, and below them the message list and the selected
+  message's details with its raw bytes and VBUS/IBUS at that moment.
+  Selecting a message highlights its marker and brings it into view;
+  clicking a marker selects the message. `CaptureMetadata::new` builds
+  metadata without a connected meter.
 
 ### Changed
 
