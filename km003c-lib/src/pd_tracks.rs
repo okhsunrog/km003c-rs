@@ -315,6 +315,97 @@ impl Group {
     }
 }
 
+/// Row assignments for an immutable recording. Known exchanges get their own
+/// staircase. Unmatched traffic uses a short idle gap as a visual separator.
+/// Within a staircase, ties retain capture order and filtered packets take no space.
+pub struct PacketStairs {
+    timeline: Timeline,
+    filter: EntryFilter,
+    // (ordinal among visible members, total visible members) by timeline index.
+    positions: Vec<(usize, usize)>,
+}
+
+impl PacketStairs {
+    pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
+        const IDLE_GAP_MS: u64 = 64;
+        let t = &timeline;
+        let entries = t.pd_entries();
+        let mut positions = vec![(0, 0); entries.len()];
+        if let (Some(first), Some(last)) = (entries.front(), entries.back()) {
+            let range = [t.seconds(first.time_ms), t.seconds(last.time_ms)];
+            let mut exchanges = items(t, range, false, filter)
+                .into_iter()
+                .filter(|item| item.last > item.first)
+                .peekable();
+            let mut previous = None;
+            let mut exchange_end = None;
+            let mut run = Vec::new();
+            for (i, entry) in entries.iter().enumerate().filter(|(_, e)| filter.keeps(&e.value)) {
+                let starts = exchanges.next_if(|item| item.first == i);
+                let inside = exchange_end.is_some_and(|end| i <= end);
+                let idle = previous.is_some_and(|ms| entry.time_ms.saturating_sub(ms) > IDLE_GAP_MS);
+                // Interleaved SOP and cable exchanges share the chronological stack.
+                // Keep a trailing GoodCRC with the message it acknowledges.
+                if !inside && (starts.is_some() || idle || (exchange_end.is_some() && !entry.value.is_good_crc())) {
+                    Self::finish(&mut positions, &mut run);
+                    exchange_end = None;
+                }
+                if let Some(item) = starts {
+                    exchange_end = Some(exchange_end.map_or(item.last, |end| end.max(item.last)));
+                }
+                run.push(i);
+                previous = Some(entry.time_ms);
+            }
+            Self::finish(&mut positions, &mut run);
+        }
+        Self {
+            timeline,
+            filter,
+            positions,
+        }
+    }
+
+    fn finish(positions: &mut [(usize, usize)], run: &mut Vec<usize>) {
+        let len = run.len();
+        for (ordinal, index) in run.drain(..).enumerate() {
+            positions[index] = (ordinal, len);
+        }
+    }
+
+    pub fn timeline(&self) -> &Timeline {
+        &self.timeline
+    }
+
+    /// Compute visible groups. Row order is independent of zoom and pan.
+    pub fn rows(&self, range: [f64; 2], width: f32, row_count: usize) -> Vec<Vec<Group>> {
+        let mut layout = group_tracks(
+            &self.timeline,
+            range,
+            width,
+            row_count,
+            Display::PacketOverlay,
+            self.filter,
+            |i| {
+                let (ordinal, len) = self.positions[i];
+                // Overflow stays in chronological order across rows, then left to right within a row.
+                if len <= row_count {
+                    ordinal
+                } else {
+                    ordinal * row_count / len
+                }
+            },
+        );
+        layout.pop().expect("the packet overlay has one lane").1
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Display {
+    Exchanges,
+    PacketOverlay,
+    SenderLanes,
+}
+
 /// Group adjacent packets from the same row into nested device-time intervals.
 pub fn groups(
     t: &Timeline,
@@ -325,6 +416,26 @@ pub fn groups(
     overlay: bool,
     filter: EntryFilter,
 ) -> Vec<(Lane, Vec<Vec<Group>>)> {
+    let display = match (packets, overlay) {
+        (false, _) => Display::Exchanges,
+        (true, true) => Display::PacketOverlay,
+        (true, false) => Display::SenderLanes,
+    };
+    group_tracks(t, range, width, row_count, display, filter, |i| {
+        ((t.first_pd_number() + i as u64) % row_count as u64) as usize
+    })
+}
+
+fn group_tracks(
+    t: &Timeline,
+    range: [f64; 2],
+    width: f32,
+    row_count: usize,
+    display: Display,
+    filter: EntryFilter,
+    row_for: impl Fn(usize) -> usize,
+) -> Vec<(Lane, Vec<Vec<Group>>)> {
+    let packets = display != Display::Exchanges;
     assert!(row_count > 0);
     // Nested, device-time-aligned intervals. A pan leaves them alone;
     // zooming in can only subdivide them. Width is independent of text.
@@ -332,7 +443,7 @@ pub fn groups(
     let bucket_ms = 1_u64 << ((18.0 * ms_per_point).log2().floor() as u32).min(62);
     let pad = bucket_ms as f64 / 1000.0;
     let visible = items(t, [range[0] - pad, range[1] + pad], packets, filter);
-    let lanes = if packets && !overlay {
+    let lanes = if display == Display::SenderLanes {
         &[Lane::Source, Lane::Sink, Lane::Other][..]
     } else {
         &[Lane::Exchange][..]
@@ -346,9 +457,7 @@ pub fn groups(
             if lane != Lane::Exchange && origin != lane {
                 continue;
             }
-            // Absolute packet numbers survive panning, filtering and live ring eviction.
-            let number = t.first_pd_number() + item.first as u64;
-            let row = &mut rows[(number % row_count as u64) as usize];
+            let row = &mut rows[row_for(item.first)];
             let bucket = entries[item.first].time_ms / bucket_ms;
             if let Some(chip) = row.last_mut().filter(|chip| chip.bucket == bucket) {
                 chip.items.push(item);
@@ -416,4 +525,64 @@ pub fn caption_bounds(anchor: f32, left: f32, right: f32, natural: f32) -> [f32;
     let width = natural.min(320.0).min(cell - gap);
     let start = (anchor - width * 0.5).max(left + gap * 0.5).min(right - width);
     [start, start + width]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{DeviceTime, PdEvent, PdEventData, runtime::Instant};
+
+    #[test]
+    fn recorded_exchanges_descend_in_wire_order_at_every_zoom() {
+        const HIDDEN: usize = usize::MAX;
+        // The next request follows immediately. Tied timestamps retain wire order,
+        // and the first PS_RDY is delayed well beyond the visual idle gap.
+        let events = [
+            (10, "8210dc700323"),
+            (11, "4102"),
+            (12, "a305"),
+            (300, "a607"),
+            (301, "8210dc700323"),
+            (301, "a305"),
+            (311, "a607"),
+        ]
+        .map(|(ms, wire)| PdEvent {
+            timestamp: DeviceTime::from_millis(ms),
+            sent_by_meter: false,
+            data: PdEventData::PdMessage {
+                sop: Sop::Sop,
+                wire_data: hex::decode(wire).unwrap().into(),
+            },
+        });
+        let mut timeline = Timeline::default();
+        timeline.push_pd_events(&events, Instant::now());
+        for (good_crc, row_count, expected) in [
+            (false, 5, [0, HIDDEN, 1, 2, 0, 1, 2]),
+            (true, 5, [0, 1, 2, 3, 0, 1, 2]),
+            (true, 3, [0, 0, 1, 2, 0, 1, 2]),
+            (false, 2, [0, HIDDEN, 0, 1, 0, 0, 1]),
+        ] {
+            let stairs = PacketStairs::new(
+                timeline.clone(),
+                EntryFilter {
+                    good_crc,
+                    diagnostics: false,
+                },
+            );
+            for range in [[-2., 2.], [-0.01, 0.32], [0.28, 0.302], [0.2905, 0.2915]] {
+                let mut found = [HIDDEN; 7];
+                for (row, groups) in stairs.rows(range, 800., row_count).into_iter().enumerate() {
+                    for item in groups.iter().flat_map(|group| &group.items) {
+                        assert_eq!(row, expected[item.first]);
+                        found[item.first] = row;
+                    }
+                }
+                for (i, entry) in timeline.pd_entries().iter().enumerate() {
+                    if (range[0]..=range[1]).contains(&timeline.seconds(entry.time_ms)) {
+                        assert_eq!(found[i], expected[i]);
+                    }
+                }
+            }
+        }
+    }
 }

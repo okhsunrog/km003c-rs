@@ -128,10 +128,16 @@ GUI application featuring:
   `.mencrypt` package, with confirmation, verified backup and readback progress
 
 ### `km003c-slint` (experimental)
-A second GUI built with [Slint](https://slint.dev) that also runs on Android
-phones, with the meter plugged into the phone:
+New UI development focuses on [Slint](https://slint.dev). The egui monitor remains supported on
+desktop and in the browser while Slint gains feature parity. Any decision to
+retire egui also depends on validating the Slint experience in the browser.
+
+The Slint monitor runs on desktop and on Android phones with a USB-connected meter.
+
 - Live voltage, current and power charts rendered on the GPU, at up to 1000 SPS
 - Pinch or scroll to zoom, double tap to pause, drag to pan through history
+- On desktop, open a `.km003c` capture to inspect voltage, current and PD
+  packets on one time axis. Each exchange reads from top to bottom in wire order.
 - PD tab with sink detection, CC readings, the negotiated contract, the PD
   message log and the firmware trace
 - Files tab: live recording to Parquet or CSV, and export of the recordings

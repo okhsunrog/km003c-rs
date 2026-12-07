@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use km003c_lib::capture::Capture;
 use km003c_lib::pd_log::format_hex;
-use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, groups, heading, overlay_rows, short_label};
+use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, overlay_rows, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
 use km003c_lib::{Metric, Timeline};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -23,7 +23,7 @@ struct Frame {
 }
 
 struct Document {
-    timeline: Timeline,
+    stairs: PacketStairs,
     full: [f64; 2],
     maxima: [f32; 2],
     // Coarser levels let arbitrarily long captures fit the GPU buffer. Zooming
@@ -32,7 +32,7 @@ struct Document {
 }
 
 impl Document {
-    fn decode(path: &std::path::Path) -> Result<(Self, bool), String> {
+    fn decode(path: &std::path::Path, filter: EntryFilter) -> Result<(Self, bool), String> {
         let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
         let capture = Capture::read(&bytes).map_err(|e| e.to_string())?;
         let timeline = Timeline::from_capture(&capture).map_err(|e| e.to_string())?;
@@ -79,7 +79,7 @@ impl Document {
         });
         Ok((
             Self {
-                timeline,
+                stairs: PacketStairs::new(timeline, filter),
                 full,
                 maxima,
                 levels,
@@ -166,44 +166,40 @@ impl Viewer {
             .collect();
         ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
         let [width, height] = self.size;
+        let timeline = doc.stairs.timeline();
         let selected_time = self
             .selected
-            .map(|i| doc.timeline.seconds(doc.timeline.pd_entries()[i].time_ms));
+            .map(|i| timeline.seconds(timeline.pd_entries()[i].time_ms));
         ui.set_cursor(selected_time.map_or(-1., |t| ((t - range[0]) / (range[1] - range[0])) as f32));
         let x = |time| (((time - range[0]) / (range[1] - range[0])) as f32 * width).clamp(0., width);
-        let filter = EntryFilter {
-            good_crc: !app.get_pd_hide_good_crc(),
-            diagnostics: false,
-        };
         let mut marks = Vec::new();
         self.marks.clear();
-        for (_, rows) in groups(&doc.timeline, range, width, overlay_rows(height), true, true, filter) {
-            for (row_index, row) in rows.into_iter().enumerate() {
-                let mut left = 0.;
-                let mut row = row.into_iter().peekable();
-                while let Some(group) = row.next() {
-                    let anchor = x(group.anchor_time);
-                    let right = row.peek().map_or(width, |next| (anchor + x(next.anchor_time)) * 0.5);
-                    marks.push(PacketMark {
-                        caption: group.caption.as_str().into(),
-                        row: row_index as i32,
-                        anchor,
-                        left,
-                        right,
-                        first_x: x(group.span[0]),
-                        last_x: x(group.span[1]),
-                        selected: self
-                            .selected
-                            .is_some_and(|i| group.items.iter().any(|item| item.first == i)),
-                        sender: match group.sender {
-                            Lane::Source => 1,
-                            Lane::Sink => 2,
-                            _ => 0,
-                        },
-                    });
-                    left = right;
-                    self.marks.push(group);
-                }
+        let rows = doc.stairs.rows(range, width, overlay_rows(height));
+        for (row_index, row) in rows.into_iter().enumerate() {
+            let mut left = 0.;
+            let mut row = row.into_iter().peekable();
+            while let Some(group) = row.next() {
+                let anchor = x(group.anchor_time);
+                let right = row.peek().map_or(width, |next| (anchor + x(next.anchor_time)) * 0.5);
+                marks.push(PacketMark {
+                    caption: group.caption.as_str().into(),
+                    row: row_index as i32,
+                    anchor,
+                    left,
+                    right,
+                    first_x: x(group.span[0]),
+                    last_x: x(group.span[1]),
+                    selected: self
+                        .selected
+                        .is_some_and(|i| group.items.iter().any(|item| item.first == i)),
+                    sender: match group.sender {
+                        Lane::Source => 1,
+                        Lane::Sink => 2,
+                        _ => 0,
+                    },
+                });
+                left = right;
+                self.marks.push(group);
             }
         }
         ui.set_marks(ModelRc::new(VecModel::from(marks)));
@@ -212,18 +208,19 @@ impl Viewer {
 
     fn inspect(&mut self, app: &App, index: usize) {
         let Some(doc) = &self.doc else { return };
-        let Some(packet) = doc.timeline.pd_entries().get(index) else {
+        let timeline = doc.stairs.timeline();
+        let Some(packet) = timeline.pd_entries().get(index) else {
             return;
         };
-        let mut lines = vec![heading(doc.timeline.seconds(packet.time_ms), &packet.value)];
+        let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
         lines.extend(packet.value.details.iter().cloned());
         if !packet.value.raw.is_empty() {
             lines.push(format!("Raw: {}", format_hex(&packet.value.raw)));
         }
-        if let Some(sample) = doc.timeline.sample_near(packet.time_ms) {
+        if let Some(sample) = timeline.sample_near(packet.time_ms) {
             lines.push(format!(
                 "At {:.3} s · VBUS {:.3} V · IBUS {:+.3} A",
-                doc.timeline.seconds(sample.time_ms),
+                timeline.seconds(sample.time_ms),
                 Metric::Voltage.value(&sample.value),
                 Metric::SignedCurrent.value(&sample.value)
             ));
@@ -241,7 +238,7 @@ impl Viewer {
             self.inspect(app, group.items[0].first);
             return;
         }
-        let timeline = &self.doc.as_ref().unwrap().timeline;
+        let timeline = self.doc.as_ref().unwrap().stairs.timeline();
         let choices: Vec<_> = group
             .items
             .iter()
@@ -313,6 +310,11 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
             let generation = generation.clone();
             let weak = weak.clone();
             let viewer = viewer.clone();
+            let Some(app) = weak.upgrade() else { return };
+            let filter = EntryFilter {
+                good_crc: !app.get_pd_hide_good_crc(),
+                diagnostics: false,
+            };
             let task = runtime.spawn_blocking(move || {
                 #[cfg(not(target_os = "android"))]
                 let path = path.or_else(|| {
@@ -322,7 +324,7 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
                 });
                 let path = path?;
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let result = Document::decode(&path);
+                let result = Document::decode(&path, filter);
                 Some((name, result))
             });
             slint::spawn_local(async move {
