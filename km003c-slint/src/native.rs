@@ -30,9 +30,8 @@ const PREFERENCES_INTERVAL: Duration = Duration::from_secs(2);
 /// permission grant, and macOS handles it badly, so only reset elsewhere.
 const USB_RESET: bool = !cfg!(any(target_os = "android", target_os = "macos"));
 
-/// The readouts: voltage, current, power. Signed current and power preserve
-/// the meter's direction of flow.
-const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::SignedCurrent, Metric::SignedPower];
+/// The readouts: voltage, and current and power whichever way they flow.
+const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::Current, Metric::Power];
 
 /// Requests from the UI thread to the task that owns the files.
 #[derive(Debug, Clone, Copy)]

@@ -142,7 +142,7 @@ The GPU draws the lines in both modes. A browser frontend using the Slint plot
 adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`.
 
 - One chart for the meter's data and opened `.km003c` captures alike: switchable
-  VBUS, IBUS, power, CC and D+/D− series rendered on the GPU at up to 1000 SPS,
+  VBUS, |IBUS|, power, CC and D+/D− series rendered on the GPU at up to 1000 SPS,
   with the USB PD packets drawn over them in wire order
 - The view follows the newest data; pinch or scroll to zoom, drag back through
   history, **Live** to follow again

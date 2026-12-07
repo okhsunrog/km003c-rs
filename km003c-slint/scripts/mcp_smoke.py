@@ -187,7 +187,7 @@ def exercise(binary, output, backend="headless-software"):
                         if (
                             preferences["theme"] == "dark"
                             and preferences["pd_hide_good_crc"] != checked
-                            and "SignedPower" in preferences["chart_series"]
+                            and "Power" in preferences["chart_series"]
                         ):
                             break
                     if time.monotonic() >= deadline:

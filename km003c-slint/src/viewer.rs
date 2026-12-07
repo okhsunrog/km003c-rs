@@ -23,8 +23,8 @@ use crate::{App, Axis, CAPACITY, DataColors, Packet, PacketMark, PacketOrigin, V
 /// The series the chart can show, in the order of its chips.
 pub const SERIES: [Metric; 7] = [
     Metric::Voltage,
-    Metric::SignedCurrent,
-    Metric::SignedPower,
+    Metric::Current,
+    Metric::Power,
     Metric::Cc1,
     Metric::Cc2,
     Metric::DPlus,
@@ -545,10 +545,10 @@ fn packet_detail(timeline: &Timeline, index: usize, request: Option<usize>) -> S
     }
     if let Some(sample) = timeline.sample_near(packet.time_ms) {
         lines.push(format!(
-            "At {:.3} s · VBUS {:.3} V · IBUS {:+.3} A",
+            "At {:.3} s · VBUS {:.3} V · |IBUS| {:.3} A",
             timeline.seconds(sample.time_ms),
             Metric::Voltage.value(&sample.value),
-            Metric::SignedCurrent.value(&sample.value)
+            Metric::Current.value(&sample.value)
         ));
     }
     lines.join("\n")
@@ -984,7 +984,13 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
         let mut s = state.borrow_mut();
         let filter = State::entry_filter(app);
         s.live = live.map(|timeline| Rc::new(RefCell::new(Document::new(timeline, filter))));
-        s.set_shown(app, SERIES.map(|metric| shown.contains(&metric)));
+        // Earlier versions saved the signed current and power.
+        let saved = |metric: Metric| match metric {
+            Metric::SignedCurrent => Metric::Current,
+            Metric::SignedPower => Metric::Power,
+            other => other,
+        };
+        s.set_shown(app, SERIES.map(|metric| shown.iter().any(|&m| saved(m) == metric)));
         let doc = s.live.clone();
         s.show(app, doc);
     }

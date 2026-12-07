@@ -13,8 +13,9 @@ One chart shows the meter's data with the USB PD packets drawn over it, the
 same screen as an opened capture. Chips switch its series on and off: VBUS,
 IBUS, power, CC1, CC2, D+ and D−. Series of one unit share a Y axis, the first
 unit on the left and the others on the right, in four round steps from zero.
-Current and power preserve their sign, so reverse flow stays visible. The
-shown series and the time window are remembered between runs.
+Current and power are shown whichever way they flow. Time counts from the
+session's first sample; PD events the meter kept from before it come out
+negative. The shown series and the time window are remembered between runs.
 
 The AdcQueue stream runs at 2, 10, 50 or 1000 SPS. Samples and PD events go
 into a `Timeline` from `km003c-lib`, which keeps the newest 229,376 samples:

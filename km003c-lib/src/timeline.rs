@@ -78,8 +78,10 @@ pub struct Timeline {
     status_clock: AxisClock,
     pd_clock: AxisClock,
     trace_clock: AxisClock,
-    /// The first time added, shown as zero.
-    origin_ms: Option<u64>,
+    /// The earliest time added.
+    earliest_ms: Option<u64>,
+    /// The time of the first measurement, shown as zero.
+    first_sample_ms: Option<u64>,
     samples_added: u64,
     pd_entries_added: u64,
     trace_entries_added: u64,
@@ -126,6 +128,7 @@ impl Timeline {
             if let Some(measurement) = self.accumulator.push(sample, rate) {
                 let time_ms = self.sample_clock.extend(measurement.timestamp);
                 self.note_time(time_ms);
+                self.first_sample_ms.get_or_insert(time_ms);
                 self.samples.push_back(Timed {
                     time_ms,
                     value: measurement,
@@ -141,10 +144,8 @@ impl Timeline {
         added
     }
 
-    /// The origin is the earliest time added: within one poll the samples
-    /// are older than the status block that comes with them.
     fn note_time(&mut self, time_ms: u64) {
-        self.origin_ms = Some(self.origin_ms.map_or(time_ms, |origin| origin.min(time_ms)));
+        self.earliest_ms = Some(self.earliest_ms.map_or(time_ms, |earliest| earliest.min(time_ms)));
     }
 
     /// Start a new continuity run, as after a rate change: the gap before
@@ -282,9 +283,11 @@ impl Timeline {
         &self.accumulator
     }
 
-    /// The time shown as zero: the earliest time ever added.
+    /// The time shown as zero: the first measurement, where the session
+    /// starts. PD events the meter kept from before it come out negative.
+    /// Without measurements, the earliest time added.
     pub fn origin_ms(&self) -> u64 {
-        self.origin_ms.unwrap_or(0)
+        self.first_sample_ms.or(self.earliest_ms).unwrap_or(0)
     }
 
     /// Seconds since the origin for a time on the axis.
@@ -469,6 +472,19 @@ mod tests {
     }
 
     #[test]
+    fn time_counts_from_the_first_sample() {
+        let mut timeline = Timeline::default();
+        let now = Instant::now();
+        // PD events the meter kept from long before the session.
+        timeline.push_pd_events(&[message(1_260, "a305")], now);
+        assert_eq!(timeline.origin_ms(), 1_260);
+        timeline.push_samples(&[sample(8_000_000), sample(8_000_001)], SampleRate::Sps1000);
+        assert_eq!(timeline.origin_ms(), 8_000_000);
+        assert_eq!(timeline.seconds(8_000_500), 0.5);
+        assert!(timeline.seconds(timeline.pd_entries()[0].time_ms) < -7_000.);
+    }
+
+    #[test]
     fn a_live_timeline_keeps_its_capacity() {
         let mut timeline = Timeline::live(TimelineCapacity {
             samples: 50,
@@ -483,7 +499,7 @@ mod tests {
         assert_eq!(timeline.first_sample_number(), 150);
         assert_eq!(timeline.samples_added(), 200);
         assert_ne!(timeline.version(), before);
-        // The origin stays at the first time even after it is trimmed.
+        // The origin stays at the first sample even after it is trimmed.
         assert_eq!(timeline.origin_ms(), 0);
         assert_eq!(timeline.seconds(1_500), 1.5);
         assert_eq!(timeline.time_ms_at(1.5), 1_500);

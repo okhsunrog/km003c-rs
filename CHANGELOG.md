@@ -207,8 +207,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   following through a zoom, and stops when dragged back. The three charts,
   their focus switch, the pause buttons and the PD tab are gone: the packet
   list holds the PD messages and the firmware trace, the sink, contract and
-  CC lines sit under the readings, and the PD settings moved to View. Current
-  in an opened capture keeps its sign, as it does live.
+  CC lines sit under the readings, and the PD settings moved to View. The
+  readings and the chart show |IBUS| and unsigned power.
+- `Timeline` counts time from its first measurement, the start of the
+  session, rather than from the earliest event: PD events the meter kept from
+  before the session no longer push the start back hours.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

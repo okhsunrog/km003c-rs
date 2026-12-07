@@ -235,7 +235,7 @@ export component ViewerPage inherits FocusScope {
             spacing: 6px;
             alignment: stretch;
             vertical-stretch: 0;
-            for label[index] in ["VBUS · V", "IBUS · A", "Power · W", "CC1", "CC2", "D+", "D−"]: SeriesChip {
+            for label[index] in ["VBUS · V", "|IBUS| · A", "Power · W", "CC1", "CC2", "D+", "D−"]: SeriesChip {
                 text: label;
                 accent: DataColors.series[index];
                 checked: Viewer.shown[index];

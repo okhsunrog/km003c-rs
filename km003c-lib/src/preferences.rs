@@ -115,7 +115,7 @@ impl Default for Preferences {
             pd_trace_enabled: false,
             pd_packet_view: false,
             pd_hide_good_crc: true,
-            chart_series: vec![Metric::Voltage, Metric::SignedCurrent],
+            chart_series: vec![Metric::Voltage, Metric::Current],
         }
     }
 }
