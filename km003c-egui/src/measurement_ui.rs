@@ -94,12 +94,21 @@ impl PowerMonitorApp {
         }
     }
 
+    fn chart_time_range(&self) -> [f64; 2] {
+        if let Some(timeline) = self.shown_timeline()
+            && let Some(range) = timeline.time_range_ms()
+        {
+            return [timeline.seconds(*range.start()), timeline.seconds(*range.end())];
+        }
+        self.series().time_range()
+    }
+
     pub(super) fn toggle_view_pause(&mut self) {
         if self.paused_view.is_some() {
             self.paused_view = None;
             self.time_view.live();
         } else {
-            let [first, last] = self.series().time_range();
+            let [first, last] = self.chart_time_range();
             self.time_view.history = Some(self.time_view.range(first, last, self.time_window.seconds()));
             self.paused_view = Some(Arc::clone(&self.live));
         }
@@ -377,7 +386,7 @@ impl PowerMonitorApp {
         }
     }
 
-    fn chart_layout_selector(&mut self, ui: &mut egui::Ui) {
+    pub(crate) fn chart_layout_selector(&mut self, ui: &mut egui::Ui) {
         egui::ComboBox::from_id_salt("chart_layout")
             .width(90.0)
             .selected_text(
@@ -392,59 +401,43 @@ impl PowerMonitorApp {
             });
     }
 
-    fn chart_settings_buttons(&mut self, ui: &mut egui::Ui, index: usize) {
-        ui.menu_button("Configure", |ui| {
-            ui.set_max_width(260.0);
-            let previous = self.plot_metrics[index];
-            egui::ComboBox::from_id_salt(("plot_metric", index))
-                .selected_text(previous.label())
-                .show_ui(ui, |ui| {
-                    for metric in Metric::ALL {
-                        if self.plot_source != PlotSource::Offline || metric.supports_offline() {
-                            ui.selectable_value(&mut self.plot_metrics[index], metric, metric.label());
-                        }
+    pub(crate) fn chart_settings(&mut self, ui: &mut egui::Ui, index: usize) {
+        ui.set_max_width(260.0);
+        let previous = self.plot_metrics[index];
+        egui::ComboBox::from_id_salt(("plot_metric", index))
+            .selected_text(previous.label())
+            .show_ui(ui, |ui| {
+                for metric in Metric::ALL {
+                    if self.plot_source != PlotSource::Offline || metric.supports_offline() {
+                        ui.selectable_value(&mut self.plot_metrics[index], metric, metric.label());
                     }
-                });
-            let previous_mode = self.plot_scales[index].mode;
-            for (mode, label) in [
-                (PlotScaleMode::Stepped, "Stable Y range"),
-                (PlotScaleMode::Fit, "Fit signal"),
-                (PlotScaleMode::Manual, "Manual Y range"),
-            ] {
-                ui.selectable_value(&mut self.plot_scales[index].mode, mode, label);
-            }
-            if self.plot_scales[index].mode == PlotScaleMode::Manual {
-                ui.add(
-                    egui::DragValue::new(&mut self.plot_scales[index].min)
-                        .speed(0.1)
-                        .prefix("Min "),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut self.plot_scales[index].max)
-                        .speed(0.1)
-                        .prefix("Max "),
-                );
-                if self.plot_scales[index].min >= self.plot_scales[index].max {
-                    ui.label("Min must be below max");
                 }
+            });
+        let previous_mode = self.plot_scales[index].mode;
+        for (mode, label) in [
+            (PlotScaleMode::Stepped, "Stable Y range"),
+            (PlotScaleMode::Fit, "Fit signal"),
+            (PlotScaleMode::Manual, "Manual Y range"),
+        ] {
+            ui.selectable_value(&mut self.plot_scales[index].mode, mode, label);
+        }
+        if self.plot_scales[index].mode == PlotScaleMode::Manual {
+            ui.add(
+                egui::DragValue::new(&mut self.plot_scales[index].min)
+                    .speed(0.1)
+                    .prefix("Min "),
+            );
+            ui.add(
+                egui::DragValue::new(&mut self.plot_scales[index].max)
+                    .speed(0.1)
+                    .prefix("Max "),
+            );
+            if self.plot_scales[index].min >= self.plot_scales[index].max {
+                ui.label("Min must be below max");
             }
-            if previous != self.plot_metrics[index] || previous_mode != self.plot_scales[index].mode {
-                self.vertical_scales[index].reset();
-            }
-        });
-        if ui
-            .small_button(if self.focused_chart.is_some() {
-                "Show all"
-            } else {
-                "Expand"
-            })
-            .clicked()
-        {
-            self.focused_chart = if self.focused_chart.is_some() {
-                None
-            } else {
-                Some(index)
-            };
+        }
+        if previous != self.plot_metrics[index] || previous_mode != self.plot_scales[index].mode {
+            self.vertical_scales[index].reset();
         }
     }
 
@@ -463,47 +456,52 @@ impl PowerMonitorApp {
         } else {
             "Live measurements"
         };
-        let narrow = ui.available_width() < 430.0;
-        if narrow && (ui.ctx().content_rect().height() >= 360.0 || state != "Live measurements") {
-            ui.strong(state);
-        }
-        if ui.available_width() < 190.0 {
-            self.time_window_selector(ui);
-            self.chart_layout_selector(ui);
-        } else {
-            ui.horizontal(|ui| {
-                if !narrow {
-                    ui.strong(state);
-                }
-                self.time_window_selector(ui);
-                self.chart_layout_selector(ui);
-            });
-        }
-        let [first, last] = self.series().time_range();
-        let time_range = self.navigate_charts(ui, first, last);
-        // The PD messages sit below the charts, live or from a capture.
         let timeline = self.shown_timeline();
+        let has_pd = timeline.as_ref().is_some_and(|t| !t.pd_entries().is_empty());
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(state);
+            self.time_window_selector(ui);
+            if has_pd {
+                ui.separator();
+                ui.label("USB PD");
+                ui.selectable_value(&mut self.pd_packets, false, "Exchanges");
+                ui.selectable_value(&mut self.pd_packets, true, "Packets");
+            }
+        });
+        let [first, last] = self.chart_time_range();
+        let time_range = self.navigate_charts(ui, first, last);
         let filter = self.entry_filter();
         let hovered_entry = timeline.as_ref().and_then(|timeline| {
             self.shared_cursor
                 .and_then(|cursor| Self::entry_at(timeline, filter, cursor, time_range))
         });
         if let Some(timeline) = &timeline {
-            if timeline.pd_entries().is_empty() && timeline.trace_entries().is_empty() {
-                // Nothing to list yet: one row of options instead of a panel.
-                egui::Panel::bottom("pd_messages_empty").show(ui, |ui| self.messages_options(ui));
+            let empty = timeline.pd_entries().is_empty() && timeline.trace_entries().is_empty();
+            if empty || !self.pd_log_open {
+                egui::Panel::bottom("pd_log_collapsed").show(ui, |ui| {
+                    if empty {
+                        ui.weak("No PD messages");
+                    } else if ui.small_button("Show PD log").clicked() {
+                        self.pd_log_open = true;
+                    }
+                    if self.range_selection.is_some() {
+                        self.selection_bar(ui, timeline);
+                    }
+                });
             } else {
                 let available = ui.available_height();
                 egui::Panel::bottom("pd_messages_panel")
                     .resizable(true)
                     .default_size((available * 0.35).max(120.0))
-                    .size_range(80.0..=(available * 0.7).max(120.0))
+                    .size_range(80.0..=(available * 0.45).max(120.0))
                     .show(ui, |ui| self.messages_panel(ui, timeline, time_range, hovered_entry));
             }
         }
         let indices: Vec<usize> = self.focused_chart.map_or_else(|| vec![0, 1, 2], |i| vec![i]);
         let plot_height =
-            ((ui.available_height() - indices.len() as f32 * 28.0 - 30.0) / indices.len() as f32).max(80.0);
+            ((ui.available_height() - indices.len() as f32 * 22.0 - 30.0 - if has_pd { 86.0 } else { 0.0 })
+                / indices.len() as f32)
+                .max(80.0);
         self.chart_rects = [None; 3];
         let ui_dark = ui.visuals().dark_mode;
         let mut chart_clicked = false;
@@ -514,22 +512,10 @@ impl PowerMonitorApp {
                 for (position, &index) in indices.iter().enumerate() {
                     let metric = self.plot_metrics[index];
                     let title = format!("{} ({})", metric.label(), metric.unit());
-                    if ui.available_width() < 290.0 {
-                        ui.colored_label(
-                            metric.color(ui.visuals().dark_mode),
-                            egui::RichText::new(&title).strong(),
-                        );
-                        ui.horizontal(|ui| self.chart_settings_buttons(ui, index));
-                    } else {
-                        ui.horizontal(|ui| {
-                            ui.colored_label(
-                                metric.color(ui.visuals().dark_mode),
-                                egui::RichText::new(&title).strong(),
-                            );
-                            self.chart_settings_buttons(ui, index);
-                        });
-                    }
-                    let metric = self.plot_metrics[index];
+                    ui.colored_label(
+                        metric.color(ui.visuals().dark_mode),
+                        egui::RichText::new(title).strong(),
+                    );
                     let extent = self.series().extent(metric, time_range);
                     let held = self.time_view.history.is_some()
                         || self.paused_view.is_some()
@@ -549,7 +535,7 @@ impl PowerMonitorApp {
                         .id(egui::Id::new(("measurement_plot", index)))
                         .label_formatter(|_| None)
                         .height(plot_height)
-                        .show_axes([position + 1 == indices.len(), true])
+                        .show_axes([position + 1 == indices.len() || (has_pd && position == 0), true])
                         .show_x(false)
                         .show_y(false)
                         .custom_y_axes(vec![
@@ -585,7 +571,7 @@ impl PowerMonitorApp {
                                 plot_ui.add(GpuPlotItem::new(&gpu_plots[index], series, metric, None, 0.0));
                             }
                             if let Some(timeline) = &timeline {
-                                self.draw_markers(plot_ui, timeline, time_range, hovered_entry, ui_dark);
+                                self.draw_markers(plot_ui, timeline, hovered_entry, ui_dark);
                             }
                             if let Some(time) = self.shared_cursor {
                                 plot_ui.vline(egui_plot::VLine::new("Time cursor", time).color(egui::Color32::GRAY));
@@ -600,7 +586,7 @@ impl PowerMonitorApp {
                             }
                         });
                     let frame = *response.transform.frame();
-                    if timeline.is_some() && response.response.clicked() {
+                    if timeline.is_some() && response.response.clicked() && !ui.input(|i| i.modifiers.shift) {
                         chart_clicked = true;
                     }
                     if let Some(sample) = nearest {
@@ -613,6 +599,12 @@ impl PowerMonitorApp {
                         });
                     }
                     self.chart_rects[index] = Some(frame);
+                    if position == 0
+                        && has_pd
+                        && let Some(timeline) = &timeline
+                    {
+                        self.pd_track(ui, timeline, frame, time_range);
+                    }
                 }
                 // Tick labels extend below the last plot's frame.
                 ui.add_space(ui.text_style_height(&egui::TextStyle::Body));

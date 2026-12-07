@@ -118,8 +118,9 @@ GUI application featuring:
 - Live recording and plot-buffer export to Parquet or CSV
 - Device-stored offline recording catalog, download, plotting, and Parquet/CSV export
 - Host-integrated charge and energy with explicit missing-sample quality data
-- PD messages on the charts as coloured markers, with the message list and
-  details below, linked both ways, live or from an opened `.km003c` capture;
+- USB PD exchange summaries on the measurement time axis, live or from an opened
+  `.km003c` capture. Click an exchange to zoom to its Source and Sink packets,
+  then click a packet for the decoded fields and wire bytes. The PD log folds away;
   optional firmware trace, sink detection, CC readings and the contract
 - Device settings with auth status and browser permission reuse after reload
 - Separate acquisition Start/Stop, file recording, view pause and USB Disconnect

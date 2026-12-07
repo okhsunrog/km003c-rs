@@ -174,13 +174,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   from a live session (bounded by `TimelineCapacity`) or from a capture
   (`Timeline::from_capture`) and answers time lookups for a chart with PD
   markers and a linked message list.
-- The egui app opens `.km003c` captures (Open capture…, or a path on the
-  command line) on one screen: the charts with a marker per PD message,
-  coloured by type, and below them the message list and the selected
-  message's details with its raw bytes and VBUS/IBUS at that moment.
-  Selecting a message highlights its marker and brings it into view;
-  clicking a marker selects the message. `CaptureMetadata::new` builds
-  metadata without a connected meter.
+- The egui app opens `.km003c` captures with Open capture… or a path on the
+  command line. The chart shows exchange summaries and time-aligned packet
+  lanes. Click an exchange to zoom to its packets, then a packet to inspect
+  its decoded fields, wire bytes and nearby VBUS/IBUS readings.
+  `CaptureMetadata::new` builds metadata without a connected meter.
 - A range selected on the egui charts (Shift-drag) is shaded on every chart,
   limits the message list to it, and can be zoomed to or saved as a new
   `.km003c` capture, live or from an opened one. The app keeps the live
@@ -190,12 +188,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The egui app shows live data on the same screen as an opened capture:
-  the charts use the meter's clock (the live `Timeline`), PD messages appear
-  on them as markers, and the message list with details sits below,
-  linked both ways. The USB PD tab is gone: its filters and the firmware
-  trace moved to the list's options, and the sink, CC readings and contract
-  to a line under the readings. Repeated errors are no longer grouped.
+- The egui app shares its device-time charts and collapsible PD log between
+  live data and opened captures. The chart layout, metrics, Y scales and PD
+  filters are in View. Device contains the firmware trace switch. The sink,
+  CC readings and contract appear below the readings.
 - `Timeline` numbers its samples and PD entries stably across trimming,
   keeps the firmware trace, has an origin (the earliest time) with
   `seconds`/`time_ms_at`, returns the measurements `push_samples` added and

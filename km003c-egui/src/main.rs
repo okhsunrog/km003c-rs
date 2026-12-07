@@ -10,6 +10,7 @@ mod measurement_ui;
 mod metric_color;
 mod offline;
 mod panels;
+mod pd_tracks;
 mod saving;
 mod timeline_view;
 
@@ -268,6 +269,8 @@ struct PowerMonitorApp {
     offline_export: Option<OfflineExport>,
     /// Data source currently rendered by the three plots
     plot_source: PlotSource,
+    pd_packets: bool,
+    pd_log_open: bool,
     /// List device diagnostics among the PD messages
     pd_show_diagnostics: bool,
     /// Leave GoodCRC acknowledgements out of the list and the markers
@@ -380,6 +383,8 @@ impl PowerMonitorApp {
             offline_status: "Catalog not loaded".to_string(),
             offline_export: None,
             plot_source: PlotSource::Live,
+            pd_packets: preferences.pd_packet_view,
+            pd_log_open: false,
             pd_show_diagnostics: false,
             pd_hide_good_crc: preferences.pd_hide_good_crc,
             pd_auto_scroll: true,
@@ -410,6 +415,7 @@ impl PowerMonitorApp {
 
     fn preferences(&self) -> Preferences {
         let mut preferences = self.saved_preferences.clone();
+        preferences.pd_packet_view = self.pd_packets;
         preferences.theme = self.theme;
         preferences.ui_scale = self.ui_scale;
         preferences.sample_rate = self.selected_rate;

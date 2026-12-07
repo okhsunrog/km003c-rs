@@ -12,9 +12,6 @@ use km003c_lib::{PdLogCategory, PdLogEntry, PdLogKind, PdTraceCategory, Timeline
 
 use super::*;
 
-/// Markers drawn at most per chart; more are left out until zoomed in.
-const MAX_MARKERS: usize = 400;
-
 /// A picked capture file: its name and bytes, `None` when the dialog was
 /// cancelled.
 pub(crate) type PickedFile = Result<Option<(String, Vec<u8>)>, String>;
@@ -199,7 +196,6 @@ impl PowerMonitorApp {
         &self,
         plot_ui: &mut egui_plot::PlotUi<'_>,
         timeline: &Timeline,
-        range: [f64; 2],
         hovered: Option<usize>,
         dark: bool,
     ) {
@@ -216,24 +212,12 @@ impl PowerMonitorApp {
                     .border_width(1.0),
             );
         }
-        let filter = self.entry_filter();
-        let selected = self.selected_index(timeline);
-        let entries = timeline.pd_entries();
-        let visible = timeline.pd_entries_in(&(timeline.time_ms_at(range[0])..=timeline.time_ms_at(range[1])));
-        for index in visible
-            .filter(|&index| filter.keeps(&entries[index].value))
-            .take(MAX_MARKERS)
-        {
-            let entry = &entries[index];
-            let emphasized = Some(index) == selected || Some(index) == hovered;
-            let mut color = marker_color(&entry.value);
-            if !dark {
-                color = color.gamma_multiply(0.75);
-            }
+        for index in hovered.into_iter().chain(self.selected_index(timeline)) {
+            let entry = &timeline.pd_entries()[index];
             plot_ui.vline(
-                egui_plot::VLine::new(short_label(&entry.value), timeline.seconds(entry.time_ms))
-                    .color(if emphasized { color } else { color.gamma_multiply(0.55) })
-                    .width(if emphasized { 2.5 } else { 1.0 }),
+                egui_plot::VLine::new(&entry.value.title, timeline.seconds(entry.time_ms))
+                    .color(marker_color(&entry.value))
+                    .width(1.5),
             );
         }
     }
@@ -363,7 +347,7 @@ impl PowerMonitorApp {
 
     /// The selected range, how much of the data it holds, and what to do
     /// with it.
-    fn selection_bar(&mut self, ui: &mut egui::Ui, timeline: &Timeline) {
+    pub(crate) fn selection_bar(&mut self, ui: &mut egui::Ui, timeline: &Timeline) {
         let Some([from, to]) = self.range_selection else {
             return;
         };
@@ -480,42 +464,19 @@ impl PowerMonitorApp {
     }
 
     /// The list's options; returns whether Copy was clicked.
-    pub(crate) fn messages_options(&mut self, ui: &mut egui::Ui) -> bool {
-        let live = self.plot_source == PlotSource::Live;
-        let empty = self
-            .shown_timeline()
-            .is_none_or(|timeline| timeline.pd_entries().is_empty() && timeline.trace_entries().is_empty());
-        let mut copy = false;
+    fn messages_options(&mut self, ui: &mut egui::Ui) -> bool {
         ui.horizontal_wrapped(|ui| {
-            if empty {
-                ui.weak(if live {
-                    "No PD messages yet"
-                } else {
-                    "No PD messages in this capture"
-                })
-                .on_hover_text("Reconnect the sink to observe a negotiation.");
+            if ui.small_button("Hide PD log").clicked() {
+                self.pd_log_open = false;
             }
-            ui.checkbox(&mut self.pd_hide_good_crc, "Hide GoodCRC");
-            ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
-            if live {
-                if ui.checkbox(&mut self.pd_trace_enabled, "Firmware trace").changed() && self.device_state.is_some() {
-                    let _ = self.session.set_pd_trace_enabled(self.pd_trace_enabled);
-                }
-                if !empty {
-                    ui.checkbox(&mut self.pd_auto_scroll, "Follow latest");
-                }
+            if self.plot_source == PlotSource::Live {
+                ui.checkbox(&mut self.pd_auto_scroll, "Follow latest");
             }
-            if !empty {
-                copy = ui
-                    .button("Copy")
-                    .on_hover_text("Copy the listed messages as text")
-                    .clicked();
-            }
-            if self.range_selection.is_none() {
-                ui.weak("Shift-drag on the charts to select a range");
-            }
-        });
-        copy
+            ui.button("Copy")
+                .on_hover_text("Copy the listed messages as text")
+                .clicked()
+        })
+        .inner
     }
 
     /// The listed rows as text, one per line.
@@ -553,6 +514,7 @@ impl PowerMonitorApp {
         if let Some(index) = Self::entry_at(&timeline, self.entry_filter(), cursor, range) {
             self.selected_pd = Some(timeline.first_pd_number() + index as u64);
             self.scroll_to_selected = true;
+            self.pd_log_open = true;
         }
     }
 

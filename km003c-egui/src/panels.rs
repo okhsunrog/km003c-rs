@@ -65,6 +65,9 @@ impl PowerMonitorApp {
         ui.horizontal_wrapped(|ui| {
             ui.strong("KM003C");
             ui.menu_button("Device", |ui| {
+                if ui.checkbox(&mut self.pd_trace_enabled, "Read firmware trace").changed() && self.device_state.is_some() {
+                    let _ = self.session.set_pd_trace_enabled(self.pd_trace_enabled);
+                }
                 if ui.button("Settings & device info").clicked() {
                     self.settings_open = true;
                     ui.close();
@@ -82,6 +85,19 @@ impl PowerMonitorApp {
             });
             ui.menu_button("View", |ui| {
                 ui.set_max_width(menu_width);
+                ui.menu_button("Charts", |ui| {
+                    self.chart_layout_selector(ui);
+                    for index in 0..3 {
+                        ui.menu_button(format!("Chart {} · {}", index + 1, self.plot_metrics[index].label()), |ui| {
+                            self.chart_settings(ui, index);
+                        });
+                    }
+                });
+                ui.menu_button("PD display", |ui| {
+                    ui.checkbox(&mut self.pd_hide_good_crc, "Hide GoodCRC");
+                    ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
+                });
+                ui.separator();
                 ui.label("Theme");
                 let previous = self.theme;
                 ui.horizontal(|ui| {
@@ -99,7 +115,7 @@ impl PowerMonitorApp {
                 ui.separator();
                 ui.menu_button("Chart navigation", |ui| {
                     ui.set_max_width(220.0);
-                    ui.label("Wheel scrolls a short window; Ctrl+wheel zooms time. Drag for history, double click to follow latest.");
+                    ui.label("Wheel scrolls a short window; Ctrl+wheel zooms time. Drag for history, double click to follow latest. Shift-drag selects a range.");
                 });
                 ui.separator();
                 ui.label("Interface scale");

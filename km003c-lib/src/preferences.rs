@@ -87,6 +87,8 @@ pub struct Preferences {
     pub recording_format: RecordingFormat,
     /// Also read the firmware's Type-C and protocol-engine trace.
     pub pd_trace_enabled: bool,
+    /// Show time-aligned packet lanes instead of exchange summaries.
+    pub pd_packet_view: bool,
     /// Leave GoodCRC acknowledgements out of the PD log.
     pub pd_hide_good_crc: bool,
 }
@@ -103,6 +105,7 @@ impl Default for Preferences {
             last_device_serial: None,
             recording_format: RecordingFormat::Parquet,
             pd_trace_enabled: false,
+            pd_packet_view: false,
             pd_hide_good_crc: true,
         }
     }
@@ -192,6 +195,7 @@ mod tests {
             last_device_serial: Some("meter-test".into()),
             recording_format: RecordingFormat::Csv,
             pd_trace_enabled: true,
+            pd_packet_view: true,
             pd_hide_good_crc: false,
             theme: AppearanceTheme::Light,
             ui_scale: 1.25,

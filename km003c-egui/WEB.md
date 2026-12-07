@@ -14,11 +14,17 @@ in desktop Chrome or Edge with WebGPU support. Connect the meter's PC port, clic
 click the KM003C row in the browser's device chooser, then click its **Connect**
 button. Linux users should first complete the [USB setup](#linux-setup).
 
-The initial theme is dark and the interface scale is 150%. The top toolbar has
-theme buttons and a **Scale** menu. Large voltage, signed current and signed power readings stay above the charts.
-The **Charts**, **USB PD**, and **Recordings** tabs keep the measurement area clear;
-**Settings** contains device details and USB selection. Choose the sample rate in
-the control row, the time window above the charts, and the metric beside each plot.
+Choose the chart layout, metrics and Y scales in **View → Charts**. **View** also
+contains theme, interface scale and PD display filters. **Device** contains meter
+settings and the firmware trace switch. The time window stays above the charts.
+
+With live PD traffic or an open capture, **Exchanges** shows power requests and
+their observed responses under the first chart. Click an exchange to zoom to its
+packets. **Packets** places each SOP packet on its sender's **Source** or **Sink**
+lane. Cable traffic and link events use **Other**. Click a packet to open its
+decoded fields and raw bytes. Switching the two modes manually preserves zoom
+and selection. **Show PD log** opens the chronological list at any time during
+a capture with messages.
 
 **Start/Stop** controls acquisition while retaining the USB connection.
 **Pause view** freezes a snapshot while acquisition and file recording continue;
