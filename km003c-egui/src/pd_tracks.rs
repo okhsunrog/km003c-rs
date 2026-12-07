@@ -1,280 +1,26 @@
 //! Power negotiations and individual packets on the measurements' time axis.
 
-use crate::timeline_view::{EntryFilter, heading, marker_color, short_label};
+use crate::timeline_view::{EntryFilter, heading, marker_color};
 use crate::{PowerMonitorApp, readable_color};
 use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke, Ui, pos2, vec2};
-use km003c_lib::usbpd::PowerRole;
-use km003c_lib::usbpd::protocol_layer::message::data::vendor_defined::{VdmCommand, VdmCommandType, VdmHeader};
-use km003c_lib::usbpd::protocol_layer::message::header::DataMessageType;
-use km003c_lib::usbpd::protocol_layer::message::header::{
-    ControlMessageType, ExtendedMessageType, Header, MessageType,
-};
-use km003c_lib::{PdLogCategory, PdLogEntry, PdLogKind, Sop, Timeline};
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lane {
-    Exchange,
-    Source,
-    Sink,
-    Other,
-}
-
-impl Lane {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Exchange => "PD",
-            Self::Source => "Source",
-            Self::Sink => "Sink",
-            Self::Other => "Other",
-        }
-    }
-}
-
-fn sender(entry: &PdLogEntry) -> Lane {
-    if entry.sop.is_some_and(Sop::is_port)
-        && let Some(header) = entry.raw.get(..2).and_then(|bytes| Header::from_bytes(bytes).ok())
-    {
-        return match header.port_power_role() {
-            PowerRole::Source => Lane::Source,
-            PowerRole::Sink => Lane::Sink,
-        };
-    }
-    Lane::Other
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Step {
-    Offer,
-    Request,
-    Accept,
-    Declined,
-    Ready,
-    Other,
-}
-
-fn step(entry: &PdLogEntry) -> Step {
-    use ControlMessageType::{Accept, NotSupported, PsRdy, Reject, Wait};
-    match (sender(entry), entry.category, entry.kind) {
-        (Lane::Source, PdLogCategory::SourceCaps, _)
-        | (Lane::Source, _, PdLogKind::Message(MessageType::Extended(ExtendedMessageType::EprSourceCapabilities))) => {
-            Step::Offer
-        }
-        (Lane::Sink, PdLogCategory::Request, _) => Step::Request,
-        (Lane::Source, _, PdLogKind::Message(MessageType::Control(Accept))) => Step::Accept,
-        (Lane::Source, _, PdLogKind::Message(MessageType::Control(Reject | Wait | NotSupported))) => Step::Declined,
-        (Lane::Source, _, PdLogKind::Message(MessageType::Control(PsRdy))) => Step::Ready,
-        _ => Step::Other,
-    }
-}
-
-fn query(entry: &PdLogEntry) -> bool {
-    matches!(entry.vdm, Some(VdmHeader::Structured(h)) if h.command_type() == VdmCommandType::InitiatorREQ && h.command() != VdmCommand::Attention)
-        || entry.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
-}
-
-// SOP is checked by the caller. Bit 8 identifies the sending port role on
-// SOP and distinguishes the cable plug from the port on SOP′/SOP″.
-fn answers(request: &PdLogEntry, reply: &PdLogEntry) -> bool {
-    let role = |e: &PdLogEntry| {
-        Header::from_bytes(e.raw.get(..2)?)
-            .ok()
-            .map(|h| matches!(h.port_power_role(), PowerRole::Source))
-    };
-    if !matches!((role(request), role(reply)), (Some(a), Some(b)) if a != b) {
-        return false;
-    }
-    if reply.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::NotSupported)) {
-        return true;
-    }
-    match (request.vdm, reply.vdm) {
-        (Some(VdmHeader::Structured(a)), Some(VdmHeader::Structured(b))) => {
-            b.command_type() != VdmCommandType::InitiatorREQ
-                && a.command() == b.command()
-                && a.standard_or_vid() == b.standard_or_vid()
-                && a.object_position() == b.object_position()
-        }
-        _ => {
-            request.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
-                && reply.kind == PdLogKind::Message(MessageType::Data(DataMessageType::SinkCapabilities))
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-struct Item {
-    first: usize,
-    last: usize,
-    request: Option<usize>,
-    accepted: Option<usize>,
-}
-
-impl Item {
-    fn track_label(self, t: &Timeline, packets: bool) -> String {
-        let label = self.label(t, packets);
-        let entry = &t.pd_entries()[self.first].value;
-        if let Some(sop) = entry.sop.filter(|sop| !sop.is_port()) {
-            return format!("{sop} · {label}");
-        }
-        label
-    }
-
-    fn label(self, t: &Timeline, packets: bool) -> String {
-        let entries = t.pd_entries();
-        let Some(request) = self.request.filter(|_| !packets) else {
-            let first = &entries[self.first].value;
-            let last = &entries[self.last].value;
-            if self.first != self.last && query(first) {
-                let request = match first.vdm {
-                    Some(VdmHeader::Structured(h)) => km003c_lib::pd_vdm::command_name(h.command()),
-                    _ => first.title.clone(),
-                };
-                let answer = match last.vdm {
-                    Some(VdmHeader::Structured(h)) => km003c_lib::pd_vdm::command_type_name(h.command_type()),
-                    _ => &last.title,
-                };
-                let mut label = format!("{request} › {answer}");
-                if let Some(identity) = &last.identity_label {
-                    label.push('\n');
-                    label.push_str(identity);
-                }
-                return label;
-            }
-            return short_label(first);
-        };
-        let mut members = vec![self.first, request, self.accepted.unwrap_or(self.last), self.last];
-        members.dedup();
-        let mut names: Vec<&str> = members
-            .into_iter()
-            .map(|i| &entries[i].value)
-            .map(|e| {
-                if e.category == PdLogCategory::SourceCaps {
-                    "Caps"
-                } else {
-                    e.title.as_str()
-                }
-            })
-            .collect();
-        if self.request == Some(self.last) {
-            names.push("no reply seen");
-        } else if step(&entries[self.last].value) == Step::Accept {
-            names.push("no PS_RDY seen");
-        }
-        let mut label = names.join(" › ");
-        if let Some(detail) = entries[request].value.details.first() {
-            label.push('\n');
-            label.push_str(detail.strip_prefix("RDO: ").unwrap_or(detail));
-        }
-        label
-    }
-}
-
-// Limit correlation across gaps in a partial capture. A whole four-step exchange
-// can cross the viewport edge by at most three such gaps.
-const MAX_STEP_MS: u64 = 1000;
-
-fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) -> Vec<Item> {
-    let start = t.time_ms_at(range[0]);
-    let end = t.time_ms_at(range[1]);
-    let pad = if packets { 0 } else { 3 * MAX_STEP_MS };
-    let entries = t.pd_entries();
-    let mut result: Vec<Item> = Vec::new();
-    let mut pending: Option<usize> = None;
-    // One outstanding discovery or Get_Sink_Cap per addressed partner.
-    let mut queries: [Option<usize>; 3] = [None; 3];
-    for i in t.pd_entries_in(&(start.saturating_sub(pad)..=end.saturating_add(pad))) {
-        let entry = &entries[i].value;
-        if !filter.keeps(entry) || (!packets && entry.is_good_crc()) {
-            continue;
-        }
-        if !packets {
-            if let Some(slot) = entry.sop.and_then(|sop| queries.get_mut(usize::from(sop.index()))) {
-                if let Some(index) = slot.take() {
-                    let item = &mut result[index];
-                    let prev = &entries[item.first];
-                    // Bound inference in a partial capture (sender response timers are tens of ms).
-                    let timeout_ms = match prev.value.vdm {
-                        Some(VdmHeader::Structured(h))
-                            if matches!(h.command(), VdmCommand::EnterMode | VdmCommand::ExitMode) =>
-                        {
-                            50
-                        }
-                        Some(_) => 30,
-                        None => 33,
-                    };
-                    if entries[i].time_ms.abs_diff(prev.time_ms) <= timeout_ms && answers(&prev.value, entry) {
-                        item.last = i;
-                        continue;
-                    }
-                }
-                if query(entry) {
-                    *slot = Some(result.len());
-                }
-            } else if entry.sop.is_none() && entry.category != PdLogCategory::Diagnostic {
-                queries.fill(None);
-            }
-        }
-        let current = step(entry);
-        if let Some(index) = pending {
-            let item = &mut result[index];
-            let prev = &entries[item.last];
-            let joins = matches!(
-                (step(&prev.value), current),
-                (Step::Offer, Step::Request)
-                    | (Step::Request, Step::Accept | Step::Declined)
-                    | (Step::Accept, Step::Ready)
-            );
-            if joins && (prev.time_ms..=prev.time_ms.saturating_add(MAX_STEP_MS)).contains(&entries[i].time_ms) {
-                item.last = i;
-                match current {
-                    Step::Request => item.request = Some(i),
-                    Step::Accept => item.accepted = Some(i),
-                    _ => pending = None,
-                }
-                continue;
-            }
-        }
-        // A cable conversation or a diagnostic record may interleave with SOP.
-        if !packets && entry.sop.is_none_or(Sop::is_port) && entry.category != PdLogCategory::Diagnostic {
-            pending = matches!(current, Step::Offer | Step::Request).then_some(result.len());
-        }
-        result.push(Item {
-            first: i,
-            last: i,
-            request: (current == Step::Request).then_some(i),
-            accepted: None,
-        });
-    }
-    result.retain(|item| entries[item.last].time_ms >= start && entries[item.first].time_ms <= end);
-    result
-}
+use km003c_lib::Timeline;
+use km003c_lib::pd_tracks::{Group, Item, Lane, caption_bounds, groups, overlay_rows};
 
 struct Chip {
-    bucket: u64,
-    items: Vec<Item>,
-    anchor_time: f64,
-    span: [f64; 2],
-    caption: String,
+    group: Group,
     galley: Option<std::sync::Arc<egui::Galley>>,
-    sender: Lane,
     horizontal: egui::Rangef,
     hit_rect: Rect,
 }
 
-impl Chip {
-    fn new(bucket: u64, item: Item, sender: Lane) -> Self {
-        Self {
-            bucket,
-            items: vec![item],
-            sender,
-            anchor_time: 0.0,
-            span: [0.0; 2],
-            caption: String::new(),
-            galley: None,
-            horizontal: egui::Rangef::NOTHING,
-            hit_rect: Rect::NOTHING,
-        }
+impl std::ops::Deref for Chip {
+    type Target = Group;
+    fn deref(&self) -> &Group {
+        &self.group
     }
+}
 
+impl Chip {
     fn paint(
         &mut self,
         ui: &mut Ui,
@@ -333,7 +79,7 @@ impl Chip {
         let text_rect = rect.shrink2(vec2(inset, 0.0));
         let galley = self.galley.get_or_insert_with(|| {
             let mut job = egui::text::LayoutJob::simple(
-                self.caption.clone(),
+                self.group.caption.clone(),
                 FontId::proportional(12.0),
                 Color32::WHITE,
                 text_rect.width(),
@@ -354,7 +100,10 @@ impl Chip {
     }
 }
 
-impl Lane {
+trait LaneTint {
+    fn tint(self, dark: bool, normal: Color32) -> Color32;
+}
+impl LaneTint for Lane {
     fn tint(self, dark: bool, normal: Color32) -> Color32 {
         match (self, dark) {
             (Self::Source, true) => Color32::from_rgb(39, 58, 73),
@@ -414,71 +163,27 @@ impl TrackLayout {
     }
 
     fn build(ui: &Ui, t: &Timeline, frame: Rect, key: LayoutKey) -> Self {
-        // Nested, device-time-aligned intervals. A pan leaves them alone;
-        // zooming in can only subdivide them. Width is independent of text.
-        let ms_per_point = (key.range[1] - key.range[0]) * 1000.0 / f64::from(frame.width().max(1.0));
-        let bucket_ms = 1_u64 << ((18.0 * ms_per_point).log2().floor() as u32).min(62);
-        let pad = bucket_ms as f64 / 1000.0;
-        let visible = items(t, [key.range[0] - pad, key.range[1] + pad], key.packets, key.filter);
-        let lanes = if key.packets && !key.overlay {
-            &[Lane::Source, Lane::Sink, Lane::Other][..]
-        } else {
-            &[Lane::Exchange][..]
-        };
-        let entries = t.pd_entries();
         let mut layout = Vec::new();
-        for &lane in lanes {
-            let mut rows = (0..key.rows).map(|_| Vec::<Chip>::new()).collect::<Vec<_>>();
-            for &item in &visible {
-                let origin = sender(&entries[item.first].value);
-                if lane != Lane::Exchange && origin != lane {
-                    continue;
-                }
-                // Absolute packet numbers survive panning, filtering and live ring eviction.
-                let number = t.first_pd_number() + item.first as u64;
-                let row = &mut rows[(number % key.rows as u64) as usize];
-                let bucket = entries[item.first].time_ms / bucket_ms;
-                if let Some(chip) = row.last_mut().filter(|chip| chip.bucket == bucket) {
-                    chip.items.push(item);
-                    if chip.sender != origin {
-                        chip.sender = Lane::Other;
-                    }
-                } else {
-                    row.push(Chip::new(bucket, item, origin));
-                }
-            }
-            for row in &mut rows {
-                row.retain_mut(|chip| {
-                    let first = chip.items[0].first;
-                    let last = chip.items.iter().map(|item| item.last).max().unwrap();
-                    chip.span = [t.seconds(entries[first].time_ms), t.seconds(entries[last].time_ms)];
-                    if chip.span[1] < key.range[0] - 1e-9 || chip.span[0] > key.range[1] + 1e-9 {
-                        return false;
-                    }
-                    // Anchor to a real member, even for a pair with empty time between it.
-                    let middle = chip.items[(chip.items.len() - 1) / 2].first;
-                    chip.anchor_time = t.seconds(entries[middle].time_ms);
-                    let in_view = key.range[0]..=key.range[1];
-                    if !in_view.contains(&chip.anchor_time) {
-                        // A group can straddle the viewport edge. Focus a visible member there.
-                        if let Some(time) = chip
-                            .items
-                            .iter()
-                            .flat_map(|item| [Some(item.first), item.request, item.accepted, Some(item.last)])
-                            .flatten()
-                            .map(|i| t.seconds(entries[i].time_ms))
-                            .find(|time| in_view.contains(time))
-                        {
-                            chip.anchor_time = time;
-                        }
-                    }
-                    chip.caption = if chip.items.len() == 1 {
-                        chip.items[0].track_label(t, key.packets)
-                    } else {
-                        format!("×{}", chip.items.len())
-                    };
-                    true
-                });
+        for (lane, groups) in groups(
+            t,
+            key.range,
+            frame.width(),
+            key.rows,
+            key.packets,
+            key.overlay,
+            key.filter,
+        ) {
+            let mut rows = Vec::new();
+            for groups in groups {
+                let mut row: Vec<_> = groups
+                    .into_iter()
+                    .map(|group| Chip {
+                        group,
+                        galley: None,
+                        horizontal: egui::Rangef::NOTHING,
+                        hit_rect: Rect::NOTHING,
+                    })
+                    .collect();
                 // Give each label the space up to the midpoint to its neighbours.
                 // Long captions are clipped in their own row and never displace a packet.
                 let mut left = frame.left();
@@ -488,23 +193,19 @@ impl TrackLayout {
                         let next_x = key.x(next.anchor_time).clamp(frame.left(), frame.right());
                         (anchor + next_x) * 0.5
                     });
-                    let cell_width = (right - left).max(0.0);
-                    let gap = 3.0_f32.min(cell_width * 0.2);
                     let natural = ui
                         .painter()
                         .layout_no_wrap(row[i].caption.clone(), FontId::proportional(12.0), Color32::WHITE)
                         .size()
                         .x
                         + 10.0;
-                    let width = natural.min(320.0).min(cell_width - gap);
-                    let start = (anchor - width * 0.5).max(left + gap * 0.5).min(right - width);
-                    row[i].horizontal = egui::Rangef::new(start, start + width);
+                    let [start, end] = caption_bounds(anchor, left, right, natural);
+                    row[i].horizontal = egui::Rangef::new(start, end);
                     left = right;
                 }
+                rows.push(row);
             }
-            if lane != Lane::Other || rows.iter().any(|row| !row.is_empty()) {
-                layout.push((lane, rows));
-            }
+            layout.push((lane, rows));
         }
         Self { key, lanes: layout }
     }
@@ -529,8 +230,8 @@ impl PowerMonitorApp {
         let key = LayoutKey {
             packets: self.pd_packets,
             overlay: self.pd_overlay,
-            rows: if self.pd_overlay && self.pd_packets && frame.height() >= 280.0 {
-                5
+            rows: if self.pd_overlay && self.pd_packets {
+                overlay_rows(frame.height())
             } else if (!self.pd_overlay && self.pd_packets) || (self.pd_overlay && frame.height() < 130.0) {
                 2
             } else {
@@ -642,6 +343,10 @@ impl PowerMonitorApp {
 mod tests {
     use super::*;
     use crate::timeline_view::CaptureDocument;
+    use km003c_lib::{
+        Sop,
+        pd_tracks::{items, sender},
+    };
 
     #[test]
     fn zoom_splits_a_burst_in_place_and_preserves_its_rows() {

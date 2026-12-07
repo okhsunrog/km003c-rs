@@ -28,12 +28,15 @@ pub mod pd_log;
 pub mod pd_monitor;
 pub mod pd_trace;
 #[cfg(feature = "usbpd")]
+pub mod pd_tracks;
+#[cfg(feature = "usbpd")]
 pub mod pd_vdm;
 #[cfg(feature = "preferences")]
 pub mod preferences;
 pub mod recording;
 pub mod session;
 pub mod settings;
+pub mod time_view;
 #[cfg(feature = "usbpd")]
 pub mod timeline;
 

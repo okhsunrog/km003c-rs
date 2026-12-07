@@ -47,18 +47,7 @@ impl CaptureDocument {
     }
 }
 
-/// Which PD entries get a row and a marker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct EntryFilter {
-    pub(crate) good_crc: bool,
-    pub(crate) diagnostics: bool,
-}
-
-impl EntryFilter {
-    pub(crate) fn keeps(self, entry: &PdLogEntry) -> bool {
-        (self.good_crc || !entry.is_good_crc()) && (self.diagnostics || entry.category != PdLogCategory::Diagnostic)
-    }
-}
+pub(crate) use km003c_lib::pd_tracks::{EntryFilter, heading, short_label};
 
 /// The colour of an entry's category, for dark backgrounds; see
 /// [`readable_color`] for light ones.
@@ -86,43 +75,6 @@ pub(crate) fn marker_color(entry: &PdLogEntry) -> Color32 {
         _ if entry.vdm.is_some() => Color32::from_rgb(112, 194, 225),
         _ => category_color(entry.category),
     }
-}
-
-/// A short label for a marker or a row: the message name, and the RDO for
-/// a Request.
-pub(crate) fn short_label(entry: &PdLogEntry) -> String {
-    if let Some(header) = entry.vdm {
-        use km003c_lib::usbpd::protocol_layer::message::data::vendor_defined::VdmHeader;
-        let mut label = match header {
-            VdmHeader::Structured(h) => format!(
-                "{} {}",
-                km003c_lib::pd_vdm::command_name(h.command()),
-                km003c_lib::pd_vdm::command_type_name(h.command_type())
-            ),
-            VdmHeader::Unstructured(h) => format!("VDM · VID {:04X}", h.standard_or_vid()),
-        };
-        if let Some(identity) = &entry.identity_label {
-            label.push_str(" · ");
-            label.push_str(identity);
-        }
-        return label;
-    }
-    match entry.details.first() {
-        Some(detail) if detail.starts_with("RDO: ") => format!("{} {}", entry.title, &detail[5..]),
-        _ => entry.title.clone(),
-    }
-}
-
-/// A message's heading on the timeline's own axis, such as
-/// `20.004 s · SOP: Reject (ID=2, Source/Dfp)`.
-pub(crate) fn heading(seconds: f64, entry: &PdLogEntry) -> String {
-    let sop = entry.sop.map(|sop| format!("{sop}: ")).unwrap_or_default();
-    let header = entry
-        .header
-        .as_ref()
-        .map(|header| format!(" ({header})"))
-        .unwrap_or_default();
-    format!("{seconds:.3} s · {sop}{}{header}", entry.title)
 }
 
 /// How far the live capture may run ahead of the live timeline's samples

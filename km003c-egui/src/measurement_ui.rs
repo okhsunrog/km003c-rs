@@ -286,20 +286,11 @@ impl PowerMonitorApp {
                 self.time_view.live();
             } else if zoom != 1.0 {
                 let now = ui.input(|i| i.time);
-                let previous = self
-                    .zoom_focus
-                    .filter(|focus| now - focus.last_input < 0.35 && pos.distance(focus.pointer) < 3.0);
-                let time = previous
-                    .map(|focus| focus.time)
-                    .or_else(|| {
-                        self.pd_track_rect.filter(|track| track.contains(pos))?;
-                        self.track_layout.as_ref()?.zoom_time_at(pos)
-                    })
-                    .unwrap_or(range[0] + anchor * (range[1] - range[0]));
-                self.zoom_focus = Some(chart_view::ZoomFocus {
-                    pointer: previous.map_or(pos, |focus| focus.pointer),
-                    time,
-                    last_input: now,
+                let time = chart_view::ZoomFocus::anchor(&mut self.zoom_focus, [pos.x, pos.y], now, || {
+                    self.pd_track_rect
+                        .filter(|track| track.contains(pos))
+                        .and_then(|_| self.track_layout.as_ref()?.zoom_time_at(pos))
+                        .unwrap_or(range[0] + anchor * (range[1] - range[0]))
                 });
                 let anchor = ((time - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0);
                 self.time_view.zoom(

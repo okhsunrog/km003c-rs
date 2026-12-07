@@ -2,50 +2,7 @@
 
 use km003c_lib::{Metric, PlotScaleMode, PlotScaleSettings};
 
-/// An uninterrupted wheel/pinch gesture keeps its original time even when the
-/// count under the pointer splits into individual labels.
-#[derive(Clone, Copy)]
-pub struct ZoomFocus {
-    pub pointer: eframe::egui::Pos2,
-    pub time: f64,
-    pub last_input: f64,
-}
-
-#[derive(Default, Debug)]
-pub struct TimeView {
-    /// None follows the latest sample; Some is a shared historical viewport.
-    pub history: Option<[f64; 2]>,
-}
-
-impl TimeView {
-    pub fn live(&mut self) {
-        self.history = None;
-    }
-
-    pub fn range(&self, first: f64, last: f64, window: Option<f64>) -> [f64; 2] {
-        self.history.unwrap_or_else(|| {
-            let span = window.unwrap_or((last - first).max(1.0));
-            [last - span, last]
-        })
-    }
-
-    /// Keep device time under the cursor fixed, including empty plot margins.
-    pub fn zoom(&mut self, range: [f64; 2], anchor: f64, factor: f64, max_span: f64) {
-        if !factor.is_finite() || factor <= 0.0 {
-            return;
-        }
-        let span = ((range[1] - range[0]) / factor).clamp(0.002, max_span.max(0.002));
-        let time = range[0] + anchor * (range[1] - range[0]);
-        self.history = Some([time - anchor * span, time + (1.0 - anchor) * span]);
-    }
-
-    pub fn pan(&mut self, range: [f64; 2], fraction: f64, first: f64, last: f64) {
-        let span = range[1] - range[0];
-        // Allow a viewport of margin at either end, while keeping history reachable.
-        let end = (range[1] + fraction * span).clamp(first, last.max(first) + span);
-        self.history = Some([end - span, end]);
-    }
-}
+pub use km003c_lib::time_view::{TimeView, ZoomFocus};
 
 #[derive(Default)]
 pub struct VerticalScale {
