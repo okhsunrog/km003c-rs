@@ -184,6 +184,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The egui app shows live data on the same screen as an opened capture:
+  the charts use the meter's clock (the live `Timeline`), PD messages appear
+  on them as markers, and the message list with details sits below,
+  linked both ways. The USB PD tab is gone: its filters and the firmware
+  trace moved to the list's options, and the sink, CC readings and contract
+  to a line under the readings. Repeated errors are no longer grouped.
+- `Timeline` numbers its samples and PD entries stably across trimming,
+  keeps the firmware trace, has an origin (the earliest time) with
+  `seconds`/`time_ms_at`, returns the measurements `push_samples` added and
+  can be cloned, so a paused view shares it until the next change.
 - The largest modules are split by concern; public paths are unchanged.
   `device` into the transport, `config`, `state` and `requests`; `auth`
   into `crypto`, `memory_read` and `streaming`; `session` into the handle

@@ -1,7 +1,6 @@
 #[cfg(target_arch = "wasm32")]
 mod browser_devices;
 mod capture_recording;
-mod capture_view;
 mod chart_view;
 mod events;
 mod firmware_io;
@@ -11,8 +10,8 @@ mod measurement_ui;
 mod metric_color;
 mod offline;
 mod panels;
-mod pd_timeline;
 mod saving;
+mod timeline_view;
 
 use chart_view::{TimeView, VerticalScale};
 use eframe::egui;
@@ -26,14 +25,11 @@ use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::uom::si::energy::milliwatt_hour;
 use km003c_lib::uom::si::time::{millisecond, second};
 use km003c_lib::{
-    AppearanceTheme, DeviceState, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric, OfflineExport,
-    OfflineExportEvent, OfflineRecordingView, PdLogKind, PdMonitor, PdTraceEntry, PlotScaleMode, PlotScaleSettings,
-    Preferences, Recorder, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary, SampleRate, Session,
-    SessionEvent, pd::PdStatus,
+    AppearanceTheme, DeviceState, LogMetadata, Metric, OfflineExport, OfflineExportEvent, OfflineRecordingView,
+    PlotScaleMode, PlotScaleSettings, Preferences, Recorder, RecordingEvent, RecordingFormat, RecordingMetadata,
+    RecordingSummary, SampleRate, Session, SessionEvent, Timeline, TimelineCapacity,
 };
-use pd_timeline::{PdLogRow, TimelineFilter, TimelineView};
 use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
@@ -105,7 +101,6 @@ enum PlotSource {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AppTab {
     Charts,
-    Pd,
     Recordings,
     Firmware,
 }
@@ -167,12 +162,20 @@ enum SaveTarget {
     Capture,
 }
 
+/// What the live timeline keeps. The sample count matches the GPU plot's
+/// live ring.
+const LIVE_CAPACITY: TimelineCapacity = TimelineCapacity {
+    samples: 100_000,
+    statuses: 1 << 18,
+    pd_entries: 50_000,
+    trace_entries: 10_000,
+};
+
 struct PowerMonitorApp {
     firmware: firmware_ui::FirmwareUi,
-    /// Complete live samples retained for plotting
-    data_points: VecDeque<MeasurementSample>,
-    /// Unwraps device time and integrates charge and energy
-    measurement_accumulator: MeasurementAccumulator,
+    /// Live measurements, PD messages, status and firmware trace on the
+    /// meter's clock; shared with a paused view until the next change
+    live: Arc<Timeline>,
     /// Events from the device session
     session_events: mpsc::UnboundedReceiver<SessionEvent>,
     /// Command handle of the device session
@@ -196,8 +199,6 @@ struct PowerMonitorApp {
     selected_rate: SampleRate,
     /// Time window for plot display
     time_window: TimeWindow,
-    /// Maximum data points to keep (safety cap)
-    max_points: usize,
     /// Total samples received
     total_samples: u64,
     /// Dropped sample count
@@ -214,7 +215,8 @@ struct PowerMonitorApp {
     plot_scales: [PlotScaleSettings; 3],
     vertical_scales: [VerticalScale; 3],
     time_view: TimeView,
-    paused_view: Option<(VecDeque<MeasurementSample>, u64)>,
+    /// A copy of the live timeline frozen by Pause view
+    paused_view: Option<Arc<Timeline>>,
     chart_rects: [Option<egui::Rect>; 3],
     dragging_plot: bool,
     shared_cursor: Option<f64>,
@@ -234,11 +236,12 @@ struct PowerMonitorApp {
     capture: Option<capture_recording::CaptureRecording>,
     capture_status: String,
     /// The `.km003c` capture being viewed
-    capture_view: Option<Arc<capture_view::CaptureDocument>>,
-    capture_open: Option<tokio::sync::oneshot::Receiver<capture_view::PickedFile>>,
-    /// Index of the selected PD entry in the viewed capture
-    capture_selected: Option<usize>,
-    capture_scroll_to_selected: bool,
+    capture_view: Option<Arc<timeline_view::CaptureDocument>>,
+    capture_open: Option<tokio::sync::oneshot::Receiver<timeline_view::PickedFile>>,
+    /// Number of the selected PD entry in the shown timeline
+    selected_pd: Option<u64>,
+    /// Scroll the message list to the selection on the next frame
+    scroll_to_selected: bool,
     /// Summary of the last completed recording
     last_recording: Option<RecordingSummary>,
     /// Device-side offline recording catalog
@@ -257,29 +260,14 @@ struct PowerMonitorApp {
     offline_export: Option<OfflineExport>,
     /// Data source currently rendered by the three plots
     plot_source: PlotSource,
-    /// Decoder, sink detection and power contract
-    pd: PdMonitor,
-    /// Decoded PD log entries
-    pd_log: VecDeque<PdLogRow>,
-    pd_wire_messages: u64,
+    /// List device diagnostics among the PD messages
     pd_show_diagnostics: bool,
-    /// Max PD log entries
-    max_pd_entries: usize,
-    /// Current PD status
-    pd_status: Option<PdStatus>,
-    /// Leave GoodCRC acknowledgements out of the timeline
+    /// Leave GoodCRC acknowledgements out of the list and the markers
     pd_hide_good_crc: bool,
-    /// Auto-scroll PD log
+    /// Keep the live message list at its newest row
     pd_auto_scroll: bool,
-    pd_timeline: TimelineView,
-    /// Show decoded wire-protocol events in the shared timeline
-    pd_protocol_visible: bool,
     /// Whether the USB task should drain the firmware PD trace queues
     pd_trace_enabled: bool,
-    /// Firmware PD trace entries
-    pd_trace_log: VecDeque<PdTraceEntry>,
-    /// Max firmware PD trace entries
-    max_pd_trace_entries: usize,
     /// Whether to perform USB reset on connect
     #[cfg(not(target_arch = "wasm32"))]
     usb_reset: bool,
@@ -324,8 +312,7 @@ impl PowerMonitorApp {
             .ok();
         Self {
             firmware: firmware_ui::FirmwareUi::default(),
-            data_points: VecDeque::new(),
-            measurement_accumulator: MeasurementAccumulator::default(),
+            live: Arc::new(Timeline::live(LIVE_CAPACITY)),
             session_events,
             session,
             device_state: None,
@@ -345,7 +332,6 @@ impl PowerMonitorApp {
             current_rate: rate,
             selected_rate: rate,
             time_window: TimeWindow::from_seconds(preferences.time_window_seconds),
-            max_points: 100000, // Safety cap for memory
             total_samples: 0,
             dropped_samples: 0,
             discarded_repeats: 0,
@@ -372,8 +358,8 @@ impl PowerMonitorApp {
             capture_status: String::new(),
             capture_view: None,
             capture_open: None,
-            capture_selected: None,
-            capture_scroll_to_selected: false,
+            selected_pd: None,
+            scroll_to_selected: false,
             last_recording: None,
             offline_catalog: Vec::new(),
             offline_selected: None,
@@ -383,19 +369,10 @@ impl PowerMonitorApp {
             offline_status: "Catalog not loaded".to_string(),
             offline_export: None,
             plot_source: PlotSource::Live,
-            pd: PdMonitor::new(),
-            pd_log: VecDeque::new(),
-            pd_wire_messages: 0,
             pd_show_diagnostics: false,
-            max_pd_entries: 1000,
-            pd_status: None,
             pd_hide_good_crc: preferences.pd_hide_good_crc,
             pd_auto_scroll: true,
-            pd_timeline: TimelineView::default(),
-            pd_protocol_visible: true,
             pd_trace_enabled: preferences.pd_trace_enabled,
-            pd_trace_log: VecDeque::new(),
-            max_pd_trace_entries: 2000,
             #[cfg(not(target_arch = "wasm32"))]
             usb_reset: !cfg!(target_os = "macos"),
             connection_attempt_in_flight: !cfg!(target_arch = "wasm32"),
@@ -547,8 +524,6 @@ impl PowerMonitorApp {
         if !same_source {
             self.stop_recording();
             self.clear_data();
-            self.clear_pd_log();
-            self.pd.clear();
             self.current_voltage = 0.0;
             self.current_current = 0.0;
             self.current_power = 0.0;
@@ -558,7 +533,8 @@ impl PowerMonitorApp {
 
     fn clear_data(&mut self) {
         self.reset_view();
-        self.data_points.clear();
+        Arc::make_mut(&mut self.live).clear();
+        self.selected_pd = None;
         self.last_sample_at = None;
         if let Some(plots) = &self.gpu_plots {
             for plot in plots {
@@ -568,16 +544,7 @@ impl PowerMonitorApp {
         self.total_samples = 0;
         self.dropped_samples = 0;
         self.discarded_repeats = 0;
-        self.measurement_accumulator.reset();
         info!("Data cleared");
-    }
-
-    fn clear_pd_log(&mut self) {
-        self.pd_log.clear();
-        self.pd_wire_messages = 0;
-        self.pd_trace_log.clear();
-        self.pd_timeline.resume(false);
-        info!("PD timeline cleared");
     }
 }
 
@@ -600,10 +567,10 @@ impl PowerMonitorApp {
         egui::Panel::top("header").show(ui, |ui| {
             self.header_bar(ui);
             self.measurement_cards(ui);
+            self.pd_status_line(ui);
             ui.add_enabled_ui(!self.firmware.usb_busy, |ui| self.acquisition_controls(ui));
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.active_tab, AppTab::Charts, "Charts");
-                ui.selectable_value(&mut self.active_tab, AppTab::Pd, "USB PD");
                 ui.selectable_value(&mut self.active_tab, AppTab::Recordings, "Recordings");
                 ui.selectable_value(&mut self.active_tab, AppTab::Firmware, "Firmware");
             });
@@ -616,22 +583,6 @@ impl PowerMonitorApp {
         });
         egui::CentralPanel::default().show(ui, |ui| match self.active_tab {
             AppTab::Charts => self.plots_panel(ui),
-            AppTab::Pd => {
-                let compact = ui.available_height() < 240.0;
-                if !compact {
-                    self.pd_status_section(ui);
-                }
-                let copy_all = self.pd_timeline_controls_section(ui, compact);
-                if self.pd_wire_messages == 0 {
-                    ui.small(if compact {
-                        "No PD messages yet."
-                    } else {
-                        "No PD messages captured yet. Reconnect the sink to observe negotiation."
-                    })
-                    .on_hover_text("Reconnect the sink to observe negotiation.");
-                }
-                self.pd_timeline_panel(ui, copy_all);
-            }
             AppTab::Recordings => {
                 ui.add_enabled_ui(!self.firmware.usb_busy, |ui| {
                     egui::ScrollArea::vertical().show(ui, |ui| {
@@ -682,7 +633,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
         match std::fs::read(&path)
             .map_err(|error| error.to_string())
-            .and_then(|bytes| capture_view::CaptureDocument::read(name, &bytes))
+            .and_then(|bytes| timeline_view::CaptureDocument::read(name, &bytes))
         {
             Ok(document) => app.show_capture(document),
             Err(error) => app.capture_status = format!("Cannot open {}: {error}", path.display()),
@@ -790,7 +741,7 @@ mod tests {
         let (mut app, usb_tx) = test_app();
         usb_tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
         app.process_messages();
-        assert_eq!(app.pd.contract().to_string(), "PDO#2 (Fixed 9V @ 3.0A (27W)) @ 2.2A");
+        assert_eq!(app.live.contract().to_string(), "PDO#2 (Fixed 9V @ 3.0A (27W)) @ 2.2A");
 
         usb_tx
             .send(SessionEvent::Disconnected {
@@ -799,7 +750,36 @@ mod tests {
             .unwrap();
         app.process_messages();
 
-        assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
+        assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::Active);
+    }
+
+    #[test]
+    fn live_pd_messages_share_the_chart_and_keep_their_selection() {
+        let (mut app, tx) = test_app();
+        tx.send(SessionEvent::Samples(
+            (0..50).map(|t| test_measurement(t * 20)).collect(),
+        ))
+        .unwrap();
+        tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
+        app.process_messages();
+        let timeline = app.shown_timeline().unwrap();
+        assert_eq!(timeline.pd_entries().len(), 4);
+        // The negotiation sits at meter time 0, the start of the chart.
+        app.shared_cursor = Some(0.0);
+        app.chart_clicked([0.0, 1.0]);
+        let selected = app.selected_pd.unwrap();
+        assert!(app.scroll_to_selected);
+        assert_eq!(app.selected_index(&timeline), timeline.pd_index(selected));
+
+        // Pausing freezes a copy; the live timeline keeps growing.
+        app.toggle_view_pause();
+        tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
+        app.process_messages();
+        assert_eq!(app.shown_timeline().unwrap().pd_entries().len(), 4);
+        assert_eq!(app.live.pd_entries().len(), 8);
+        app.toggle_view_pause();
+        assert_eq!(app.shown_timeline().unwrap().pd_entries().len(), 8);
+        assert_eq!(app.selected_index(&app.live), timeline.pd_index(selected));
     }
 
     fn test_device(serial: &str, hardware: u8, version: &str, date: &str) -> Arc<DeviceState> {
@@ -851,8 +831,8 @@ mod tests {
             .unwrap();
             tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
             app.process_messages();
-            assert!(app.data_points.back().unwrap().energy_uwh > 0.0);
-            assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
+            assert!(app.live.samples().back().unwrap().value.energy_uwh > 0.0);
+            assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::Active);
             app.toggle_view_pause();
             tx.send(SessionEvent::Disconnected {
                 retry_when_present: false,
@@ -861,15 +841,15 @@ mod tests {
             app.process_messages();
             tx.send(SessionEvent::Connected(Arc::clone(&replacement))).unwrap();
             app.process_messages();
-            assert!(app.data_points.is_empty());
+            assert!(app.live.samples().is_empty());
             assert!(app.paused_view.is_none());
             assert_eq!(app.total_samples, 0);
             assert_eq!(app.current_voltage, 0.0);
-            assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::None);
-            assert!(app.pd_log.is_empty());
+            assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::None);
+            assert!(app.live.pd_entries().is_empty());
             tx.send(SessionEvent::Samples(vec![test_measurement(500)])).unwrap();
             app.process_messages();
-            let sample = app.data_points.back().unwrap();
+            let sample = &app.live.samples().back().unwrap().value;
             assert_eq!(sample.elapsed_us, 0);
             assert_eq!(sample.sample_index, 0);
             assert_eq!(sample.energy_uwh, 0.0);
@@ -892,7 +872,7 @@ mod tests {
         .unwrap();
         tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
         app.process_messages();
-        let last = *app.data_points.back().unwrap();
+        let last = app.live.samples().back().unwrap().value;
         tx.send(SessionEvent::Disconnected {
             retry_when_present: false,
         })
@@ -903,10 +883,10 @@ mod tests {
         tx.send(SessionEvent::StreamingStarted(SampleRate::Sps50)).unwrap();
         tx.send(SessionEvent::Samples(vec![test_measurement(500)])).unwrap();
         app.process_messages();
-        assert_eq!(app.data_points.len(), 3);
-        assert_eq!(app.pd.contract().stage(), km003c_lib::PdContractStage::Active);
-        assert!(app.pd.contract().is_carried_over());
-        let resumed = app.data_points.back().unwrap();
+        assert_eq!(app.live.samples().len(), 3);
+        assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::Active);
+        assert!(app.live.contract().is_carried_over());
+        let resumed = &app.live.samples().back().unwrap().value;
         assert_eq!(resumed.elapsed_us, last.elapsed_us);
         assert_eq!(resumed.energy_uwh, last.energy_uwh);
         assert_eq!(resumed.sample_index, last.sample_index + 1);
@@ -941,7 +921,7 @@ mod tests {
         tx.send(SessionEvent::Samples(vec![sample(40), sample(60)])).unwrap();
         app.process_messages();
         assert_eq!(app.total_samples, 4);
-        assert_eq!(app.paused_view.as_ref().unwrap().0.len(), 2);
+        assert_eq!(app.paused_view.as_ref().unwrap().samples().len(), 2);
         assert_eq!(app.time_view.history, frozen_range);
         assert_eq!(app.current_voltage, 5.1);
         app.toggle_view_pause();

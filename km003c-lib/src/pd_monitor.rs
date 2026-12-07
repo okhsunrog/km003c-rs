@@ -9,7 +9,7 @@ use crate::runtime::Instant;
 /// Follows the PD events and status updates of one meter: describes each
 /// event for the log, detects whether a sink is attached and tracks the power
 /// contract.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PdMonitor {
     logger: PdLogger,
     sink: PdConnectionTracker,

@@ -24,7 +24,7 @@ struct PendingState {
 
 /// Whether a sink is attached, from PD Connect and Disconnect events or,
 /// until the first of them arrives, debounced CC voltage measurements.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct PdConnectionTracker {
     connected: Option<bool>,
     pending: Option<PendingState>,

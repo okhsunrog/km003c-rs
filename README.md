@@ -109,7 +109,7 @@ GUI application featuring:
 - Shared wgpu core with Slint: line segments and compute min/max envelopes,
   with incremental sample uploads and real timestamps
 - AdcQueue streaming with configurable sample rates
-- Large live V/A/W readings and Charts / USB PD / Recordings / Firmware tabs
+- Large live V/A/W readings and Charts / Recordings / Firmware tabs
 - Remembered light, dark or system theme and interface scale, with matching GPU colours
 - Scrollable charts and an expanded single-chart view for small windows; short windows
   collect secondary commands in Capture, while stopped readings show their age
@@ -118,7 +118,9 @@ GUI application featuring:
 - Live recording and plot-buffer export to Parquet or CSV
 - Device-stored offline recording catalog, download, plotting, and Parquet/CSV export
 - Host-integrated charge and energy with explicit missing-sample quality data
-- Combined wire-message and firmware-state USB PD timeline with source filters
+- PD messages on the charts as coloured markers, with the message list and
+  details below, linked both ways, live or from an opened `.km003c` capture;
+  optional firmware trace, sink detection, CC readings and the contract
 - Device settings with auth status and browser permission reuse after reload
 - Separate acquisition Start/Stop, file recording, view pause and USB Disconnect
 - Firmware upgrades, downgrades and reinstalls from the official server, archive or a local
