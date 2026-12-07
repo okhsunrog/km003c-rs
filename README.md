@@ -154,13 +154,13 @@ adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`
 - Record `.km003c` captures (or Parquet/CSV tables), select a range on the chart
   and save it as a capture, even after the moment has passed, and open the
   captures in the recordings folder from the Files tab, also on Android
-- Export of the recordings stored on the meter
+- Plot or export the recordings stored on the meter
 - Automatic reconnection when the device is replugged
 - Shares everything but the widgets with `km003c-egui` through `km003c-lib`:
   the device session, measurements, PD log and contract, recording, export
   and preferences. On the desktop both apps read the same preferences file.
 
-It cannot plot the recordings stored on the meter yet, only export them. See
+It cannot update the meter's firmware yet. See
 [`km003c-slint/README.md`](km003c-slint/README.md) for the Android build.
 
 <p align="center">

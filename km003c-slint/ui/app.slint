@@ -110,7 +110,10 @@ component OfflineRowView inherits Rectangle {
     in property <OfflineRow> entry;
     in property <bool> enabled;
     in property <string> action: "Export";
-    callback export();
+    // A second, lesser action, when not empty.
+    in property <string> other-action;
+    callback act();
+    callback other();
 
     height: layout.preferred-height;
 
@@ -138,11 +141,16 @@ component OfflineRowView inherits Rectangle {
             }
         }
 
+        if root.other-action != "": TextButton {
+            text: root.other-action;
+            enabled: root.enabled;
+            clicked => { root.other(); }
+        }
         TonalButton {
             text: root.action;
             enabled: root.enabled;
             clicked => {
-                root.export();
+                root.act();
             }
         }
     }
@@ -204,6 +212,9 @@ export component App inherits MaterialWindow {
     callback pd-trace-changed(bool);
     // Forget the meter's data shown so far.
     callback clear-live();
+    // Captures include the meter's serial number and UUID.
+    in-out property <bool> identify-in-captures: false;
+    callback identify-changed(bool);
 
     // Files tab: the live recording.
     in property <bool> recording: false;
@@ -226,6 +237,7 @@ export component App inherits MaterialWindow {
     in property <bool> offline-busy: false;
     in property <string> offline-status: "Not loaded";
     callback offline-load();
+    callback offline-open(int);
     callback offline-export(int);
 
     title: Viewer.name == "" ? "POWER-Z KM003C" : Viewer.name + " · POWER-Z KM003C";
@@ -240,6 +252,9 @@ export component App inherits MaterialWindow {
     }
     changed pd-trace-enabled => {
         root.pd-trace-changed(root.pd-trace-enabled);
+    }
+    changed identify-in-captures => {
+        root.identify-changed(root.identify-in-captures);
     }
 
     private property <length> menu-x;
@@ -477,7 +492,7 @@ export component App inherits MaterialWindow {
                             entry: row;
                             enabled: true;
                             action: "Open";
-                            export => { root.capture-open(index); }
+                            act => { root.capture-open(index); }
                         }
 
                         HorizontalLayout {
@@ -515,9 +530,10 @@ export component App inherits MaterialWindow {
                             for row[index] in root.offline-rows: OfflineRowView {
                                 entry: row;
                                 enabled: !root.offline-busy && !root.recording;
-                                export => {
-                                    root.offline-export(index);
-                                }
+                                action: "Open";
+                                other-action: "Export";
+                                act => { root.offline-open(index); }
+                                other => { root.offline-export(index); }
                             }
                         }
                     }
@@ -581,6 +597,15 @@ export component App inherits MaterialWindow {
                 text: "Firmware trace";
                 tooltip: "Also read the Type-C and protocol-engine trace of the KM003C firmware";
                 checked <=> root.pd-trace-enabled;
+            }
+            MaterialText {
+                text: "Captures";
+                style: MaterialTypography.title_medium;
+            }
+            FilterChip {
+                text: "Include the meter's serial";
+                tooltip: "Store the meter's serial number and UUID in the captures recorded and saved from now on";
+                checked <=> root.identify-in-captures;
             }
             TextButton {
                 text: "Clear the meter's data";

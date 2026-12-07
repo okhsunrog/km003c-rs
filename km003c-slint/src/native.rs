@@ -39,8 +39,12 @@ enum UiCommand {
     StartRecording(RecordAs),
     StopRecording,
     LoadCatalog,
-    ExportOffline(usize, RecordingFormat),
+    /// Download a recording from the meter to a file in the format, or to
+    /// the chart without one.
+    DownloadOffline(usize, Option<RecordingFormat>),
     SetPdTrace(bool),
+    /// Include the meter's serial number and UUID in captures.
+    SetIdentify(bool),
 }
 
 fn rate_index(rate: SampleRate) -> usize {
@@ -120,6 +124,7 @@ fn current_preferences(app: &App, chart: &viewer::Shared, saved: &Preferences) -
     }
     preferences.pd_hide_good_crc = app.get_pd_hide_good_crc();
     preferences.pd_trace_enabled = app.get_pd_trace_enabled();
+    preferences.identify_in_captures = app.get_identify_in_captures();
     preferences
 }
 
@@ -163,6 +168,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.set_recording_format_index(record_index(&preferences));
     app.set_pd_hide_good_crc(preferences.pd_hide_good_crc);
     app.set_pd_trace_enabled(preferences.pd_trace_enabled);
+    app.set_identify_in_captures(preferences.identify_in_captures);
     app.set_recordings_dir(dirs.recordings.display().to_string().into());
 
     let live = Timeline::live(TimelineCapacity {
@@ -190,6 +196,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         dirs.clone(),
         initial_rate,
         preferences.pd_trace_enabled,
+        preferences.identify_in_captures,
     );
     runtime.spawn(pump.run(events, command_rx));
     if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
@@ -248,14 +255,26 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         app.on_offline_export(move |index| {
             if let Some(app) = weak.upgrade() {
                 let format = export_format_at(app.get_recording_format_index());
-                let _ = commands.send(UiCommand::ExportOffline(index.max(0) as usize, format));
+                let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, Some(format)));
             }
+        });
+    }
+    {
+        let commands = commands.clone();
+        app.on_offline_open(move |index| {
+            let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, None));
         });
     }
     {
         let commands = commands.clone();
         app.on_pd_trace_changed(move |enabled| {
             let _ = commands.send(UiCommand::SetPdTrace(enabled));
+        });
+    }
+    {
+        let commands = commands.clone();
+        app.on_identify_changed(move |identify| {
+            let _ = commands.send(UiCommand::SetIdentify(identify));
         });
     }
 
@@ -418,7 +437,16 @@ fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
         offline_busy,
         offline_status,
         offline_rows,
+        open_stored,
     } = update;
+    if let Some((name, view)) = open_stored {
+        let _ = app.upgrade_in_event_loop(move |app| {
+            if let Some(chart) = CHART.with_borrow(Clone::clone) {
+                app.set_tab(0);
+                viewer::open_stored(&app, &chart, &name, &view);
+            }
+        });
+    }
     if recording.is_none()
         && progress.is_none()
         && elapsed_seconds.is_none()
@@ -504,13 +532,21 @@ struct Pump {
     last_readout: Instant,
     last_pd_status: Instant,
     pd_trace_enabled: bool,
+    identify: bool,
     device: Option<Arc<DeviceState>>,
     latest: Option<MeasurementSample>,
     files: Files,
 }
 
 impl Pump {
-    fn new(session: Session, app: slint::Weak<App>, dirs: Arc<Dirs>, rate: SampleRate, pd_trace_enabled: bool) -> Self {
+    fn new(
+        session: Session,
+        app: slint::Weak<App>,
+        dirs: Arc<Dirs>,
+        rate: SampleRate,
+        pd_trace_enabled: bool,
+        identify: bool,
+    ) -> Self {
         Self {
             session,
             app,
@@ -521,6 +557,7 @@ impl Pump {
             last_readout: Instant::now() - READOUT_INTERVAL,
             last_pd_status: Instant::now() - PD_STATUS_INTERVAL,
             pd_trace_enabled,
+            identify,
             device: None,
             latest: None,
         }
@@ -575,12 +612,19 @@ impl Pump {
         let update = match command {
             UiCommand::StartRecording(record_as) => {
                 self.files
-                    .start_recording(record_as, self.device.as_deref(), self.latest)
+                    .start_recording(record_as, self.identify, self.device.as_deref(), self.latest)
             }
             UiCommand::StopRecording => self.files.stop_recording(),
             UiCommand::LoadCatalog => self.files.request_catalog(&self.session, self.device.is_some()),
-            UiCommand::ExportOffline(index, format) => {
-                self.files.export(index, format, &self.session, self.device.is_some())
+            UiCommand::DownloadOffline(index, format) => {
+                self.files.download(index, format, &self.session, self.device.is_some())
+            }
+            UiCommand::SetIdentify(identify) => {
+                self.identify = identify;
+                if let Some(device) = &self.device {
+                    self.send_capture_metadata(device);
+                }
+                FilesUpdate::default()
             }
             UiCommand::SetPdTrace(enabled) => {
                 self.pd_trace_enabled = enabled;
@@ -651,12 +695,7 @@ impl Pump {
                 // The responses are kept too, so that any part of the data can
                 // be saved as a capture; a new connection starts without them.
                 let _ = self.session.set_frame_forwarding(true);
-                let metadata = km003c_lib::capture::CaptureMetadata::from_device(&state, false);
-                let _ = self.app.upgrade_in_event_loop(move |_| {
-                    if let Some(chart) = CHART.with_borrow(Clone::clone) {
-                        viewer::set_live_metadata(&chart, metadata);
-                    }
-                });
+                self.send_capture_metadata(&state);
                 if self.pd_trace_enabled {
                     let _ = self.session.set_pd_trace_enabled(true);
                 }
@@ -708,6 +747,17 @@ impl Pump {
             }
             _ => {}
         }
+    }
+
+    /// Tell the chart who the meter's data comes from, for the parts saved
+    /// from it.
+    fn send_capture_metadata(&self, device: &DeviceState) {
+        let metadata = km003c_lib::capture::CaptureMetadata::from_device(device, self.identify);
+        let _ = self.app.upgrade_in_event_loop(move |_| {
+            if let Some(chart) = CHART.with_borrow(Clone::clone) {
+                viewer::set_live_metadata(&chart, metadata);
+            }
+        });
     }
 
     fn samples(&mut self, samples: Vec<km003c_lib::AdcQueueSample>) {

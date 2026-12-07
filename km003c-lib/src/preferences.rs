@@ -99,6 +99,9 @@ pub struct Preferences {
     /// The Slint app records `.km003c` captures rather than tables in
     /// [`Self::recording_format`].
     pub record_captures: bool,
+    /// Captures the Slint app writes include the meter's serial number and
+    /// UUID.
+    pub identify_in_captures: bool,
 }
 
 impl Default for Preferences {
@@ -120,6 +123,7 @@ impl Default for Preferences {
             pd_hide_good_crc: true,
             chart_series: vec![Metric::Voltage, Metric::Current],
             record_captures: true,
+            identify_in_captures: false,
         }
     }
 }

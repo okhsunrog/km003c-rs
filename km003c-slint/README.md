@@ -55,8 +55,11 @@ sample rate is locked while it runs, and a table interrupted by a crash is
 recovered on the next start. Files go to `~/Documents/KM003C` on the desktop
 and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
 `adb pull` and `adb push` reach them. The Files tab lists the captures there,
-newest first, to open, and exports the recordings stored on the meter.
-Settings are remembered between runs.
+newest first, to open. **Load** lists the recordings stored on the meter:
+**Open** downloads one into the chart, on its own time axis from zero (the
+meter stores no CC or D+/D− lines), and **Export** writes it as Parquet or
+CSV. Captures leave out the meter's serial number and UUID unless **Include
+the meter's serial** is on in View. Settings are remembered between runs.
 
 Shift-drag on the chart, or turn on **Select** and drag on a touch screen, to
 select a range: **Zoom** fits it, **Save…** writes it as a capture of its own,
@@ -71,8 +74,8 @@ On desktop, **Open capture** (the folder in the top bar) or a positional
 capture; **Back to the meter** returns to the live data. Opening a file at
 launch skips device discovery.
 
-Not yet ported from `km003c-egui`: plotting the recordings stored on the
-meter, and metric selection per chart.
+Not yet ported from `km003c-egui`: firmware updates, charge and energy on
+the chart, and live data in the browser.
 
 ## Desktop
 

@@ -85,6 +85,8 @@ pub struct FilesUpdate {
     pub offline_busy: Option<bool>,
     pub offline_status: Option<String>,
     pub offline_rows: Option<Vec<OfflineRow>>,
+    /// A recording downloaded from the meter to show on the chart, with its name.
+    pub open_stored: Option<(String, OfflineRecordingView)>,
 }
 
 impl FilesUpdate {
@@ -110,7 +112,9 @@ pub struct Files {
     capture: Option<CaptureRecording>,
     catalog: Vec<LogMetadata>,
     export: Option<OfflineExport>,
-    export_format: RecordingFormat,
+    /// What the download in progress is for: a file in this format, or the
+    /// chart when `None`.
+    export_format: Option<RecordingFormat>,
     offline_busy: bool,
 }
 
@@ -122,7 +126,7 @@ impl Files {
             capture: None,
             catalog: Vec::new(),
             export: None,
-            export_format: RecordingFormat::default(),
+            export_format: None,
             offline_busy: false,
         }
     }
@@ -131,9 +135,12 @@ impl Files {
         self.recorder.is_some() || self.capture.is_some()
     }
 
+    /// Start recording; a capture includes the meter's serial number and
+    /// UUID when `identify` is set.
     pub fn start_recording(
         &mut self,
         record_as: RecordAs,
+        identify: bool,
         device: Option<&DeviceState>,
         origin: Option<MeasurementSample>,
     ) -> FilesUpdate {
@@ -150,7 +157,7 @@ impl Files {
             return FilesUpdate::status(format!("Cannot create {}: {error}", self.dirs.recordings.display()));
         }
         let format = match record_as {
-            RecordAs::Capture => return self.start_capture(device),
+            RecordAs::Capture => return self.start_capture(device, identify),
             RecordAs::Table(format) => format,
         };
         let path = self.dirs.recordings.join(file_name("km003c-live", format));
@@ -175,12 +182,12 @@ impl Files {
         }
     }
 
-    fn start_capture(&mut self, device: &DeviceState) -> FilesUpdate {
+    fn start_capture(&mut self, device: &DeviceState, identify: bool) -> FilesUpdate {
         let path = self.dirs.recordings.join(capture_file_name("km003c-live"));
         let started = File::create(&path).map_err(|error| error.to_string()).and_then(|file| {
             CaptureWriter::new(
                 BufWriter::new(file),
-                &CaptureMetadata::from_device(device, false),
+                &CaptureMetadata::from_device(device, identify),
                 false,
             )
             .map_err(|error| error.to_string())
@@ -296,13 +303,20 @@ impl Files {
         }
     }
 
-    /// Download a catalog entry; [`Self::downloaded`] then writes the file.
-    pub fn export(&mut self, index: usize, format: RecordingFormat, session: &Session, connected: bool) -> FilesUpdate {
+    /// Download a catalog entry; [`Self::downloaded`] then writes it to a
+    /// file in `format`, or shows it on the chart without one.
+    pub fn download(
+        &mut self,
+        index: usize,
+        format: Option<RecordingFormat>,
+        session: &Session,
+        connected: bool,
+    ) -> FilesUpdate {
         if self.offline_busy || self.recording() {
             return FilesUpdate::default();
         }
         if !connected {
-            return FilesUpdate::offline_status("Connect the KM003C to export its recordings", false);
+            return FilesUpdate::offline_status("Connect the KM003C to read its recordings", false);
         }
         let Some(metadata) = self.catalog.get(index).cloned() else {
             return FilesUpdate::default();
@@ -322,6 +336,15 @@ impl Files {
             self.offline_busy = false;
             return FilesUpdate::offline_status("The meter disconnected during the download", false);
         };
+        let Some(format) = self.export_format else {
+            self.offline_busy = false;
+            let view = OfflineRecordingView::new(log);
+            let name = view.log.metadata.filename_lossy().into_owned();
+            return FilesUpdate {
+                open_stored: Some((format!("{name} · stored on the meter"), view)),
+                ..FilesUpdate::offline_status(format!("Opened {name}"), false)
+            };
+        };
         let view = Arc::new(OfflineRecordingView::new(log));
         let stem = view.log.metadata.export_stem();
         if let Err(error) = std::fs::create_dir_all(&self.dirs.recordings) {
@@ -331,8 +354,8 @@ impl Files {
                 false,
             );
         }
-        let path = self.dirs.recordings.join(file_name(&stem, self.export_format));
-        match OfflineExport::start(path, self.export_format, RecordingMetadata::from(device), view) {
+        let path = self.dirs.recordings.join(file_name(&stem, format));
+        match OfflineExport::start(path, format, RecordingMetadata::from(device), view) {
             Ok(export) => {
                 let status = format!("Writing {}…", display_name(export.path()));
                 self.export = Some(export);
@@ -599,7 +622,7 @@ mod tests {
             recordings: dir.join("recordings"),
         }));
 
-        let update = files.start_recording(RecordAs::Table(RecordingFormat::Parquet), None, None);
+        let update = files.start_recording(RecordAs::Table(RecordingFormat::Parquet), false, None, None);
 
         assert!(files.recorder.is_none());
         assert_eq!(update.recording, None);

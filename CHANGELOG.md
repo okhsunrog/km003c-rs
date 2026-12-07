@@ -218,6 +218,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   included, and saves a range selected on the chart (Shift-drag, or Select
   on a touch screen) as a capture: from an opened capture, or from the
   meter's responses, which it keeps for as long as their samples are shown.
+- The Slint app opens the recordings stored on the meter in its chart, next
+  to exporting them, and leaves the meter's serial number and UUID out of
+  captures unless View says otherwise (`Preferences::identify_in_captures`).
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

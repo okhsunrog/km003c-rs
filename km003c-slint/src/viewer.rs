@@ -16,7 +16,7 @@ use km003c_lib::capture::{Capture, CaptureMetadata};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, sender, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
-use km003c_lib::{MeasurementSample, Metric, PdLogEntry, SampleRate, Sop, Timeline};
+use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, SampleRate, Sop, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
@@ -82,6 +82,15 @@ impl Frame {
         Self {
             time,
             values: SERIES.map(|metric| metric.value(sample) as f32),
+        }
+    }
+
+    /// A sample of a recording stored on the meter, which lacks the CC and
+    /// D+/D- lines.
+    fn of_stored(time: f64, sample: km003c_lib::OfflineViewSample) -> Self {
+        Self {
+            time,
+            values: SERIES.map(|metric| sample.metric_value(metric).map_or(f32::NAN, |v| v as f32)),
         }
     }
 
@@ -274,6 +283,9 @@ pub struct Document {
     trace_seen: u64,
     /// Changes whenever the reduced levels do.
     generation: u64,
+    /// A recording stored on the meter: its samples are in the levels only,
+    /// without a timeline or responses behind them.
+    stored: bool,
 }
 
 impl Document {
@@ -290,8 +302,21 @@ impl Document {
             pd_seen: 0,
             trace_seen: 0,
             generation: 0,
+            stored: false,
         };
         doc.sync();
+        doc
+    }
+
+    /// A recording stored on the meter, on its own time axis from zero.
+    pub fn stored(view: &OfflineRecordingView) -> Self {
+        let mut doc = Self::new(Timeline::default(), EntryFilter::default());
+        doc.stored = true;
+        for &sample in &view.samples {
+            let frame = Frame::of_stored(sample.elapsed_seconds(), sample);
+            note_extents(&mut doc.extents, &frame);
+            doc.levels.push(frame);
+        }
         doc
     }
 
@@ -340,6 +365,10 @@ impl Document {
 
     /// The first and last time of anything held, in seconds.
     fn full(&self) -> Option<[f64; 2]> {
+        if self.stored {
+            let frames = &self.levels.0.first()?.frames;
+            return Some([frames.front()?.time, frames.back()?.time]);
+        }
         let t = &self.timeline;
         t.time_range_ms().map(|r| [t.seconds(*r.start()), t.seconds(*r.end())])
     }
@@ -357,11 +386,7 @@ impl Document {
                     self.levels.push(Frame::gap(time));
                 }
                 let frame = Frame::of(time, &sample.value);
-                for (extent, value) in self.extents.iter_mut().zip(frame.values) {
-                    if value.is_finite() {
-                        *extent = [extent[0].min(value), extent[1].max(value)];
-                    }
-                }
+                note_extents(&mut self.extents, &frame);
                 self.levels.push(frame);
             }
             self.samples_seen = t.samples_added();
@@ -523,6 +548,15 @@ impl Document {
             axis.range = axis_range(axis.range, least);
         }
         axes
+    }
+}
+
+/// Widen the lowest and highest value of every series to a frame's.
+fn note_extents(extents: &mut [[f32; 2]; N], frame: &Frame) {
+    for (extent, value) in extents.iter_mut().zip(frame.values) {
+        if value.is_finite() {
+            *extent = [extent[0].min(value), extent[1].max(value)];
+        }
     }
 }
 
@@ -1013,6 +1047,12 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
     s.show(app, Some(doc));
 }
 
+/// Show a recording stored on the meter.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn open_stored(app: &App, state: &Shared, name: &str, view: &OfflineRecordingView) {
+    open_capture(app, state, name, Document::stored(view), false);
+}
+
 #[cfg(target_arch = "wasm32")]
 pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8]) -> Result<(), String> {
     let (doc, truncated) = Document::decode(bytes, State::entry_filter(app))?;
@@ -1166,8 +1206,13 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
     });
     action!(on_save_range, |s, app| {
         if let (Some(range), Some(doc), Some(save)) = (s.selection, s.current(), s.save.clone()) {
-            let part = doc.borrow().part(range);
-            save(&app, part);
+            if doc.borrow().stored {
+                app.global::<Viewer>()
+                    .set_status("A recording stored on the meter holds measurements only: export it from Files".into());
+            } else {
+                let part = doc.borrow().part(range);
+                save(&app, part);
+            }
         }
     });
     action!(on_close, |s, app| {
@@ -1591,6 +1636,54 @@ mod tests {
         let (again, truncated) = Document::decode(&bytes, EntryFilter::default()).unwrap();
         assert!(!truncated);
         assert_eq!(again.capture.adc_sample_count(), part.adc_sample_count());
+    }
+
+    #[test]
+    fn a_recording_stored_on_the_meter_starts_at_zero_without_cc_lines() {
+        use km003c_lib::uom::si::electric_charge::microampere_hour;
+        use km003c_lib::uom::si::energy::microwatt_hour;
+        use km003c_lib::uom::si::f64::{ElectricCharge, Energy, Time};
+        use km003c_lib::uom::si::time::{millisecond, second};
+        use km003c_lib::{LogMetadata, OfflineLog};
+        // Three samples read from a KM003C, ten seconds apart.
+        let bytes: Vec<u8> = [
+            "81494c0021f0e2ff56ebffffb998ffff",
+            "bcaa89006e25f2ff2dd5f8fff7fdd6ff",
+            "cf2a8900947dfeffa1a2f3ffe04da8ff",
+        ]
+        .into_iter()
+        .flat_map(|sample| {
+            (0..sample.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(&sample[i..i + 2], 16).unwrap())
+        })
+        .collect();
+        let metadata = LogMetadata {
+            filename_raw: *b"A01.d\0\0\0\0\0\0\0\0\0\0\0",
+            completion_marker: km003c_lib::offline::LOG_METADATA_FINISHED,
+            sample_count: 3,
+            interval: Time::new::<millisecond>(10_000.0),
+            max_samples: 10_000,
+            reserved_0x16: 0,
+            recorded_duration: Time::new::<second>(20.0),
+            final_charge: ElectricCharge::new::<microampere_hour>(-810_335.0),
+            final_energy: Energy::new::<microwatt_hour>(-5_747_232.0),
+            data_offset: 0,
+            reserved_0x28: [0; 4],
+            checksum: 0,
+        };
+        let view = OfflineRecordingView::new(OfflineLog::from_bytes(metadata, &bytes).unwrap());
+        let doc = Document::stored(&view);
+        assert_eq!(doc.full(), Some([0., 20.]));
+        assert!(doc.rows.is_empty());
+        let frames = &doc.levels.0[0].frames;
+        assert_eq!(frames.len(), 3);
+        assert!(frames[1].values[0] > 4. && frames[1].values[1] >= 0.);
+        assert!(frames[1].values[3].is_nan(), "the meter stores no CC lines");
+        let mut shown = [false; N];
+        shown[0] = true;
+        let volts = doc.axes(shown).into_iter().find(|a| a.unit == "V").unwrap();
+        assert!(volts.range[1] >= 5.);
     }
 
     #[test]
