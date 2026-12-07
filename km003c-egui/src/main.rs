@@ -192,7 +192,9 @@ struct PowerMonitorApp {
     theme: AppearanceTheme,
     ui_scale: f32,
     last_sample_at: Option<Instant>,
-    focused_chart: Option<usize>,
+    combine_charts: bool,
+    visible_channels: [bool; 3],
+    pd_overlay: bool,
     chart_clip: egui::Rect,
     pd_track_rect: Option<egui::Rect>,
     track_layout: Option<pd_tracks::TrackLayout>,
@@ -340,7 +342,9 @@ impl PowerMonitorApp {
             theme: preferences.theme,
             ui_scale: preferences.ui_scale.clamp(1.0, 2.0),
             last_sample_at: None,
-            focused_chart: None,
+            combine_charts: preferences.combine_charts,
+            visible_channels: preferences.visible_channels,
+            pd_overlay: preferences.pd_overlay,
             chart_clip: egui::Rect::NOTHING,
             pd_track_rect: None,
             track_layout: None,
@@ -421,6 +425,9 @@ impl PowerMonitorApp {
 
     fn preferences(&self) -> Preferences {
         let mut preferences = self.saved_preferences.clone();
+        preferences.combine_charts = self.combine_charts;
+        preferences.visible_channels = self.visible_channels;
+        preferences.pd_overlay = self.pd_overlay;
         preferences.pd_packet_view = self.pd_packets;
         preferences.theme = self.theme;
         preferences.ui_scale = self.ui_scale;
@@ -978,6 +985,8 @@ mod tests {
     #[test]
     fn chart_input_zooms_only_time_and_synchronizes_all_three_axes() {
         let (mut app, _tx) = test_app();
+        app.combine_charts = false;
+        app.visible_channels = [true; 3];
         app.time_window = TimeWindow::Min5;
         let ctx = egui::Context::default();
         configure_appearance(&ctx, &Preferences::default());
@@ -1046,6 +1055,43 @@ mod tests {
     }
 
     #[test]
+    fn channels_share_one_frame_and_keep_pd_aligned_when_voltage_is_hidden() {
+        let (mut app, _tx) = test_app();
+        app.show_capture(
+            timeline_view::CaptureDocument::read("test".into(), include_bytes!("../tests/fixtures/negotiation.km003c"))
+                .unwrap(),
+        );
+        let ctx = egui::Context::default();
+        let draw = |app: &mut PowerMonitorApp| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 720.))),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        app.visible_channels = [true; 3];
+        draw(&mut app);
+        draw(&mut app);
+        let frame = app.chart_rects[0].unwrap();
+        assert_eq!(app.chart_rects, [Some(frame); 3]);
+        assert!(frame.contains_rect(app.pd_track_rect.unwrap()));
+        app.visible_channels = [false, true, false];
+        draw(&mut app);
+        assert!(app.chart_rects[0].is_none() && app.chart_rects[2].is_none());
+        assert!(app.chart_rects[1].unwrap().contains_rect(app.pd_track_rect.unwrap()));
+        app.pd_overlay = false;
+        draw(&mut app);
+        assert!(app.pd_track_rect.unwrap().top() >= app.chart_rects[1].unwrap().bottom());
+        app.visible_channels = [false; 3];
+        draw(&mut app);
+        assert_eq!(app.chart_rects, [None; 3]);
+        assert!(app.pd_track_rect.is_none());
+    }
+
+    #[test]
     fn wheel_pans_and_zoom_anchors_on_pd_lanes() {
         let (mut app, _tx) = test_app();
         let doc =
@@ -1103,6 +1149,8 @@ mod tests {
     #[test]
     fn smallest_window_at_double_scale_keeps_a_chart_viewport() {
         let (mut app, _tx) = test_app();
+        app.combine_charts = false;
+        app.visible_channels = [true; 3];
         let ctx = egui::Context::default();
         for time in [0.0, 0.1] {
             ctx.run_ui(
@@ -1124,6 +1172,8 @@ mod tests {
     #[test]
     fn wheel_on_a_short_chart_pans_time_without_scrolling_the_page() {
         let (mut app, _tx) = test_app();
+        app.combine_charts = false;
+        app.visible_channels = [true; 3];
         let ctx = egui::Context::default();
         let draw = |app: &mut PowerMonitorApp, time, events| {
             ctx.run_ui(

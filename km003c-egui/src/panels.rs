@@ -88,12 +88,13 @@ impl PowerMonitorApp {
                 ui.menu_button("Charts", |ui| {
                     self.chart_layout_selector(ui);
                     for index in 0..3 {
-                        ui.menu_button(format!("Chart {} · {}", index + 1, self.plot_metrics[index].label()), |ui| {
+                        ui.menu_button(format!("Channel {} · {}", index + 1, self.plot_metrics[index].label()), |ui| {
                             self.chart_settings(ui, index);
                         });
                     }
                 });
                 ui.menu_button("PD display", |ui| {
+                    ui.checkbox(&mut self.pd_overlay, "Overlay PD on chart");
                     ui.checkbox(&mut self.pd_hide_good_crc, "Hide GoodCRC");
                     ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
                 });

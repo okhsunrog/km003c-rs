@@ -363,18 +363,10 @@ impl PowerMonitorApp {
     }
 
     pub(crate) fn chart_layout_selector(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("chart_layout")
-            .width(90.0)
-            .selected_text(
-                self.focused_chart
-                    .map_or("All charts".into(), |i| format!("Chart {}", i + 1)),
-            )
-            .show_ui(ui, |ui| {
-                ui.selectable_value(&mut self.focused_chart, None, "All charts");
-                for i in 0..3 {
-                    ui.selectable_value(&mut self.focused_chart, Some(i), format!("Chart {}", i + 1));
-                }
-            });
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.combine_charts, true, "Combined");
+            ui.selectable_value(&mut self.combine_charts, false, "Stacked");
+        });
     }
 
     pub(crate) fn chart_settings(&mut self, ui: &mut egui::Ui, index: usize) {
@@ -389,6 +381,14 @@ impl PowerMonitorApp {
                     }
                 }
             });
+        if index > 0 && ui.button("Move channel earlier").clicked() {
+            self.plot_metrics.swap(index - 1, index);
+            self.plot_scales.swap(index - 1, index);
+            self.visible_channels.swap(index - 1, index);
+            self.vertical_scales.swap(index - 1, index);
+            ui.close();
+            return;
+        }
         let previous_mode = self.plot_scales[index].mode;
         for (mode, label) in [
             (PlotScaleMode::Stepped, "Stable Y range"),
@@ -485,10 +485,33 @@ impl PowerMonitorApp {
                     .show(ui, |ui| self.messages_panel(ui, timeline, time_range, hovered_entry));
             }
         }
-        let indices: Vec<usize> = self.focused_chart.map_or_else(|| vec![0, 1, 2], |i| vec![i]);
+        ui.horizontal_wrapped(|ui| {
+            for (slot, metric) in self.plot_metrics.iter().enumerate() {
+                let name = match metric {
+                    Metric::Voltage => "VBUS",
+                    Metric::Current => "|IBUS|",
+                    Metric::SignedCurrent => "IBUS",
+                    Metric::Power => "|Power|",
+                    Metric::SignedPower => "Power",
+                    _ => metric.label(),
+                };
+                let label = egui::RichText::new(format!("{name} ({})", metric.unit()))
+                    .color(metric.color(ui.visuals().dark_mode));
+                ui.checkbox(&mut self.visible_channels[slot], label)
+                    .on_hover_text(metric.label());
+            }
+        });
+        let visible: Vec<_> = (0..3).filter(|&i| self.visible_channels[i]).collect();
+        let per_plot = if self.combine_charts { 3 } else { 1 };
+        let count = visible.len().div_ceil(per_plot);
+        let pd_slot = visible
+            .iter()
+            .copied()
+            .find(|&i| self.plot_metrics[i] == Metric::Voltage)
+            .or(visible.first().copied());
+        let separate_track = has_pd && !self.pd_overlay;
         let plot_height =
-            ((ui.available_height() - indices.len() as f32 * 22.0 - 30.0 - if has_pd { 86.0 } else { 0.0 })
-                / indices.len() as f32)
+            ((ui.available_height() - 24.0 - if separate_track { 86.0 } else { 0.0 }) / count.max(1) as f32 - 4.0)
                 .max(80.0);
         self.chart_rects = [None; 3];
         self.pd_track_rect = None;
@@ -498,42 +521,70 @@ impl PowerMonitorApp {
             .id_salt("measurement_charts")
             .auto_shrink([false; 2])
             .show(ui, |ui| {
-                for (position, &index) in indices.iter().enumerate() {
-                    let metric = self.plot_metrics[index];
-                    let title = format!("{} ({})", metric.label(), metric.unit());
-                    ui.colored_label(
-                        metric.color(ui.visuals().dark_mode),
-                        egui::RichText::new(title).strong(),
-                    );
-                    let extent = self.extents[index]
-                        .borrow_mut()
-                        .extent(self.series(), metric, time_range);
+                if visible.is_empty() {
+                    ui.weak("Select a channel to show its chart.");
+                }
+                for (position, channels) in visible.chunks(per_plot).enumerate() {
+                    let index = channels[0];
                     let held = self.measurement_paused
                         || self.time_view.history.is_some()
                         || self.plot_source != PlotSource::Live;
-                    let y = self.vertical_scales[index].range(
-                        metric,
-                        self.plot_scales[index],
-                        extent,
-                        held,
-                        ui.input(|i| i.time),
-                    );
+                    let mut ranges = [[0.0, 1.0]; 3];
+                    for &slot in channels {
+                        let metric = self.plot_metrics[slot];
+                        let extent = self.extents[slot]
+                            .borrow_mut()
+                            .extent(self.series(), metric, time_range);
+                        ranges[slot] = self.vertical_scales[slot].range(
+                            metric,
+                            self.plot_scales[slot],
+                            extent,
+                            held,
+                            ui.input(|i| i.time),
+                        );
+                    }
+                    let y = ranges[index];
+                    let axes = channels
+                        .iter()
+                        .enumerate()
+                        .map(|(n, &slot)| {
+                            let metric = self.plot_metrics[slot];
+                            let range = ranges[slot];
+                            let ratio = (range[1] - range[0]) / (y[1] - y[0]);
+                            egui_plot::AxisHints::new_y()
+                                .placement(if n == 0 {
+                                    egui_plot::HPlacement::Left
+                                } else {
+                                    egui_plot::HPlacement::Right
+                                })
+                                .min_thickness(42.0)
+                                .tick_label_color(metric.color(ui_dark))
+                                .formatter(move |mark, _| {
+                                    format!(
+                                        "{} {}",
+                                        chart_view::format_tick(
+                                            range[0] + (mark.value - y[0]) * ratio,
+                                            mark.step_size * ratio
+                                        ),
+                                        metric.unit()
+                                    )
+                                })
+                        })
+                        .collect();
                     let series = self.series();
-                    let gpu_plots = &self.gpu_plots;
                     let nearest = self.shared_cursor.and_then(|time| series.nearest(time));
-                    let metric_color = metric.color(ui.visuals().dark_mode);
                     let response = Plot::new(("measurement_plot", index))
                         .id(egui::Id::new(("measurement_plot", index)))
                         .label_formatter(|_| None)
                         .height(plot_height)
-                        .show_axes([position + 1 == indices.len() || (has_pd && position == 0), true])
+                        .show_axes([
+                            position + 1 == count
+                                || (separate_track && pd_slot.is_some_and(|slot| channels.contains(&slot))),
+                            true,
+                        ])
                         .show_x(false)
                         .show_y(false)
-                        .custom_y_axes(vec![
-                            egui_plot::AxisHints::new_y()
-                                .formatter(|mark, _| chart_view::format_tick(mark.value, mark.step_size)),
-                        ])
-                        .y_axis_min_width(52.0)
+                        .custom_y_axes(axes)
                         .y_grid_spacer(egui_plot::uniform_grid_spacer(|input| {
                             // Decimal 1/2/5 ticks remain readable in short, stacked plots.
                             let target = input.base_step_size.max(f64::MIN_POSITIVE) * 3.0;
@@ -558,8 +609,17 @@ impl PowerMonitorApp {
                                 [time_range[0], y[0]],
                                 [time_range[1], y[1]],
                             ));
-                            if let Some(gpu_plots) = gpu_plots {
-                                plot_ui.add(GpuPlotItem::new(&gpu_plots[index], series, metric, None, 0.0));
+                            if let Some(gpu_plots) = &self.gpu_plots {
+                                for &slot in channels {
+                                    plot_ui.add(GpuPlotItem::new(
+                                        &gpu_plots[slot],
+                                        series,
+                                        self.plot_metrics[slot],
+                                        None,
+                                        0.0,
+                                        ranges[slot],
+                                    ));
+                                }
                             }
                             if let Some(timeline) = &timeline {
                                 self.draw_markers(plot_ui, timeline, hovered_entry, ui_dark);
@@ -568,12 +628,17 @@ impl PowerMonitorApp {
                                 plot_ui.vline(egui_plot::VLine::new("Time cursor", time).color(egui::Color32::GRAY));
                             }
                             if let Some(sample) = nearest {
-                                let point = series.point(sample, metric);
-                                plot_ui.points(
-                                    egui_plot::Points::new("Sample", vec![[point.x, point.y]])
-                                        .radius(3.5)
-                                        .color(metric_color),
-                                );
+                                for &slot in channels {
+                                    let metric = self.plot_metrics[slot];
+                                    let point = series.point(sample, metric);
+                                    let [lo, hi] = ranges[slot];
+                                    let mapped = y[0] + (point.y - lo) / (hi - lo) * (y[1] - y[0]);
+                                    plot_ui.points(
+                                        egui_plot::Points::new(metric.label(), vec![[point.x, mapped]])
+                                            .radius(3.5)
+                                            .color(metric.color(ui_dark)),
+                                    );
+                                }
                             }
                         });
                     let frame = *response.transform.frame();
@@ -582,19 +647,29 @@ impl PowerMonitorApp {
                     }
                     if let Some(sample) = nearest {
                         response.response.on_hover_ui_at_pointer(|ui| {
-                            ui.monospace(chart_view::timestamp(series.point(sample, metric).x));
-                            for metric in [Metric::Voltage, Metric::SignedCurrent, Metric::SignedPower] {
+                            ui.monospace(chart_view::timestamp(series.point(sample, self.plot_metrics[index]).x));
+                            for &slot in channels {
+                                let metric = self.plot_metrics[slot];
                                 let point = series.point(sample, metric);
                                 ui.monospace(format!("{}: {:.4} {}", metric.label(), point.y, metric.unit()));
                             }
                         });
                     }
-                    self.chart_rects[index] = Some(frame);
-                    if position == 0
+                    for &slot in channels {
+                        self.chart_rects[slot] = Some(frame);
+                    }
+                    if pd_slot.is_some_and(|slot| channels.contains(&slot))
                         && has_pd
                         && let Some(timeline) = &timeline
                     {
-                        self.pd_track(ui, timeline, frame, time_range);
+                        if self.pd_overlay {
+                            let mut overlay =
+                                ui.new_child(egui::UiBuilder::new().id_salt("pd_overlay").max_rect(frame));
+                            overlay.set_clip_rect(frame.intersect(ui.clip_rect()));
+                            self.pd_track(&mut overlay, timeline, frame, time_range);
+                        } else {
+                            self.pd_track(ui, timeline, frame, time_range);
+                        }
                     }
                 }
                 // Tick labels extend below the last plot's frame.

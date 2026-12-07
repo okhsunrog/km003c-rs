@@ -12,7 +12,7 @@ mod request;
 
 use bytes::Bytes;
 use usbpd::protocol_layer::message::Payload;
-use usbpd::protocol_layer::message::data::Data;
+use usbpd::protocol_layer::message::data::{Data, vendor_defined::VdmHeader};
 use usbpd::protocol_layer::message::extended::Extended;
 use usbpd::protocol_layer::message::header::{ControlMessageType, ExtendedMessageType, MessageType};
 
@@ -83,6 +83,10 @@ pub struct PdLogEntry {
     pub sent_by_meter: bool,
     /// What happened, such as `Source_Capabilities` or `Connect`.
     pub title: String,
+    /// Decoded VDM header for matching requests to responses.
+    pub vdm: Option<VdmHeader>,
+    /// Concise identity for graph annotations.
+    pub identity_label: Option<String>,
     /// Header fields of a decoded message: ID and power/data roles.
     pub header: Option<String>,
     /// Detail lines, such as one per PDO or the decoded RDO.
@@ -120,6 +124,8 @@ impl PdLogEntry {
             sent_by_meter: false,
             title: title.into(),
             header: None,
+            vdm: None,
+            identity_label: None,
             details: Vec::new(),
             raw: Bytes::new(),
         }
@@ -193,6 +199,8 @@ impl PdLogger {
 
     fn message_entry(&self, decoded: &DecodedPdMessage) -> PdLogEntry {
         let message = &decoded.message;
+        let mut vdm = None;
+        let mut identity_label = None;
         let (category, details) = match &message.payload {
             Some(Payload::Data(Data::SourceCapabilities(capabilities))) => (
                 PdLogCategory::SourceCaps,
@@ -206,10 +214,17 @@ impl PdLogger {
                 )
             }
             Some(Payload::Data(Data::EprMode(mode))) => (PdLogCategory::Extended, vec![format!("EPR Mode: {mode:?}")]),
-            Some(Payload::Data(Data::VendorDefined((header, vdos)))) => (
-                PdLogCategory::Control,
-                crate::pd_vdm::describe_vdm(decoded.sop, crate::pd_vdm::message_revision(message), *header, vdos),
-            ),
+            Some(Payload::Data(Data::VendorDefined((header, vdos)))) => {
+                vdm = Some(*header);
+                let description = crate::pd_vdm::vdm_description(
+                    decoded.sop,
+                    crate::pd_vdm::message_revision(message),
+                    *header,
+                    vdos,
+                );
+                identity_label = description.1;
+                (PdLogCategory::Control, description.0)
+            }
             Some(Payload::Data(Data::Revision(revision))) => {
                 (PdLogCategory::Control, vec![describe_revision(revision)])
             }
@@ -241,6 +256,8 @@ impl PdLogger {
         PdLogEntry {
             sop: Some(decoded.sop),
             sent_by_meter: decoded.sent_by_meter,
+            vdm,
+            identity_label,
             header: Some(format_header(decoded.sop, &message.header)),
             details,
             ..PdLogEntry::new(

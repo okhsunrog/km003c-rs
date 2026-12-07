@@ -4,6 +4,8 @@ use crate::timeline_view::{EntryFilter, heading, marker_color, short_label};
 use crate::{PowerMonitorApp, readable_color};
 use eframe::egui::{self, Align2, Button, Color32, FontId, Rect, Stroke, Ui, pos2, vec2};
 use km003c_lib::usbpd::PowerRole;
+use km003c_lib::usbpd::protocol_layer::message::data::vendor_defined::{VdmCommand, VdmCommandType, VdmHeader};
+use km003c_lib::usbpd::protocol_layer::message::header::DataMessageType;
 use km003c_lib::usbpd::protocol_layer::message::header::{
     ControlMessageType, ExtendedMessageType, Header, MessageType,
 };
@@ -65,6 +67,39 @@ fn step(entry: &PdLogEntry) -> Step {
     }
 }
 
+fn query(entry: &PdLogEntry) -> bool {
+    matches!(entry.vdm, Some(VdmHeader::Structured(h)) if h.command_type() == VdmCommandType::InitiatorREQ && h.command() != VdmCommand::Attention)
+        || entry.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
+}
+
+// SOP is checked by the caller. Bit 8 identifies the sending port role on
+// SOP and distinguishes the cable plug from the port on SOP′/SOP″.
+fn answers(request: &PdLogEntry, reply: &PdLogEntry) -> bool {
+    let role = |e: &PdLogEntry| {
+        Header::from_bytes(e.raw.get(..2)?)
+            .ok()
+            .map(|h| matches!(h.port_power_role(), PowerRole::Source))
+    };
+    if !matches!((role(request), role(reply)), (Some(a), Some(b)) if a != b) {
+        return false;
+    }
+    if reply.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::NotSupported)) {
+        return true;
+    }
+    match (request.vdm, reply.vdm) {
+        (Some(VdmHeader::Structured(a)), Some(VdmHeader::Structured(b))) => {
+            b.command_type() != VdmCommandType::InitiatorREQ
+                && a.command() == b.command()
+                && a.standard_or_vid() == b.standard_or_vid()
+                && a.object_position() == b.object_position()
+        }
+        _ => {
+            request.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
+                && reply.kind == PdLogKind::Message(MessageType::Data(DataMessageType::SinkCapabilities))
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Item {
     first: usize,
@@ -74,10 +109,42 @@ struct Item {
 }
 
 impl Item {
+    fn track_label(self, t: &Timeline, packets: bool, overlay: bool) -> String {
+        let label = self.label(t, packets);
+        let entry = &t.pd_entries()[self.first].value;
+        if let Some(sop) = entry.sop {
+            if !sop.is_port() {
+                return format!("{sop} · {label}");
+            }
+            if packets && overlay {
+                return format!("{} · {label}", sender(entry).name());
+            }
+        }
+        label
+    }
+
     fn label(self, t: &Timeline, packets: bool) -> String {
         let entries = t.pd_entries();
         let Some(request) = self.request.filter(|_| !packets) else {
-            return entries[self.first].value.title.clone();
+            let first = &entries[self.first].value;
+            let last = &entries[self.last].value;
+            if self.first != self.last && query(first) {
+                let request = match first.vdm {
+                    Some(VdmHeader::Structured(h)) => km003c_lib::pd_vdm::command_name(h.command()),
+                    _ => first.title.clone(),
+                };
+                let answer = match last.vdm {
+                    Some(VdmHeader::Structured(h)) => km003c_lib::pd_vdm::command_type_name(h.command_type()),
+                    _ => &last.title,
+                };
+                let mut label = format!("{request} › {answer}");
+                if let Some(identity) = &last.identity_label {
+                    label.push('\n');
+                    label.push_str(identity);
+                }
+                return label;
+            }
+            return short_label(first);
         };
         let mut members = vec![self.first, request, self.accepted.unwrap_or(self.last), self.last];
         members.dedup();
@@ -117,10 +184,39 @@ fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) -> V
     let entries = t.pd_entries();
     let mut result: Vec<Item> = Vec::new();
     let mut pending: Option<usize> = None;
+    // One outstanding discovery or Get_Sink_Cap per addressed partner.
+    let mut queries: [Option<usize>; 3] = [None; 3];
     for i in t.pd_entries_in(&(start.saturating_sub(pad)..=end.saturating_add(pad))) {
         let entry = &entries[i].value;
         if !filter.keeps(entry) || (!packets && entry.is_good_crc()) {
             continue;
+        }
+        if !packets {
+            if let Some(slot) = entry.sop.and_then(|sop| queries.get_mut(usize::from(sop.index()))) {
+                if let Some(index) = slot.take() {
+                    let item = &mut result[index];
+                    let prev = &entries[item.first];
+                    // Bound inference in a partial capture (sender response timers are tens of ms).
+                    let timeout_ms = match prev.value.vdm {
+                        Some(VdmHeader::Structured(h))
+                            if matches!(h.command(), VdmCommand::EnterMode | VdmCommand::ExitMode) =>
+                        {
+                            50
+                        }
+                        Some(_) => 30,
+                        None => 33,
+                    };
+                    if entries[i].time_ms.abs_diff(prev.time_ms) <= timeout_ms && answers(&prev.value, entry) {
+                        item.last = i;
+                        continue;
+                    }
+                }
+                if query(entry) {
+                    *slot = Some(result.len());
+                }
+            } else if entry.sop.is_none() && entry.category != PdLogCategory::Diagnostic {
+                queries.fill(None);
+            }
         }
         let current = step(entry);
         if let Some(index) = pending {
@@ -165,9 +261,18 @@ struct Chip {
     marks: Vec<[f32; 2]>,
 }
 
+impl Chip {
+    fn group(&mut self, item: Item) {
+        self.items.push(item);
+        // The count replaces the caption. Release its space for later events.
+        self.width = self.width.min(100.0);
+    }
+}
+
 #[derive(PartialEq)]
 struct LayoutKey {
     packets: bool,
+    overlay: bool,
     filter: EntryFilter,
     first_pd: u64,
     count: usize,
@@ -193,7 +298,7 @@ impl TrackLayout {
             )
         };
         let visible = items(t, key.range, key.packets, key.filter);
-        let lanes = if key.packets {
+        let lanes = if key.packets && !key.overlay {
             &[Lane::Source, Lane::Sink, Lane::Other][..]
         } else {
             &[Lane::Exchange][..]
@@ -205,7 +310,7 @@ impl TrackLayout {
             let mut chips: Vec<Chip> = Vec::new();
             let mut tails: [Option<usize>; 2] = [None; 2];
             for &item in &visible {
-                if key.packets && sender(&t.pd_entries()[item.first].value) != lane {
+                if lane != Lane::Exchange && sender(&t.pd_entries()[item.first].value) != lane {
                     continue;
                 }
                 let anchor = x(item.first);
@@ -214,15 +319,15 @@ impl TrackLayout {
                         .iter()
                         .all(|&i| anchor < chips[i].left + chips[i].width + 4.0)
                 {
-                    chips[bottom].items.push(item);
+                    chips[bottom].group(item);
                     continue;
                 }
-                let label = item.label(t, key.packets);
+                let label = item.track_label(t, key.packets, key.overlay);
                 let size = ui
                     .painter()
                     .layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE)
                     .size();
-                let width = (size.x + 18.0).min(frame.width()).max(1.0);
+                let width = (size.x + 18.0).clamp(1.0, frame.width().clamp(1.0, 380.0));
                 let left = anchor.min(frame.right() - width);
                 let row = (0..2).find(|&r| tails[r].is_none_or(|i| chips[i].left + chips[i].width + 4.0 <= left));
                 if let Some(row) = row {
@@ -235,7 +340,7 @@ impl TrackLayout {
                         marks: Vec::new(),
                     });
                 } else {
-                    chips[tails[1].unwrap()].items.push(item);
+                    chips[tails[1].unwrap()].group(item);
                 }
             }
             if lane == Lane::Other && chips.is_empty() {
@@ -277,6 +382,7 @@ impl PowerMonitorApp {
     pub(crate) fn pd_track(&mut self, ui: &mut Ui, t: &Timeline, frame: Rect, range: [f64; 2]) {
         let key = LayoutKey {
             packets: self.pd_packets,
+            overlay: self.pd_overlay,
             filter: self.entry_filter(),
             first_pd: t.first_pd_number(),
             count: t.pd_entries().len(),
@@ -291,7 +397,11 @@ impl PowerMonitorApp {
         }
         let mut clicked = None;
         for (lane, chips) in &self.track_layout.as_ref().unwrap().lanes {
-            let h = if *lane == Lane::Exchange && chips.iter().any(|chip| chip.items[0].request.is_some()) {
+            let h = if !self.pd_packets
+                && chips.iter().any(|chip| {
+                    let item = chip.items[0];
+                    item.request.is_some() || t.pd_entries()[item.last].value.identity_label.is_some()
+                }) {
                 38.0
             } else {
                 23.0
@@ -321,7 +431,7 @@ impl PowerMonitorApp {
                 bounds.top() + 2.0,
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
-            if chips.is_empty() && *lane == Lane::Exchange {
+            if chips.is_empty() && *lane == Lane::Exchange && !self.pd_overlay {
                 ui.painter().text(
                     pos2(frame.left() + 4.0, bounds.center().y),
                     Align2::LEFT_CENTER,
@@ -335,16 +445,23 @@ impl PowerMonitorApp {
                 let entry = &t.pd_entries()[item.first];
                 let color = readable_color(ui, marker_color(&t.pd_entries()[item.last].value));
                 let top = bounds.top() + 6.0 + h * chip.row as f32;
-                let rect = Rect::from_min_size(pos2(chip.left, top), vec2(chip.width, h - 2.0));
+                let height = if chip.items.len() > 1 { 21.0 } else { h - 2.0 };
+                let rect = Rect::from_min_size(pos2(chip.left, top), vec2(chip.width, height));
                 for &[from, to] in &chip.marks {
                     ui.painter()
                         .hline(from..=to, bounds.top() + 2.0, Stroke::new(2.0, color));
                     ui.painter().circle_filled(pos2(from, bounds.top() + 2.0), 2.0, color);
                 }
-                let label = item.label(t, self.pd_packets);
+                let label = item.track_label(t, self.pd_packets, self.pd_overlay);
                 let grouped = chip.items.len() > 1;
-                let caption = if grouped {
-                    format!("+{} · {label}", chip.items.len() - 1)
+                let caption = if grouped && chip.width < 80.0 {
+                    format!("×{}", chip.items.len())
+                } else if grouped {
+                    format!(
+                        "{} {}",
+                        chip.items.len(),
+                        if self.pd_packets { "packets" } else { "exchanges" }
+                    )
                 } else {
                     label
                 };
@@ -378,7 +495,9 @@ impl PowerMonitorApp {
                                 |ui, rows| {
                                     for &mark in &chip.items[rows] {
                                         let time = t.seconds(t.pd_entries()[mark.first].time_ms);
-                                        let label = mark.label(t, self.pd_packets).replace('\n', " · ");
+                                        let label = mark
+                                            .track_label(t, self.pd_packets, self.pd_overlay)
+                                            .replace('\n', " · ");
                                         if ui.button(format!("{time:.3} s  {label}")).clicked() {
                                             clicked = Some(mark);
                                             ui.close();
@@ -392,7 +511,7 @@ impl PowerMonitorApp {
                 }
                 response.on_hover_ui(|ui| {
                     ui.strong(heading(t.seconds(entry.time_ms), &entry.value));
-                    ui.label(short_label(&t.pd_entries()[item.request.unwrap_or(item.first)].value));
+                    ui.label(item.track_label(t, self.pd_packets, self.pd_overlay));
                     ui.weak(if grouped {
                         "Choose an event"
                     } else if self.pd_packets {
@@ -454,6 +573,68 @@ mod tests {
         assert!(overview[0].label(&t, false).contains("no reply seen"));
         assert!(overview[2].label(&t, false).starts_with("Request › Accept › PS_RDY"));
         assert!(sender(&t.pd_entries()[1].value) == Lane::Other);
+    }
+
+    #[test]
+    fn discovery_tracks_the_address_sender_and_command() {
+        use km003c_lib::{DeviceTime, PdEvent, PdEventData, runtime::Instant};
+        let frames = [
+            (0, Sop::SopPrime, "8f1001a000ff"), // Query the cable
+            (1, Sop::Sop, "8f1002a000ff"),      // Query the charger's SVIDs
+            (2, Sop::Sop, "a105"),              // GoodCRC
+            (3, Sop::SopPrime, "8f5141a000ff3e16001800010000b602e90c41480800"),
+            (4, Sop::Sop, "b005"), // Charger: Not_Supported
+            (6, Sop::Sop, "8800"), // Get_Sink_Cap
+            (7, Sop::Sop, "b005"),
+            (8, Sop::Sop, "8f1001a000ff"), // Mismatched command in ACK
+            (9, Sop::Sop, "af1142a000ff"),
+            (10, Sop::Sop, "8800"),
+            (11, Sop::Sop, "9000"), // Same sender
+            (12, Sop::Sop, "8800"),
+            (100, Sop::Sop, "b005"), // Too late to infer a reply
+        ];
+        let mut t = Timeline::default();
+        let events = frames.map(|(ms, sop, hex)| PdEvent {
+            timestamp: DeviceTime::from_millis(ms),
+            sent_by_meter: false,
+            data: PdEventData::PdMessage {
+                sop,
+                wire_data: hex::decode(hex).unwrap().into(),
+            },
+        });
+        t.push_pd_events(&events, Instant::now());
+        let filter = EntryFilter {
+            good_crc: false,
+            diagnostics: false,
+        };
+        let exchanges = items(&t, [0., 0.2], false, filter);
+        assert_eq!(
+            exchanges.iter().map(|i| (i.first, i.last)).collect::<Vec<_>>(),
+            [
+                (0, 3),
+                (1, 4),
+                (5, 6),
+                (7, 7),
+                (8, 8),
+                (9, 9),
+                (10, 10),
+                (11, 11),
+                (12, 12)
+            ]
+        );
+        assert!(
+            exchanges[0]
+                .label(&t, false)
+                .starts_with("Discover Identity › ACK\nPassive cable")
+        );
+        assert_eq!(exchanges[1].label(&t, false), "Discover SVIDs › Not_Supported");
+        assert_eq!(exchanges[2].label(&t, false), "Get_Sink_Cap › Not_Supported");
+        let packets = items(&t, [0., 0.2], true, filter);
+        assert!(
+            packets[2]
+                .label(&t, true)
+                .contains("Discover Identity ACK · Passive cable")
+        );
     }
 
     #[test]

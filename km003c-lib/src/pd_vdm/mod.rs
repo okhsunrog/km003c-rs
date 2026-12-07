@@ -91,8 +91,19 @@ pub fn discover_identity_from_wire(sop: Sop, wire_data: &[u8]) -> Option<Discove
 /// Detail lines for a vendor defined message seen on `sop`: the VDM header,
 /// then the identity for a Discover Identity ACK or the raw VDOs otherwise.
 pub fn describe_vdm(sop: Sop, revision: SpecificationRevision, header: VdmHeader, vdos: &[u32]) -> Vec<String> {
+    vdm_description(sop, revision, header, vdos).0
+}
+
+pub(crate) fn vdm_description(
+    sop: Sop,
+    revision: SpecificationRevision,
+    header: VdmHeader,
+    vdos: &[u32],
+) -> (Vec<String>, Option<String>) {
+    let mut identity = None;
     let mut lines = vec![describe_header(header)];
     if let Some(ack) = discover_identity(sop, revision, header, vdos) {
+        identity = Some(identity::identity_label(&ack));
         lines.extend(describe_identity(&ack));
     } else if let Ok(ack) = DiscoverSvidsAck::parse(header, vdos) {
         lines.push(describe_svids(&ack));
@@ -103,7 +114,7 @@ pub fn describe_vdm(sop: Sop, revision: SpecificationRevision, header: VdmHeader
     } else if !vdos.is_empty() {
         lines.push(format!("VDOs: {}", hex_words(vdos)));
     }
-    lines
+    (lines, identity)
 }
 
 /// The name of a well-known SVID.
@@ -196,7 +207,7 @@ pub fn command_name(command: VdmCommand) -> String {
     }
 }
 
-fn command_type_name(command_type: VdmCommandType) -> &'static str {
+pub fn command_type_name(command_type: VdmCommandType) -> &'static str {
     match command_type {
         VdmCommandType::InitiatorREQ => "REQ",
         VdmCommandType::ResponderACK => "ACK",

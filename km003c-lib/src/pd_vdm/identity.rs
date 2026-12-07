@@ -2,6 +2,27 @@
 
 use super::*;
 
+pub(super) fn identity_label(ack: &DiscoverIdentityAck) -> String {
+    let vid = ack.id_header.usb_vendor_id();
+    let mut label = product_type_name(ack);
+    if let ProductTypeVdos::PassiveCable(cable) = ack.product_type_vdos {
+        label.push_str(&format!(
+            " · {} · {} · {}",
+            current_name(cable.vbus_current()),
+            voltage_name(cable.max_vbus_voltage()),
+            usb_speed_name(cable.usb_highest_speed())
+        ));
+        if cable.epr_capable() {
+            label.push_str(" · EPR");
+        }
+    }
+    label.push_str(&format!(" · {vid:04X}:{:04X}", ack.product.usb_product_id()));
+    if let Some(name) = vendor_name(vid) {
+        label.push_str(&format!(" ({name})"));
+    }
+    label
+}
+
 /// Detail lines for a Discover Identity ACK: who answered, then one line per
 /// product type VDO.
 pub fn describe_identity(ack: &DiscoverIdentityAck) -> Vec<String> {

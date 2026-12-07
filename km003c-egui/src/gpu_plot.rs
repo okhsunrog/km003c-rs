@@ -380,6 +380,7 @@ pub struct GpuPlotItem<'a> {
     metric: Metric,
     min_time: Option<f64>,
     hover_radius: f32,
+    y_range: [f64; 2],
     base: PlotItemBase,
 }
 
@@ -390,6 +391,7 @@ impl<'a> GpuPlotItem<'a> {
         metric: Metric,
         min_time: Option<f64>,
         hover_radius: f32,
+        y_range: [f64; 2],
     ) -> Self {
         gpu.borrow_mut().sync_source(series, metric);
         Self {
@@ -398,18 +400,28 @@ impl<'a> GpuPlotItem<'a> {
             metric,
             min_time,
             hover_radius,
+            y_range,
             base: PlotItemBase::new(metric.label().to_string()),
         }
+    }
+    fn channel_transform(&self, transform: &PlotTransform) -> PlotTransform {
+        let bounds = transform.bounds();
+        PlotTransform::new(
+            *transform.frame(),
+            PlotBounds::from_min_max([bounds.min()[0], self.y_range[0]], [bounds.max()[0], self.y_range[1]]),
+            false,
+        )
     }
 }
 
 impl PlotItem for GpuPlotItem<'_> {
     fn shapes(&self, ui: &egui::Ui, transform: &PlotTransform, shapes: &mut Vec<egui::Shape>) {
+        let transform = self.channel_transform(transform);
         match self.gpu.borrow_mut().render(
             self.series,
             self.metric,
             self.min_time,
-            transform,
+            &transform,
             ui.ctx().pixels_per_point(),
             self.metric.color(ui.visuals().dark_mode),
         ) {
@@ -455,6 +467,7 @@ impl PlotItem for GpuPlotItem<'_> {
     }
 
     fn find_closest(&self, point: egui::Pos2, transform: &PlotTransform) -> Option<ClosestElem> {
+        let transform = self.channel_transform(transform);
         let left = transform
             .value_from_position(point - egui::vec2(self.hover_radius, 0.0))
             .x;
@@ -489,7 +502,9 @@ impl PlotItem for GpuPlotItem<'_> {
         formatter: Option<&LabelFormatterFn<'_>>,
     ) {
         let point = self.series.point(elem.index, self.metric);
-        Points::new(self.name(), vec![[point.x, point.y]]).on_hover(
+        let pixel = self.channel_transform(plot.transform).position_from_point(&point);
+        let plotted = plot.transform.value_from_position(pixel);
+        Points::new(self.name(), vec![[plotted.x, plotted.y]]).on_hover(
             response,
             ClosestElem {
                 index: 0,

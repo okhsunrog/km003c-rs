@@ -81,6 +81,9 @@ pub struct Preferences {
     pub time_window_seconds: Option<f64>,
     /// The quantity each of the three plots shows.
     pub plot_metrics: [Metric; 3],
+    pub combine_charts: bool,
+    pub visible_channels: [bool; 3],
+    pub pd_overlay: bool,
     pub plot_scales: [PlotScaleSettings; 3],
     /// USB serial of the browser's last selected, previously permitted meter.
     pub last_device_serial: Option<String>,
@@ -100,6 +103,9 @@ impl Default for Preferences {
             ui_scale: 1.5,
             sample_rate: SampleRate::Sps50,
             time_window_seconds: Some(30.0),
+            combine_charts: true,
+            visible_channels: [true, true, false],
+            pd_overlay: true,
             plot_metrics: [Metric::Voltage, Metric::Current, Metric::Power],
             plot_scales: [PlotScaleSettings::default(); 3],
             last_device_serial: None,
@@ -199,6 +205,7 @@ mod tests {
             pd_hide_good_crc: false,
             theme: AppearanceTheme::Light,
             ui_scale: 1.25,
+            ..Preferences::default()
         };
 
         preferences.save(&path).unwrap();

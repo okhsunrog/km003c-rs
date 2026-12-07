@@ -78,10 +78,12 @@ pub(crate) fn category_color(category: PdLogCategory) -> Color32 {
 /// A marker's colour: Accept and PS_RDY green, Reject and Wait red, the rest
 /// by category.
 pub(crate) fn marker_color(entry: &PdLogEntry) -> Color32 {
-    use ControlMessageType::{Accept, PsRdy, Reject, Wait};
+    use ControlMessageType::{Accept, NotSupported, PsRdy, Reject, Wait};
     match entry.kind {
         PdLogKind::Message(MessageType::Control(Accept | PsRdy)) => Color32::from_rgb(80, 200, 120),
         PdLogKind::Message(MessageType::Control(Reject | Wait)) => Color32::from_rgb(255, 80, 80),
+        PdLogKind::Message(MessageType::Control(NotSupported)) => Color32::from_rgb(245, 165, 85),
+        _ if entry.vdm.is_some() => Color32::from_rgb(112, 194, 225),
         _ => category_color(entry.category),
     }
 }
@@ -89,6 +91,22 @@ pub(crate) fn marker_color(entry: &PdLogEntry) -> Color32 {
 /// A short label for a marker or a row: the message name, and the RDO for
 /// a Request.
 pub(crate) fn short_label(entry: &PdLogEntry) -> String {
+    if let Some(header) = entry.vdm {
+        use km003c_lib::usbpd::protocol_layer::message::data::vendor_defined::VdmHeader;
+        let mut label = match header {
+            VdmHeader::Structured(h) => format!(
+                "{} {}",
+                km003c_lib::pd_vdm::command_name(h.command()),
+                km003c_lib::pd_vdm::command_type_name(h.command_type())
+            ),
+            VdmHeader::Unstructured(h) => format!("VDM · VID {:04X}", h.standard_or_vid()),
+        };
+        if let Some(identity) = &entry.identity_label {
+            label.push_str(" · ");
+            label.push_str(identity);
+        }
+        return label;
+    }
     match entry.details.first() {
         Some(detail) if detail.starts_with("RDO: ") => format!("{} {}", entry.title, &detail[5..]),
         _ => entry.title.clone(),
