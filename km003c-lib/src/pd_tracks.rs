@@ -324,6 +324,7 @@ pub struct PacketStairs {
     filter: EntryFilter,
     // (ordinal among visible members, total visible members) by timeline index.
     positions: Vec<(usize, usize)>,
+    unsupported_requests: std::collections::BTreeMap<usize, usize>,
 }
 
 impl PacketStairs {
@@ -332,6 +333,7 @@ impl PacketStairs {
         let t = &timeline;
         let entries = t.pd_entries();
         let mut positions = vec![(0, 0); entries.len()];
+        let mut unsupported_requests = std::collections::BTreeMap::new();
         if let (Some(first), Some(last)) = (entries.front(), entries.back()) {
             let range = [t.seconds(first.time_ms), t.seconds(last.time_ms)];
             let mut exchanges = items(t, range, false, filter)
@@ -357,6 +359,12 @@ impl PacketStairs {
                     Self::finish(&mut positions, &mut run);
                     exchange_end = None;
                 }
+                if let Some(item) = starts
+                    && entries[item.last].value.kind
+                        == PdLogKind::Message(MessageType::Control(ControlMessageType::NotSupported))
+                {
+                    unsupported_requests.insert(item.last, item.request.unwrap_or(item.first));
+                }
                 if let Some(last) = starts.map(|item| item.last).or(follows_cable.then_some(i)) {
                     exchange_end = Some(exchange_end.map_or(last, |end| end.max(last)));
                 }
@@ -369,6 +377,7 @@ impl PacketStairs {
             timeline,
             filter,
             positions,
+            unsupported_requests,
         }
     }
 
@@ -381,6 +390,11 @@ impl PacketStairs {
 
     pub fn timeline(&self) -> &Timeline {
         &self.timeline
+    }
+
+    /// Recorded request correlated with this Not_Supported reply, if known.
+    pub fn unsupported_request(&self, reply: usize) -> Option<usize> {
+        self.unsupported_requests.get(&reply).copied()
     }
 
     /// Compute visible groups. Row order is independent of zoom and pan.

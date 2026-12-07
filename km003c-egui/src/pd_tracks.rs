@@ -546,6 +546,11 @@ mod tests {
         );
         assert_eq!(exchanges[1].label(&t, false), "Discover SVIDs › Not_Supported");
         assert_eq!(exchanges[2].label(&t, false), "Get_Sink_Cap › Not_Supported");
+        let stairs = km003c_lib::pd_tracks::PacketStairs::new(t.clone(), filter);
+        assert_eq!(stairs.unsupported_request(4), Some(1));
+        assert_eq!(stairs.unsupported_request(6), Some(5));
+        assert_eq!(stairs.unsupported_request(10), None); // same sender
+        assert_eq!(stairs.unsupported_request(12), None); // late reply
         let packets = items(&t, [0., 0.2], true, filter);
         assert!(
             packets[2]

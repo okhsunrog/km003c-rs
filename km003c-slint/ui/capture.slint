@@ -3,11 +3,29 @@ import { FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
 
 import { Icons } from "../material/ui/icons/icons.slint";
 
+export enum PacketOrigin { neutral, source, sink, cable }
+
+global PacketColors {
+    out property <bool> dark: Palette.background.to-hsv().value < 0.5;
+    pure public function accent(origin: PacketOrigin) -> color {
+        if origin == PacketOrigin.source { return self.dark ? #75b9ef : #2875ab; }
+        if origin == PacketOrigin.sink { return self.dark ? #eda766 : #a25a23; }
+        if origin == PacketOrigin.cable { return self.dark ? #b6aacf : #77658f; }
+        return self.dark ? #a5a8ac : #696c70;
+    }
+    pure public function fill(origin: PacketOrigin) -> color {
+        if origin == PacketOrigin.source { return self.dark ? #273c50 : #d3e5f1; }
+        if origin == PacketOrigin.sink { return self.dark ? #49382b : #f3e1d2; }
+        if origin == PacketOrigin.cable { return self.dark ? #393445 : #eae3ef; }
+        return self.dark ? #353638 : #e6e7e8;
+    }
+}
+
 export struct PacketMark {
     caption: string, row: int, left: float, right: float,
-    last-x: float, sender: int, selected: bool,
+    last-x: float, origin: PacketOrigin, selected: bool,
 }
-export struct CapturePacket { index: int, time: string, sop: string, label: string, detail: string }
+export struct CapturePacket { index: int, time: string, sop: string, label: string, detail: string, origin: PacketOrigin }
 
 export global CaptureView {
     in property <string> name;
@@ -92,8 +110,8 @@ component PacketRow inherits Rectangle {
     accessible-label: root.data.time + " " + root.data.sop + " " + root.data.label;
     accessible-item-selected: root.selected;
     accessible-action-default => { CaptureView.inspect(root.data.index); }
-    if root.selected: Rectangle {
-        x: 0; y: 4px; width: 2px; height: 26px; background: MaterialPalette.primary;
+    Rectangle {
+        x: 0; y: 4px; width: 2px; height: 26px; background: PacketColors.accent(root.data.origin);
     }
     summary := FocusScope {
         x: 0; y: 0; width: parent.width - 32px; height: 34px;
@@ -130,7 +148,6 @@ export component CapturePage inherits FocusScope {
     in property <color> voltage-color;
     in property <color> current-color;
     in property <bool> gpu-available: true;
-    private property <bool> dark: Palette.background.to-hsv().value < 0.5;
     init => { root.focus(); }
     capture-key-pressed(e) => {
         if e.text == Key.Escape && CaptureView.selected-row >= 0 {
@@ -192,7 +209,7 @@ export component CapturePage inherits FocusScope {
                     width: max(1px, parent.width - 90px);
                     height: max(1px, parent.height - 35px);
                     clip: true;
-                    background: root.dark ? #161b20 : #fafbfc;
+                    background: PacketColors.dark ? #161b20 : #fafbfc;
                     changed width => { CaptureView.resize(self.width / 1px, self.height / 1px); }
                     changed height => { CaptureView.resize(self.width / 1px, self.height / 1px); }
                     init => { CaptureView.resize(self.width / 1px, self.height / 1px); }
@@ -249,11 +266,8 @@ export component CapturePage inherits FocusScope {
                             }
                             chip := Rectangle {
                                 property <length> gap: clamp(parent.width - 2px, 0px, 3px);
-                                property <color> accent: m.sender == 1 ? (root.dark ? #75b9ef : #2875ab)
-                                    : m.sender == 2 ? (root.dark ? #eda766 : #a25a23)
-                                    : (root.dark ? #b6aacf : #77658f);
-                                property <color> fill: m.sender == 1 ? (root.dark ? #273c50 : #d3e5f1)
-                                    : m.sender == 2 ? (root.dark ? #49382b : #f3e1d2) : MaterialPalette.surface_container_high;
+                                property <color> accent: PacketColors.accent(m.origin);
+                                property <color> fill: PacketColors.fill(m.origin);
                                 width: max(0px, min(natural.preferred-width + 12px, parent.width - self.gap));
                                 x: 0px;
                                 y: 2px; height: 18px;

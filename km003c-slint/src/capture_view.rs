@@ -9,13 +9,39 @@ use std::time::Instant;
 
 use km003c_lib::capture::Capture;
 use km003c_lib::pd_log::format_hex;
-use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, short_label};
+use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, sender, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
-use km003c_lib::{Metric, Timeline};
+use km003c_lib::{Metric, PdLogEntry, Sop, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, CAPACITY, CapturePacket, CaptureView, PacketMark};
+use crate::{App, CAPACITY, CapturePacket, CaptureView, PacketMark, PacketOrigin};
+
+impl PacketOrigin {
+    fn of(entry: &PdLogEntry) -> Self {
+        if matches!(entry.sop, Some(Sop::SopPrime | Sop::SopDoublePrime)) {
+            return Self::Cable;
+        }
+        match sender(entry) {
+            Lane::Source => Self::Source,
+            Lane::Sink => Self::Sink,
+            _ => Self::Neutral,
+        }
+    }
+
+    fn of_group(timeline: &Timeline, group: &Group) -> Self {
+        let mut origins = group
+            .items
+            .iter()
+            .map(|item| Self::of(&timeline.pd_entries()[item.first].value));
+        let first = origins.next().unwrap_or(Self::Neutral);
+        if origins.all(|origin| origin == first) {
+            first
+        } else {
+            Self::Neutral
+        }
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -193,13 +219,19 @@ impl Model for PacketList {
         let index = *self.indices.borrow().get(row)?;
         let t = self.doc.stairs.timeline();
         let packet = &t.pd_entries()[index];
+        let request = self.doc.stairs.unsupported_request(index);
         Some(CapturePacket {
             index: index as i32,
+            origin: PacketOrigin::of(&packet.value),
             time: format!("{:.3} s", t.seconds(packet.time_ms)).into(),
             sop: packet.value.sop.map(|s| s.to_string()).unwrap_or_default().into(),
-            label: short_label(&packet.value).into(),
+            label: match request {
+                Some(i) => format!("{} · {}", packet.value.title, short_label(&t.pd_entries()[i].value)),
+                None => short_label(&packet.value),
+            }
+            .into(),
             detail: if self.expanded.borrow().contains(&index) {
-                packet_detail(t, index).into()
+                packet_detail(t, index, request).into()
             } else {
                 Default::default()
             },
@@ -207,9 +239,18 @@ impl Model for PacketList {
     }
 }
 
-fn packet_detail(timeline: &Timeline, index: usize) -> String {
+fn packet_detail(timeline: &Timeline, index: usize, request: Option<usize>) -> String {
     let packet = &timeline.pd_entries()[index];
     let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
+    if let Some(request) = request {
+        let request = &timeline.pd_entries()[request];
+        lines.push(format!(
+            "In response to {} at {:.3} s (+{} ms)",
+            short_label(&request.value),
+            timeline.seconds(request.time_ms),
+            packet.time_ms - request.time_ms
+        ));
+    }
     lines.extend(packet.value.details.iter().cloned());
     if !packet.value.details.is_empty() && (!packet.value.raw.is_empty() || !timeline.samples().is_empty()) {
         lines.push(String::new());
@@ -291,11 +332,7 @@ impl Viewer {
                     selected: self
                         .selected
                         .is_some_and(|i| group.items.iter().any(|item| item.first == i)),
-                    sender: match group.sender {
-                        Lane::Source => 1,
-                        Lane::Sink => 2,
-                        _ => 0,
-                    },
+                    origin: PacketOrigin::of_group(timeline, &group),
                 });
                 self.marks.push(group);
             }
