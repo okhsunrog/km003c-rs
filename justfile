@@ -81,3 +81,23 @@ web-check:
 # Requires matching wasm-bindgen-test-runner and a Chrome/Firefox WebDriver.
 web-test:
     CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_recording --locked
+
+# Start a throwaway Postgres 17 container for the km003c-share tests, on
+# 127.0.0.1:54329; `just share-db-stop` removes it.
+share-db:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if ! docker container inspect km003c-share-postgres >/dev/null 2>&1; then
+        docker run -d --rm --name km003c-share-postgres -e POSTGRES_PASSWORD=km003c \
+            -p 127.0.0.1:54329:5432 postgres:17 >/dev/null
+    fi
+    until docker exec km003c-share-postgres pg_isready -U postgres -q; do sleep 0.5; done
+    echo "DATABASE_URL=postgres://postgres:km003c@127.0.0.1:54329/postgres"
+
+# Stop the km003c-share test database.
+share-db-stop:
+    docker stop km003c-share-postgres
+
+# Run the km003c-share tests, including those that need Postgres.
+share-test: share-db
+    DATABASE_URL=postgres://postgres:km003c@127.0.0.1:54329/postgres cargo test -p km003c-share --all-targets --locked

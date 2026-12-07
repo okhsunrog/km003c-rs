@@ -110,6 +110,39 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --exclude km003c-slint --exclude slint-realtime-plot --all-targets --all-features --locked
 
+  share-postgres:
+    name: km003c-share with Postgres
+    runs-on: ubuntu-latest
+    # The API tests create a database per test on this server; in the other
+    # jobs, without DATABASE_URL, they pass without running.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: km003c
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://postgres:km003c@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.99.1
+      - name: Remove the runner's unused stable toolchain
+        shell: bash
+        run: rustup toolchain uninstall stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: share
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p km003c-share --all-targets --locked
+
   msrv:
     name: Rust 1.99.1 compatibility
     env:
