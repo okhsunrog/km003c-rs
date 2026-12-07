@@ -197,6 +197,7 @@ struct PowerMonitorApp {
     pd_overlay: bool,
     chart_clip: egui::Rect,
     pd_track_rect: Option<egui::Rect>,
+    zoom_focus: Option<chart_view::ZoomFocus>,
     track_layout: Option<pd_tracks::TrackLayout>,
     /// Is streaming active
     streaming: bool,
@@ -347,6 +348,7 @@ impl PowerMonitorApp {
             pd_overlay: preferences.pd_overlay,
             chart_clip: egui::Rect::NOTHING,
             pd_track_rect: None,
+            zoom_focus: None,
             track_layout: None,
             streaming: false,
             current_rate: rate,
@@ -539,6 +541,7 @@ impl PowerMonitorApp {
     fn reset_view(&mut self) {
         self.extents = Default::default();
         self.track_layout = None;
+        self.zoom_focus = None;
         self.pd_track_rect = None;
         self.chart_clip = egui::Rect::NOTHING;
         self.time_view.live();

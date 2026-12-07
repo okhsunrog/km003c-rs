@@ -2,7 +2,7 @@
 
 use crate::timeline_view::{EntryFilter, heading, marker_color, short_label};
 use crate::{PowerMonitorApp, readable_color};
-use eframe::egui::{self, Align2, Button, Color32, FontId, Rect, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Rect, Stroke, Ui, pos2, vec2};
 use km003c_lib::usbpd::PowerRole;
 use km003c_lib::usbpd::protocol_layer::message::data::vendor_defined::{VdmCommand, VdmCommandType, VdmHeader};
 use km003c_lib::usbpd::protocol_layer::message::header::DataMessageType;
@@ -109,16 +109,11 @@ struct Item {
 }
 
 impl Item {
-    fn track_label(self, t: &Timeline, packets: bool, overlay: bool) -> String {
+    fn track_label(self, t: &Timeline, packets: bool) -> String {
         let label = self.label(t, packets);
         let entry = &t.pd_entries()[self.first].value;
-        if let Some(sop) = entry.sop {
-            if !sop.is_port() {
-                return format!("{sop} · {label}");
-            }
-            if packets && overlay {
-                return format!("{} · {label}", sender(entry).name());
-            }
+        if let Some(sop) = entry.sop.filter(|sop| !sop.is_port()) {
+            return format!("{sop} · {label}");
         }
         label
     }
@@ -254,25 +249,137 @@ fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) -> V
 }
 
 struct Chip {
-    left: f32,
-    width: f32,
-    row: usize,
+    bucket: u64,
     items: Vec<Item>,
-    marks: Vec<[f32; 2]>,
+    anchor_time: f64,
+    span: [f64; 2],
+    caption: String,
+    galley: Option<std::sync::Arc<egui::Galley>>,
+    sender: Lane,
+    horizontal: egui::Rangef,
+    hit_rect: Rect,
 }
 
 impl Chip {
-    fn group(&mut self, item: Item) {
-        self.items.push(item);
-        // The count replaces the caption. Release its space for later events.
-        self.width = self.width.min(100.0);
+    fn new(bucket: u64, item: Item, sender: Lane) -> Self {
+        Self {
+            bucket,
+            items: vec![item],
+            sender,
+            anchor_time: 0.0,
+            span: [0.0; 2],
+            caption: String::new(),
+            galley: None,
+            horizontal: egui::Rangef::NOTHING,
+            hit_rect: Rect::NOTHING,
+        }
     }
+
+    fn paint(
+        &mut self,
+        ui: &mut Ui,
+        key: &LayoutKey,
+        top: f32,
+        t: &Timeline,
+        selected: Option<usize>,
+    ) -> Option<egui::Response> {
+        let grouped = self.items.len() > 1;
+        let item = self.items[0];
+        let second_line = !grouped && self.caption.contains('\n');
+        let rect = Rect::from_min_max(
+            pos2(self.horizontal.min, top),
+            pos2(self.horizontal.max, top + if second_line { 30.0 } else { 17.0 }),
+        );
+        self.hit_rect = rect.intersect(ui.clip_rect());
+        if !ui.is_rect_visible(rect) || rect.width() <= 0.0 {
+            return None;
+        }
+
+        let id = ui.make_persistent_id(("pd_chip", key.packets, key.first_pd + item.first as u64));
+        let response = ui.interact(rect, id, egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &self.caption));
+        let picked = selected.is_some_and(|i| {
+            if key.packets {
+                return self.items.binary_search_by_key(&i, |mark| mark.first).is_ok();
+            }
+            self.items
+                .iter()
+                .any(|mark| mark.first == i || mark.last == i || mark.request == Some(i) || mark.accepted == Some(i))
+        });
+        let style = ui.style().interact_selectable(&response, picked);
+        let fill = if key.packets {
+            self.sender.tint(ui.visuals().dark_mode, style.weak_bg_fill)
+        } else {
+            style.weak_bg_fill
+        };
+        let stroke = if picked || response.hovered() || response.has_focus() {
+            Stroke::new(1.3, style.fg_stroke.color)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(rect, 3.0, fill, stroke, egui::StrokeKind::Inside);
+        let color = if grouped {
+            ui.visuals().text_color()
+        } else {
+            readable_color(ui, marker_color(&t.pd_entries()[item.last].value))
+        };
+        let x = |time| key.x(time).clamp(key.horizontal[0], key.horizontal[1]);
+        let anchor = x(self.anchor_time);
+        ui.painter()
+            .hline(x(self.span[0])..=x(self.span[1]), top - 1.0, Stroke::new(1.0, color));
+        ui.painter().circle_filled(pos2(anchor, top - 1.0), 1.8, color);
+
+        let inset = 4.0_f32.min(rect.width() * 0.1);
+        let text_rect = rect.shrink2(vec2(inset, 0.0));
+        let galley = self.galley.get_or_insert_with(|| {
+            let mut job = egui::text::LayoutJob::simple(
+                self.caption.clone(),
+                FontId::proportional(12.0),
+                Color32::WHITE,
+                text_rect.width(),
+            );
+            job.wrap.max_rows = if second_line { 2 } else { 1 };
+            job.wrap.break_anywhere = true;
+            // At sliver widths, show as many actual glyphs as fit.
+            if text_rect.width() < 24.0 {
+                job.wrap.overflow_character = None;
+            }
+            ui.fonts_mut(|fonts| fonts.layout_job(job))
+        });
+        let at = pos2(text_rect.left(), rect.center().y - galley.size().y * 0.5);
+        ui.painter()
+            .with_clip_rect(text_rect.intersect(ui.clip_rect()))
+            .galley_with_override_text_color(at, galley.clone(), color);
+        Some(response)
+    }
+}
+
+impl Lane {
+    fn tint(self, dark: bool, normal: Color32) -> Color32 {
+        match (self, dark) {
+            (Self::Source, true) => Color32::from_rgb(39, 58, 73),
+            (Self::Sink, true) => Color32::from_rgb(68, 53, 42),
+            (Self::Source, false) => Color32::from_rgb(211, 228, 240),
+            (Self::Sink, false) => Color32::from_rgb(243, 224, 207),
+            _ => normal,
+        }
+    }
+}
+
+pub(crate) fn sender_key(ui: &mut Ui) {
+    ui.horizontal(|ui| {
+        for lane in [Lane::Source, Lane::Sink] {
+            let fill = lane.tint(ui.visuals().dark_mode, ui.visuals().panel_fill);
+            ui.label(egui::RichText::new(format!(" {} ", lane.name())).background_color(fill));
+        }
+    });
 }
 
 #[derive(PartialEq)]
 struct LayoutKey {
     packets: bool,
     overlay: bool,
+    rows: usize,
     filter: EntryFilter,
     first_pd: u64,
     count: usize,
@@ -282,83 +389,122 @@ struct LayoutKey {
     pixels_per_point: f32,
 }
 
+impl LayoutKey {
+    fn x(&self, seconds: f64) -> f32 {
+        let fraction = (seconds - self.range[0]) / (self.range[1] - self.range[0]);
+        egui::lerp(self.horizontal[0]..=self.horizontal[1], fraction as f32)
+    }
+}
+
 pub(crate) struct TrackLayout {
     key: LayoutKey,
-    lanes: Vec<(Lane, Vec<Chip>)>,
+    lanes: Vec<(Lane, Vec<Vec<Chip>>)>,
 }
 
 impl TrackLayout {
+    /// The actual event under an annotation, including when its text had to be
+    /// shifted away from an edge. Ordinary chart zoom still uses pointer time.
+    pub(crate) fn zoom_time_at(&self, pos: egui::Pos2) -> Option<f64> {
+        self.lanes
+            .iter()
+            .flat_map(|(_, rows)| rows.iter().flatten())
+            .find(|chip| chip.hit_rect.contains(pos))
+            .map(|chip| chip.anchor_time)
+            .filter(|time| (self.key.range[0]..=self.key.range[1]).contains(time))
+    }
+
     fn build(ui: &Ui, t: &Timeline, frame: Rect, key: LayoutKey) -> Self {
-        let range = key.range;
-        let x = |i: usize| {
-            let seconds = t.seconds(t.pd_entries()[i].time_ms);
-            egui::lerp(
-                frame.x_range(),
-                ((seconds - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) as f32,
-            )
-        };
-        let visible = items(t, key.range, key.packets, key.filter);
+        // Nested, device-time-aligned intervals. A pan leaves them alone;
+        // zooming in can only subdivide them. Width is independent of text.
+        let ms_per_point = (key.range[1] - key.range[0]) * 1000.0 / f64::from(frame.width().max(1.0));
+        let bucket_ms = 1_u64 << ((18.0 * ms_per_point).log2().floor() as u32).min(62);
+        let pad = bucket_ms as f64 / 1000.0;
+        let visible = items(t, [key.range[0] - pad, key.range[1] + pad], key.packets, key.filter);
         let lanes = if key.packets && !key.overlay {
             &[Lane::Source, Lane::Sink, Lane::Other][..]
         } else {
             &[Lane::Exchange][..]
         };
+        let entries = t.pd_entries();
         let mut layout = Vec::new();
         for &lane in lanes {
-            // Close labels stagger across two rows. If both are occupied,
-            // one menu gives access to every event sharing that space.
-            let mut chips: Vec<Chip> = Vec::new();
-            let mut tails: [Option<usize>; 2] = [None; 2];
+            let mut rows = (0..key.rows).map(|_| Vec::<Chip>::new()).collect::<Vec<_>>();
             for &item in &visible {
-                if lane != Lane::Exchange && sender(&t.pd_entries()[item.first].value) != lane {
+                let origin = sender(&entries[item.first].value);
+                if lane != Lane::Exchange && origin != lane {
                     continue;
                 }
-                let anchor = x(item.first);
-                if let [Some(top), Some(bottom)] = tails
-                    && [top, bottom]
-                        .iter()
-                        .all(|&i| anchor < chips[i].left + chips[i].width + 4.0)
-                {
-                    chips[bottom].group(item);
-                    continue;
-                }
-                let label = item.track_label(t, key.packets, key.overlay);
-                let size = ui
-                    .painter()
-                    .layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE)
-                    .size();
-                let width = (size.x + 18.0).clamp(1.0, frame.width().clamp(1.0, 380.0));
-                let left = anchor.min(frame.right() - width);
-                let row = (0..2).find(|&r| tails[r].is_none_or(|i| chips[i].left + chips[i].width + 4.0 <= left));
-                if let Some(row) = row {
-                    tails[row] = Some(chips.len());
-                    chips.push(Chip {
-                        left,
-                        width,
-                        row,
-                        items: vec![item],
-                        marks: Vec::new(),
-                    });
-                } else {
-                    chips[tails[1].unwrap()].group(item);
-                }
-            }
-            if lane == Lane::Other && chips.is_empty() {
-                continue;
-            }
-            for chip in &mut chips {
-                for item in &chip.items {
-                    let mark = [x(item.first), x(item.last)];
-                    if chip
-                        .marks
-                        .last()
-                        .is_none_or(|prev| mark[0] - prev[1] >= 1.0 || mark[1] > prev[1] + 1.0)
-                    {
-                        chip.marks.push(mark);
+                // Absolute packet numbers survive panning, filtering and live ring eviction.
+                let number = t.first_pd_number() + item.first as u64;
+                let row = &mut rows[(number % key.rows as u64) as usize];
+                let bucket = entries[item.first].time_ms / bucket_ms;
+                if let Some(chip) = row.last_mut().filter(|chip| chip.bucket == bucket) {
+                    chip.items.push(item);
+                    if chip.sender != origin {
+                        chip.sender = Lane::Other;
                     }
+                } else {
+                    row.push(Chip::new(bucket, item, origin));
                 }
             }
-            layout.push((lane, chips));
+            for row in &mut rows {
+                row.retain_mut(|chip| {
+                    let first = chip.items[0].first;
+                    let last = chip.items.iter().map(|item| item.last).max().unwrap();
+                    chip.span = [t.seconds(entries[first].time_ms), t.seconds(entries[last].time_ms)];
+                    if chip.span[1] < key.range[0] - 1e-9 || chip.span[0] > key.range[1] + 1e-9 {
+                        return false;
+                    }
+                    // Anchor to a real member, even for a pair with empty time between it.
+                    let middle = chip.items[(chip.items.len() - 1) / 2].first;
+                    chip.anchor_time = t.seconds(entries[middle].time_ms);
+                    let in_view = key.range[0]..=key.range[1];
+                    if !in_view.contains(&chip.anchor_time) {
+                        // A group can straddle the viewport edge. Focus a visible member there.
+                        if let Some(time) = chip
+                            .items
+                            .iter()
+                            .flat_map(|item| [Some(item.first), item.request, item.accepted, Some(item.last)])
+                            .flatten()
+                            .map(|i| t.seconds(entries[i].time_ms))
+                            .find(|time| in_view.contains(time))
+                        {
+                            chip.anchor_time = time;
+                        }
+                    }
+                    chip.caption = if chip.items.len() == 1 {
+                        chip.items[0].track_label(t, key.packets)
+                    } else {
+                        format!("×{}", chip.items.len())
+                    };
+                    true
+                });
+                // Give each label the space up to the midpoint to its neighbours.
+                // Long captions are clipped in their own row and never displace a packet.
+                let mut left = frame.left();
+                for i in 0..row.len() {
+                    let anchor = key.x(row[i].anchor_time).clamp(frame.left(), frame.right());
+                    let right = row.get(i + 1).map_or(frame.right(), |next| {
+                        let next_x = key.x(next.anchor_time).clamp(frame.left(), frame.right());
+                        (anchor + next_x) * 0.5
+                    });
+                    let cell_width = (right - left).max(0.0);
+                    let gap = 3.0_f32.min(cell_width * 0.2);
+                    let natural = ui
+                        .painter()
+                        .layout_no_wrap(row[i].caption.clone(), FontId::proportional(12.0), Color32::WHITE)
+                        .size()
+                        .x
+                        + 10.0;
+                    let width = natural.min(320.0).min(cell_width - gap);
+                    let start = (anchor - width * 0.5).max(left + gap * 0.5).min(right - width);
+                    row[i].horizontal = egui::Rangef::new(start, start + width);
+                    left = right;
+                }
+            }
+            if lane != Lane::Other || rows.iter().any(|row| !row.is_empty()) {
+                layout.push((lane, rows));
+            }
         }
         Self { key, lanes: layout }
     }
@@ -383,6 +529,13 @@ impl PowerMonitorApp {
         let key = LayoutKey {
             packets: self.pd_packets,
             overlay: self.pd_overlay,
+            rows: if self.pd_overlay && self.pd_packets && frame.height() >= 280.0 {
+                5
+            } else if (!self.pd_overlay && self.pd_packets) || (self.pd_overlay && frame.height() < 130.0) {
+                2
+            } else {
+                3
+            },
             filter: self.entry_filter(),
             first_pd: t.first_pd_number(),
             count: t.pd_entries().len(),
@@ -395,110 +548,59 @@ impl PowerMonitorApp {
         if self.track_layout.as_ref().is_none_or(|layout| layout.key != key) {
             self.track_layout = Some(TrackLayout::build(ui, t, frame, key));
         }
+        let layout = self.track_layout.as_mut().unwrap();
         let mut clicked = None;
-        for (lane, chips) in &self.track_layout.as_ref().unwrap().lanes {
-            let h = if !self.pd_packets
-                && chips.iter().any(|chip| {
-                    let item = chip.items[0];
-                    item.request.is_some() || t.pd_entries()[item.last].value.identity_label.is_some()
-                }) {
-                38.0
-            } else {
-                23.0
-            };
-            let (bounds, _) = ui.allocate_exact_size(
-                vec2(
-                    ui.available_width(),
-                    6.0 + h * if chips.iter().any(|chip| chip.row == 1) {
-                        2.0
-                    } else {
-                        1.0
-                    },
-                ),
-                egui::Sense::hover(),
-            );
+        let mut zoom_range = None;
+        let key = &layout.key;
+        for (lane, rows) in &mut layout.lanes {
+            let h = if key.packets { 21.0 } else { 32.0 };
+            let occupied = rows.iter().rposition(|row| !row.is_empty()).map_or(1, |r| r + 1);
+            let height = 3.0 + h * if key.overlay { occupied } else { key.rows } as f32;
+            let (bounds, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
             let track = Rect::from_min_max(pos2(frame.left(), bounds.top()), pos2(frame.right(), bounds.bottom()));
             self.pd_track_rect = Some(self.pd_track_rect.map_or(track, |rect| rect.union(track)));
-            ui.painter().text(
-                pos2(frame.left() - 5.0, bounds.top() + 7.0),
-                Align2::RIGHT_TOP,
-                lane.name(),
-                FontId::proportional(12.0),
-                ui.visuals().text_color(),
-            );
-            ui.painter().hline(
-                frame.x_range(),
-                bounds.top() + 2.0,
-                ui.visuals().widgets.noninteractive.bg_stroke,
-            );
-            if chips.is_empty() && *lane == Lane::Exchange && !self.pd_overlay {
+            if !key.overlay {
                 ui.painter().text(
-                    pos2(frame.left() + 4.0, bounds.center().y),
-                    Align2::LEFT_CENTER,
-                    "No exchanges in view",
+                    pos2(frame.left() - 5.0, bounds.top() + 5.0),
+                    Align2::RIGHT_TOP,
+                    lane.name(),
                     FontId::proportional(12.0),
-                    ui.visuals().weak_text_color(),
+                    ui.visuals().text_color(),
                 );
             }
-            for chip in chips {
-                let item = chip.items[0];
-                let entry = &t.pd_entries()[item.first];
-                let color = readable_color(ui, marker_color(&t.pd_entries()[item.last].value));
-                let top = bounds.top() + 6.0 + h * chip.row as f32;
-                let height = if chip.items.len() > 1 { 21.0 } else { h - 2.0 };
-                let rect = Rect::from_min_size(pos2(chip.left, top), vec2(chip.width, height));
-                for &[from, to] in &chip.marks {
-                    ui.painter()
-                        .hline(from..=to, bounds.top() + 2.0, Stroke::new(2.0, color));
-                    ui.painter().circle_filled(pos2(from, bounds.top() + 2.0), 2.0, color);
-                }
-                let label = item.track_label(t, self.pd_packets, self.pd_overlay);
-                let grouped = chip.items.len() > 1;
-                let caption = if grouped && chip.width < 80.0 {
-                    format!("×{}", chip.items.len())
-                } else if grouped {
-                    format!(
-                        "{} {}",
-                        chip.items.len(),
-                        if self.pd_packets { "packets" } else { "exchanges" }
-                    )
-                } else {
-                    label
-                };
-                let picked = selected.is_some_and(|i| {
-                    chip.items.iter().any(|mark| {
-                        mark.first == i || mark.last == i || mark.request == Some(i) || mark.accepted == Some(i)
-                    })
-                });
-                let mut job = egui::text::LayoutJob::simple(
-                    caption,
-                    FontId::proportional(12.0),
-                    color,
-                    (chip.width - 8.0).max(1.0),
-                );
-                job.wrap.max_rows = if h > 23.0 { 2 } else { 1 };
-                let galley = ui.fonts_mut(|fonts| fonts.layout_job(job));
-                let response = ui.place(rect, Button::new(galley).selected(picked));
-                if grouped {
-                    egui::Popup::menu(&response)
-                        .id(ui.make_persistent_id((
-                            "pd_cluster",
-                            self.pd_packets,
-                            t.first_pd_number() + item.first as u64,
-                        )))
-                        .show(|ui| {
+            for (r, row) in rows.iter_mut().enumerate() {
+                let top = bounds.top() + 3.0 + r as f32 * h;
+                for chip in row {
+                    let item = chip.items[0];
+                    let entry = &t.pd_entries()[item.first];
+                    let grouped = chip.items.len() > 1;
+                    let Some(response) = chip.paint(ui, key, top, t, selected) else {
+                        continue;
+                    };
+                    if grouped {
+                        egui::Popup::menu(&response).show(|ui| {
+                            if ui
+                                .button(format!("Zoom to group · {:.3}–{:.3} s", chip.span[0], chip.span[1]))
+                                .clicked()
+                            {
+                                let margin = ((chip.span[1] - chip.span[0]) * 0.2).max(0.002);
+                                zoom_range = Some([chip.span[0] - margin, chip.span[1] + margin]);
+                                ui.close();
+                            }
                             let height = ui.spacing().interact_size.y;
                             egui::ScrollArea::vertical().max_height(240.0).show_rows(
                                 ui,
                                 height,
                                 chip.items.len(),
-                                |ui, rows| {
-                                    for &mark in &chip.items[rows] {
-                                        let time = t.seconds(t.pd_entries()[mark.first].time_ms);
-                                        let label = mark
-                                            .track_label(t, self.pd_packets, self.pd_overlay)
-                                            .replace('\n', " · ");
-                                        if ui.button(format!("{time:.3} s  {label}")).clicked() {
+                                |ui, visible| {
+                                    for &mark in &chip.items[visible] {
+                                        let e = &t.pd_entries()[mark.first];
+                                        let label = mark.track_label(t, key.packets).replace('\n', " · ");
+                                        if ui
+                                            .button(format!("{:.3} s  {label}", t.seconds(e.time_ms)))
+                                            .on_hover_text(heading(t.seconds(e.time_ms), &e.value))
+                                            .clicked()
+                                        {
                                             clicked = Some(mark);
                                             ui.close();
                                         }
@@ -506,21 +608,29 @@ impl PowerMonitorApp {
                                 },
                             );
                         });
-                } else if response.clicked() {
-                    clicked = Some(item);
-                }
-                response.on_hover_ui(|ui| {
-                    ui.strong(heading(t.seconds(entry.time_ms), &entry.value));
-                    ui.label(item.track_label(t, self.pd_packets, self.pd_overlay));
-                    ui.weak(if grouped {
-                        "Choose an event"
-                    } else if self.pd_packets {
-                        "Show packet details"
-                    } else {
-                        "Zoom to packets"
+                    } else if response.clicked() {
+                        clicked = Some(item);
+                    }
+                    response.on_hover_ui(|ui| {
+                        if grouped {
+                            ui.strong(format!(
+                                "{} {} · {:.3}–{:.3} s",
+                                chip.items.len(),
+                                if key.packets { "packets" } else { "exchanges" },
+                                chip.span[0],
+                                chip.span[1]
+                            ));
+                            ui.weak("Click to inspect or zoom");
+                        } else {
+                            ui.strong(heading(t.seconds(entry.time_ms), &entry.value));
+                            ui.label(&chip.caption);
+                        }
                     });
-                });
+                }
             }
+        }
+        if let Some(range) = zoom_range {
+            self.time_view.history = Some(range);
         }
         if let Some(item) = clicked {
             self.open_track_item(t, item);
@@ -532,6 +642,108 @@ impl PowerMonitorApp {
 mod tests {
     use super::*;
     use crate::timeline_view::CaptureDocument;
+
+    #[test]
+    fn zoom_splits_a_burst_in_place_and_preserves_its_rows() {
+        use km003c_lib::{DeviceTime, PdEvent, PdEventData, runtime::Instant};
+        use std::sync::Arc;
+
+        let (mut app, _tx) = crate::tests::test_app();
+        let events: Vec<_> = std::iter::once(0)
+            .chain(1000..1040)
+            .map(|ms| PdEvent {
+                timestamp: DeviceTime::from_millis(ms),
+                sent_by_meter: false,
+                data: PdEventData::PdMessage {
+                    sop: Sop::Sop,
+                    wire_data: hex::decode("8210dc700323").unwrap().into(),
+                },
+            })
+            .collect();
+        Arc::make_mut(&mut app.live).push_pd_events(&events, Instant::now());
+        app.pd_packets = true;
+        app.time_view.history = Some([0.0, 2.0]);
+        let ctx = egui::Context::default();
+        let draw = |app: &mut PowerMonitorApp, events, time| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(960., 720.))),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(&mut app, vec![], 0.0);
+        draw(&mut app, vec![], 0.1);
+        let rows = &app.track_layout.as_ref().unwrap().lanes[0].1;
+        let (row, group) = rows
+            .iter()
+            .enumerate()
+            .find_map(|(r, chips)| chips.iter().find(|chip| chip.items.len() > 1).map(|chip| (r, chip)))
+            .unwrap();
+        let pos = group.hit_rect.center();
+        let time = group.anchor_time;
+        let member = group
+            .items
+            .iter()
+            .find(|item| app.live.seconds(app.live.pd_entries()[item.first].time_ms) == time)
+            .unwrap()
+            .first;
+        let initial_x = app.track_layout.as_ref().unwrap().key.x(time);
+        let initial_y = pos.y;
+        let mut members = group.items.iter().map(|item| item.first).collect::<Vec<_>>();
+        app.time_view.history = Some([0.125, 2.125]);
+        draw(&mut app, vec![], 0.12);
+        let panned = app.track_layout.as_ref().unwrap().lanes[0].1[row]
+            .iter()
+            .find(|chip| chip.items.iter().any(|item| item.first == member))
+            .unwrap();
+        assert_eq!(panned.items.iter().map(|item| item.first).collect::<Vec<_>>(), members);
+        assert_eq!(panned.hit_rect.center().y, initial_y);
+        app.time_view.history = Some([0.0, 2.0]);
+        draw(&mut app, vec![], 0.15);
+        let mut partial = false;
+        for n in 0..10 {
+            draw(
+                &mut app,
+                vec![egui::Event::PointerMoved(pos), egui::Event::Zoom(1.8)],
+                0.2 + f64::from(n) * 0.08,
+            );
+            let layout = app.track_layout.as_ref().unwrap();
+            let next = layout.lanes[0].1[row]
+                .iter()
+                .find(|chip| chip.items.iter().any(|item| item.first == member))
+                .unwrap();
+            assert!(
+                next.items.iter().all(|item| members.contains(&item.first)),
+                "zoom can only split this group"
+            );
+            members = next.items.iter().map(|item| item.first).collect();
+            assert_eq!(next.hit_rect.center().y, initial_y);
+            assert!(
+                (layout.key.x(time) - initial_x).abs() < 0.1,
+                "the original packet must stay under the zoom focus"
+            );
+            for chips in &layout.lanes[0].1 {
+                assert!(
+                    chips
+                        .windows(2)
+                        .all(|pair| pair[0].horizontal.max <= pair[1].horizontal.min)
+                );
+                partial |= chips
+                    .iter()
+                    .any(|chip| chip.items.len() == 1 && chip.horizontal.span() < 60.0);
+            }
+        }
+        assert_eq!(members, [member]);
+        assert!(
+            partial,
+            "show a partial packet caption before there is room for the complete request"
+        );
+    }
 
     #[test]
     fn interleaved_cable_traffic_retries_and_a_missing_reply() {

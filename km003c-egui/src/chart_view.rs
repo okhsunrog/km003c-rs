@@ -2,6 +2,15 @@
 
 use km003c_lib::{Metric, PlotScaleMode, PlotScaleSettings};
 
+/// An uninterrupted wheel/pinch gesture keeps its original time even when the
+/// count under the pointer splits into individual labels.
+#[derive(Clone, Copy)]
+pub struct ZoomFocus {
+    pub pointer: eframe::egui::Pos2,
+    pub time: f64,
+    pub last_input: f64,
+}
+
 #[derive(Default, Debug)]
 pub struct TimeView {
     /// None follows the latest sample; Some is a shared historical viewport.

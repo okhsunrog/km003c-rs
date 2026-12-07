@@ -267,8 +267,8 @@ impl PowerMonitorApp {
                 .copied()
         });
         let mut drag_started = false;
-        if let Some(rect) = hovered {
-            let anchor = f64::from(((pointer.unwrap().x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+        if let Some((rect, pos)) = hovered.zip(pointer) {
+            let anchor = f64::from(((pos.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
             let (scroll, zoom, shift, pressed, double) = ui.input_mut(|i| {
                 let scroll = std::mem::take(&mut i.smooth_scroll_delta);
                 (
@@ -279,9 +279,29 @@ impl PowerMonitorApp {
                     i.pointer.button_double_clicked(egui::PointerButton::Primary),
                 )
             });
+            if pressed || (zoom == 1.0 && scroll != egui::Vec2::ZERO) {
+                self.zoom_focus = None;
+            }
             if double {
                 self.time_view.live();
             } else if zoom != 1.0 {
+                let now = ui.input(|i| i.time);
+                let previous = self
+                    .zoom_focus
+                    .filter(|focus| now - focus.last_input < 0.35 && pos.distance(focus.pointer) < 3.0);
+                let time = previous
+                    .map(|focus| focus.time)
+                    .or_else(|| {
+                        self.pd_track_rect.filter(|track| track.contains(pos))?;
+                        self.track_layout.as_ref()?.zoom_time_at(pos)
+                    })
+                    .unwrap_or(range[0] + anchor * (range[1] - range[0]));
+                self.zoom_focus = Some(chart_view::ZoomFocus {
+                    pointer: previous.map_or(pos, |focus| focus.pointer),
+                    time,
+                    last_input: now,
+                });
+                let anchor = ((time - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0);
                 self.time_view.zoom(
                     range,
                     anchor,
@@ -510,9 +530,16 @@ impl PowerMonitorApp {
             .find(|&i| self.plot_metrics[i] == Metric::Voltage)
             .or(visible.first().copied());
         let separate_track = has_pd && !self.pd_overlay;
-        let plot_height =
-            ((ui.available_height() - 24.0 - if separate_track { 86.0 } else { 0.0 }) / count.max(1) as f32 - 4.0)
-                .max(80.0);
+        let track_height = if separate_track {
+            if self.pd_packets {
+                3.0 * (45.0 + ui.spacing().item_spacing.y)
+            } else {
+                99.0
+            }
+        } else {
+            0.0
+        };
+        let plot_height = ((ui.available_height() - 24.0 - track_height) / count.max(1) as f32 - 4.0).max(80.0);
         self.chart_rects = [None; 3];
         self.pd_track_rect = None;
         let ui_dark = ui.visuals().dark_mode;

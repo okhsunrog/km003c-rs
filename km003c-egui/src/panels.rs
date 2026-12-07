@@ -95,6 +95,7 @@ impl PowerMonitorApp {
                 });
                 ui.menu_button("PD display", |ui| {
                     ui.checkbox(&mut self.pd_overlay, "Overlay PD on chart");
+                    crate::pd_tracks::sender_key(ui);
                     ui.checkbox(&mut self.pd_hide_good_crc, "Hide GoodCRC");
                     ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
                 });
