@@ -6,6 +6,7 @@ members = [
     "km003c-egui",
     "km003c-slint",
     "km003c-slint/slint-realtime-plot",
+    "km003c-share",
     "realtime-plot",
     "realtime-plot/wgpu30"
 ]

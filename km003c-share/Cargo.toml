@@ -1,0 +1,45 @@
+[package]
+name = "km003c-share"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+description = "Web service that stores .km003c captures and serves them by unguessable link"
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[[bin]]
+name = "km003c-share"
+path = "src/main.rs"
+
+[dependencies]
+km003c-lib = { workspace = true, features = ["capture", "usbpd", "usb-ids"] }
+usbpd.workspace = true
+tokio = { workspace = true, features = ["full"] }
+tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["env-filter"] }
+axum = "0.8.9"
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["cors", "limit", "timeout", "trace"] }
+http-body-util = "0.1.4"
+futures-util = { version = "0.3.34", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "postgres", "migrate", "macros", "chrono", "json"] }
+object_store = { version = "0.14.2", default-features = false, features = ["fs"] }
+fs4 = "1.1.0"
+bytes = "1.12.1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+clap = { version = "4.6.2", features = ["derive", "env"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.151"
+sha2 = "0.11.1"
+hex = "0.4"
+rand = "0.10.2"
+subtle = "2.6.1"
+thiserror = "2.0.19"
+
+[dev-dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true
