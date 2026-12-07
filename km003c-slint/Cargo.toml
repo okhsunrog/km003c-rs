@@ -18,7 +18,7 @@ rust-version = "1.99.1"
 
 # Pin the upstream snapshot across the application, plot adapter and compiler.
 [workspace.dependencies]
-slint = { git = "https://github.com/slint-ui/slint", rev = "aebe3dd580ce0594de272bc5797b7444a2aa18fd", default-features = false, features = ["std", "unstable-wgpu-30", "compat-1-2"] }
+slint = { git = "https://github.com/slint-ui/slint", rev = "5be8ace9d017fca5527bf98d444715538b254fc6", default-features = false, features = ["std", "unstable-wgpu-31", "compat-1-2"] }
 
 [lib]
 crate-type = ["lib", "cdylib"]
@@ -60,7 +60,7 @@ uninlined_format_args = "warn"
 unused_self = "warn"
 
 [build-dependencies]
-slint-build = { git = "https://github.com/slint-ui/slint", rev = "aebe3dd580ce0594de272bc5797b7444a2aa18fd", version = "1.20.0" }
+slint-build = { git = "https://github.com/slint-ui/slint", rev = "5be8ace9d017fca5527bf98d444715538b254fc6", version = "1.20.0" }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.22"

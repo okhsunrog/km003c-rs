@@ -16,7 +16,7 @@ path = "src/main.rs"
 [dependencies]
 km003c-lib = { workspace = true, features = ["usbpd", "preferences", "firmware-catalog", "capture"] }
 egui_plot = "0.37.0"
-realtime-plot = { path = "../realtime-plot" }
+realtime-plot = { package = "realtime-plot-wgpu30", path = "../realtime-plot/wgpu30" }
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

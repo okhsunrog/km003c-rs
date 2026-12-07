@@ -589,7 +589,7 @@ impl Viewer {
             *cache = None;
             return;
         };
-        let slint::GraphicsAPI::WGPU30 { device, queue, .. } = gpu else {
+        let slint::GraphicsAPI::WGPU31 { device, queue, .. } = gpu else {
             return;
         };
         let range = self.view.history.unwrap_or(doc.full);

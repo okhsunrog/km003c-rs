@@ -4,7 +4,8 @@ members = [
     "km003c-lib",
     "km003c-cli",
     "km003c-egui",
-    "realtime-plot"
+    "realtime-plot",
+    "realtime-plot/wgpu30"
 ]
 
 [workspace.package]

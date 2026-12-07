@@ -24,7 +24,7 @@ use km003c_lib::{
     AppearanceTheme, DeviceState, MeasurementAccumulator, MeasurementSample, Metric, Preferences, RecordingFormat,
     SampleRate, Session, SessionEvent,
 };
-use slint::wgpu_30::WGPUConfiguration;
+use slint::wgpu_31::WGPUConfiguration;
 use slint::{FilterModel, Model, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, required_wgpu_settings};
 use tokio::sync::mpsc;
@@ -151,7 +151,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let headless = backend::is_headless(std::env::var("SLINT_BACKEND").ok().as_deref());
     if !headless {
         slint::BackendSelector::new()
-            .require_wgpu_30(WGPUConfiguration::Automatic(required_wgpu_settings(CAPACITY, 2)))
+            .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(CAPACITY, 2)))
             .select()
             .expect("Unable to create Slint backend with WGPU renderer");
     }
@@ -376,7 +376,7 @@ fn install_renderer(app: &App, buffers: Buffers, viewer: capture_view::Shared) {
     app.window()
         .set_rendering_notifier(move |state, graphics_api| match state {
             slint::RenderingState::RenderingSetup => {
-                if let slint::GraphicsAPI::WGPU30 { device, queue, .. } = graphics_api {
+                if let slint::GraphicsAPI::WGPU31 { device, queue, .. } = graphics_api {
                     renderers = Some(std::array::from_fn(|chart| {
                         PlotRenderer::new(
                             device,

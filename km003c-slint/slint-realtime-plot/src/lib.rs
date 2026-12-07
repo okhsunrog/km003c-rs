@@ -25,7 +25,7 @@
 
 pub use realtime_plot::{MAX_CHANNELS, PlotBuffer, PlotConfig, PlotRenderer, PlotView, RenderOutput};
 
-use slint::wgpu_30::WGPUSettings;
+use slint::wgpu_31::WGPUSettings;
 
 /// Configure Slint's device for the shared WebGPU-compatible plot renderer.
 pub fn required_wgpu_settings(max_capacity: usize, max_channels: usize) -> WGPUSettings {

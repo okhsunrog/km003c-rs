@@ -69,7 +69,7 @@ cargo run --release
 
 Requires Rust 1.99.1 or newer, matching the main workspace.
 
-The crate pins Slint's upstream `master` snapshot `aebe3dd580` (1.20 development)
+The crate pins Slint's upstream `master` snapshot `5be8ace9d0` (1.20 development)
 across the application, plot adapter and build compiler. `slint-project.json`
 selects edition 1.19 and supplies the import paths to both the compiler and
 viewer. Use a viewer built from the same revision:
@@ -132,8 +132,9 @@ uv run --no-project python km003c-slint/scripts/mcp_smoke.py \
 
 The crate is its own Cargo workspace, so Slint and the patched `nusb` below
 stay out of the main workspace and its lock file. A separate CI job checks the
-Slint workspace and headless MCP interactions. The wgpu plotting core is
-shared with the main workspace and the egui/WebGPU frontend.
+Slint workspace and headless MCP interactions. Slint renders plots with wgpu 31.
+The egui frontend builds the same renderer and shaders against wgpu 30, the
+version used by its texture API.
 
 ## Android
 

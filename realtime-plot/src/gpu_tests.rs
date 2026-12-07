@@ -102,7 +102,16 @@ fn peak_tail_line_mode_reset_and_cache() {
 #[ignore = "requires a GPU adapter"]
 fn timed_view_preserves_irregular_intervals_precision_and_cache() {
     let (device, queue) = device();
-    assert!(device.features().is_empty(), "only core WebGPU features are needed");
+    #[cfg(wgpu_30)]
+    let core = wgpu::Features::empty();
+    // wgpu 31 reports the core WebGPU feature level even for an empty request.
+    #[cfg(not(wgpu_30))]
+    let core = wgpu::Features::CORE_FEATURES_AND_LIMITS;
+    assert!(
+        core.contains(device.features()),
+        "unexpected device features: {:?}",
+        device.features()
+    );
     let buffer = PlotBuffer::new(1, 32768);
     let epoch = 1_000_000.0;
     buffer.push_timed_batch(&[epoch, epoch + 0.001, epoch + 0.010], &[0.0, 0.8, 0.0]);

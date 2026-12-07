@@ -84,7 +84,7 @@ jobs:
         env:
           WGPU_BACKEND: vulkan
         run: |
-          cargo test -p realtime-plot --locked -- --ignored
+          cargo test -p realtime-plot -p realtime-plot-wgpu30 --locked -- --ignored
           cargo test -p km003c-egui gpu_plot::tests::gpu_cache --locked -- --ignored
 
   test-all-features:

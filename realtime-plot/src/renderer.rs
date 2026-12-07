@@ -471,6 +471,8 @@ impl PlotRenderer {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            #[cfg(not(wgpu_30))]
+            texture_binding_view_dimension: None,
         })
     }
 
