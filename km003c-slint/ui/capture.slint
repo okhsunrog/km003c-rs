@@ -34,6 +34,7 @@ export global CaptureView {
     callback pan(float);
     callback fit();
     callback pick(int);
+    callback clear-selection();
     callback inspect(int);
     callback fit-group();
     callback toggle-detail(int);
@@ -48,6 +49,7 @@ component PlotInput inherits TouchArea {
     property <length> last-x;
     property <bool> dragged;
     in property <bool> pinching;
+    callback tapped();
     pointer-event(e) => {
         if e.kind == PointerEventKind.down {
             self.last-x = self.mouse-x + root.origin-x;
@@ -65,7 +67,7 @@ component PlotInput inherits TouchArea {
         }
     }
     clicked => {
-        if !self.dragged && !root.pinching && root.mark >= 0 { CaptureView.pick(root.mark); }
+        if !self.dragged && !root.pinching { root.tapped(); }
     }
     scroll-event(e) => {
         if abs(e.delta-y) >= abs(e.delta-x) {
@@ -124,12 +126,20 @@ component PacketRow inherits Rectangle {
     }
 }
 
-export component CapturePage inherits Rectangle {
+export component CapturePage inherits FocusScope {
     in property <color> voltage-color;
     in property <color> current-color;
     in property <bool> gpu-available: true;
     private property <bool> dark: Palette.background.to-hsv().value < 0.5;
-    background: MaterialPalette.surface;
+    init => { root.focus(); }
+    capture-key-pressed(e) => {
+        if e.text == Key.Escape && CaptureView.selected-row >= 0 {
+            CaptureView.clear-selection();
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle { background: MaterialPalette.surface; }
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
@@ -213,7 +223,13 @@ export component CapturePage inherits Rectangle {
                             self.previous-scale = self.scale;
                         }
                         ended => { self.pinching = false; }
-                        backdrop := PlotInput { plot-width: plot.width; pinching: pinch.pinching; }
+                        PlotInput {
+                            plot-width: plot.width; pinching: pinch.pinching;
+                            tapped => {
+                                root.focus();
+                                if CaptureView.selected-row >= 0 { CaptureView.clear-selection(); }
+                            }
+                        }
                         for m[index] in CaptureView.marks: Rectangle {
                             x: m.left * 1px;
                             y: 3px + m.row * 22px;
@@ -265,6 +281,7 @@ export component CapturePage inherits Rectangle {
                                 input := PlotInput {
                                     origin-x: (m.left * 1px) + chip.x; origin-y: (5 + m.row * 22) * 1px;
                                     plot-width: plot.width; mark: index; pinching: pinch.pinching;
+                                    tapped => { root.focus(); CaptureView.pick(index); }
                                 }
                             }
                         }
@@ -308,7 +325,10 @@ export component CapturePage inherits Rectangle {
                             color: MaterialPalette.on_surface; font-weight: 600;
                             horizontal-stretch: 1; vertical-alignment: center;
                         }
-                        IconButton { icon: Icons.close; tooltip: "Close packet list"; clicked => { CaptureView.panel-open = false; } }
+                        IconButton {
+                            icon: Icons.close; tooltip: "Close packet list";
+                            clicked => { root.focus(); CaptureView.panel-open = false; }
+                        }
                     }
                     if CaptureView.grouped: HorizontalLayout {
                         height: 34px; alignment: start;

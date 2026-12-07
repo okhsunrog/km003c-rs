@@ -140,6 +140,7 @@ The Slint monitor runs on desktop and on Android phones with a USB-connected met
   packets on one time axis. Each exchange reads from top to bottom in wire order.
   Choose **PD packets** to browse the recording. Selecting a packet links its
   list row and chart marker. Expand rows to compare decoded fields and raw bytes.
+  Click the plot background or press Esc to clear the selection.
 - PD tab with sink detection, CC readings, the negotiated contract, the PD
   message log and the firmware trace
 - Files tab: live recording to Parquet or CSV, and export of the recordings

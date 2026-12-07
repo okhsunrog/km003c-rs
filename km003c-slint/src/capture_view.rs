@@ -494,6 +494,10 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
     action!(on_pick, |v, app, i| {
         v.pick(&app, i as usize);
     });
+    action!(on_clear_selection, |v, app| {
+        v.selected = None;
+        app.global::<CaptureView>().set_selected_row(-1);
+    });
     action!(on_inspect, |v, app, i| {
         v.select(&app, i as usize, false);
     });
