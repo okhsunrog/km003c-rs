@@ -197,6 +197,7 @@ impl PowerMonitorApp {
         self.retry_connection_if_due(Instant::now());
         self.pd.update(Instant::now());
         self.poll_save_dialog();
+        self.poll_capture_open();
         self.poll_recording();
         self.poll_offline_export();
         #[cfg(not(target_arch = "wasm32"))]

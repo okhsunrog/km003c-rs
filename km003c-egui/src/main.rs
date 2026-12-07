@@ -1,6 +1,7 @@
 #[cfg(target_arch = "wasm32")]
 mod browser_devices;
 mod capture_recording;
+mod capture_view;
 mod chart_view;
 mod events;
 mod firmware_io;
@@ -97,6 +98,8 @@ type BrowserDeviceResult = Result<(nusb::Device, Option<String>), String>;
 enum PlotSource {
     Live,
     Offline,
+    /// An opened `.km003c` capture.
+    Capture,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -230,6 +233,12 @@ struct PowerMonitorApp {
     /// The `.km003c` capture being recorded
     capture: Option<capture_recording::CaptureRecording>,
     capture_status: String,
+    /// The `.km003c` capture being viewed
+    capture_view: Option<Arc<capture_view::CaptureDocument>>,
+    capture_open: Option<tokio::sync::oneshot::Receiver<capture_view::PickedFile>>,
+    /// Index of the selected PD entry in the viewed capture
+    capture_selected: Option<usize>,
+    capture_scroll_to_selected: bool,
     /// Summary of the last completed recording
     last_recording: Option<RecordingSummary>,
     /// Device-side offline recording catalog
@@ -361,6 +370,10 @@ impl PowerMonitorApp {
             recording_status: "Not recording".to_string(),
             capture: None,
             capture_status: String::new(),
+            capture_view: None,
+            capture_open: None,
+            capture_selected: None,
+            capture_scroll_to_selected: false,
             last_recording: None,
             offline_catalog: Vec::new(),
             offline_selected: None,
@@ -662,6 +675,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let mut app = PowerMonitorApp::new(session, session_events, preferences, dirs);
+    // `km003c-egui capture.km003c` opens the capture.
+    if let Some(path) = std::env::args_os().nth(1).map(std::path::PathBuf::from) {
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        match std::fs::read(&path)
+            .map_err(|error| error.to_string())
+            .and_then(|bytes| capture_view::CaptureDocument::read(name, &bytes))
+        {
+            Ok(document) => app.show_capture(document),
+            Err(error) => app.capture_status = format!("Cannot open {}: {error}", path.display()),
+        }
+    }
 
     eframe::run_native(
         "POWER-Z KM003C Monitor",

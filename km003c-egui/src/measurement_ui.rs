@@ -176,6 +176,13 @@ impl PowerMonitorApp {
             self.reset_view();
             self.active_tab = AppTab::Charts;
         }
+        if ui
+            .add_enabled(self.capture_open.is_none(), egui::Button::new("Open capture…"))
+            .on_hover_text("View a .km003c capture: measurements with its PD messages")
+            .clicked()
+        {
+            self.open_capture();
+        }
         ui.separator();
         if let Some(recorder) = &self.recorder {
             if ui
@@ -254,6 +261,10 @@ impl PowerMonitorApp {
                 Series::Live { samples, total }
             }
             PlotSource::Offline => Series::Offline(self.offline_view.as_ref()),
+            PlotSource::Capture => match &self.capture_view {
+                Some(document) => Series::Capture(document),
+                None => Series::Offline(None),
+            },
         }
     }
 
@@ -371,7 +382,7 @@ impl PowerMonitorApp {
                 .selected_text(previous.label())
                 .show_ui(ui, |ui| {
                     for metric in Metric::ALL {
-                        if self.plot_source == PlotSource::Live || metric.supports_offline() {
+                        if self.plot_source != PlotSource::Offline || metric.supports_offline() {
                             ui.selectable_value(&mut self.plot_metrics[index], metric, metric.label());
                         }
                     }
@@ -420,8 +431,13 @@ impl PowerMonitorApp {
     }
 
     pub(super) fn plots_panel(&mut self, ui: &mut egui::Ui) {
+        if self.plot_source == PlotSource::Capture {
+            self.capture_header(ui);
+        }
         let state = if self.plot_source == PlotSource::Offline {
             "Offline recording"
+        } else if self.plot_source == PlotSource::Capture {
+            "Capture"
         } else if self.paused_view.is_some() {
             "View paused"
         } else if self.time_view.history.is_some() {
@@ -447,10 +463,28 @@ impl PowerMonitorApp {
         }
         let [first, last] = self.series().time_range();
         let time_range = self.navigate_charts(ui, first, last);
+        // The capture's messages sit below its charts.
+        let capture = (self.plot_source == PlotSource::Capture)
+            .then(|| self.capture_view.clone())
+            .flatten();
+        let hovered_entry = capture.as_ref().and_then(|document| {
+            self.shared_cursor
+                .and_then(|cursor| Self::capture_entry_at(document, cursor, time_range))
+        });
+        if capture.is_some() {
+            let available = ui.available_height();
+            egui::Panel::bottom("capture_messages")
+                .resizable(true)
+                .default_size((available * 0.4).max(120.0))
+                .size_range(80.0..=(available * 0.7).max(120.0))
+                .show(ui, |ui| self.capture_messages_panel(ui, time_range, hovered_entry));
+        }
         let indices: Vec<usize> = self.focused_chart.map_or_else(|| vec![0, 1, 2], |i| vec![i]);
         let plot_height =
             ((ui.available_height() - indices.len() as f32 * 28.0 - 30.0) / indices.len() as f32).max(80.0);
         self.chart_rects = [None; 3];
+        let ui_dark = ui.visuals().dark_mode;
+        let mut chart_clicked = false;
         let scroll = egui::ScrollArea::vertical()
             .id_salt("measurement_charts")
             .auto_shrink([false; 2])
@@ -477,7 +511,7 @@ impl PowerMonitorApp {
                     let extent = self.series().extent(metric, time_range);
                     let held = self.time_view.history.is_some()
                         || self.paused_view.is_some()
-                        || self.plot_source == PlotSource::Offline;
+                        || self.plot_source != PlotSource::Live;
                     let y = self.vertical_scales[index].range(
                         metric,
                         self.plot_scales[index],
@@ -528,6 +562,9 @@ impl PowerMonitorApp {
                             if let Some(gpu_plots) = gpu_plots {
                                 plot_ui.add(GpuPlotItem::new(&gpu_plots[index], series, metric, None, 0.0));
                             }
+                            if let Some(document) = &capture {
+                                self.draw_capture_markers(plot_ui, document, time_range, hovered_entry, ui_dark);
+                            }
                             if let Some(time) = self.shared_cursor {
                                 plot_ui.vline(egui_plot::VLine::new("Time cursor", time).color(egui::Color32::GRAY));
                             }
@@ -541,6 +578,9 @@ impl PowerMonitorApp {
                             }
                         });
                     let frame = *response.transform.frame();
+                    if capture.is_some() && response.response.clicked() {
+                        chart_clicked = true;
+                    }
                     if let Some(sample) = nearest {
                         response.response.on_hover_ui_at_pointer(|ui| {
                             ui.monospace(chart_view::timestamp(series.point(sample, metric).x));
@@ -556,5 +596,8 @@ impl PowerMonitorApp {
                 ui.add_space(ui.text_style_height(&egui::TextStyle::Body));
             });
         self.charts_scrollable = scroll.content_size.y > scroll.inner_rect.height() + 1.0;
+        if chart_clicked {
+            self.capture_chart_clicked(time_range);
+        }
     }
 }

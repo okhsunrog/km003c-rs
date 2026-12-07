@@ -303,6 +303,21 @@ fn scroll_while_selecting(ui: &egui::Ui) {
     }
 }
 
+/// The colour of a protocol entry, for dark backgrounds; see
+/// [`readable_color`] for light ones.
+pub(crate) fn category_color(category: PdLogCategory) -> Color32 {
+    match category {
+        PdLogCategory::Connect => Color32::GREEN,
+        PdLogCategory::Disconnect => Color32::RED,
+        PdLogCategory::Reset => Color32::from_rgb(217, 70, 239),
+        PdLogCategory::SourceCaps => Color32::from_rgb(100, 149, 237),
+        PdLogCategory::Request => Color32::YELLOW,
+        PdLogCategory::Diagnostic | PdLogCategory::Control => Color32::GRAY,
+        PdLogCategory::Extended => Color32::from_rgb(255, 165, 0),
+        PdLogCategory::Error => Color32::from_rgb(255, 80, 80),
+    }
+}
+
 fn format_document(ui: &egui::Ui, timeline: Vec<TimelineEntry<'_>>, font: &FontId) -> LayoutJob {
     let mut document = LayoutJob::default();
     let mut append = |line: &str, color| {
@@ -314,17 +329,7 @@ fn format_document(ui: &egui::Ui, timeline: Vec<TimelineEntry<'_>>, font: &FontI
     for entry in timeline {
         match entry {
             TimelineEntry::Protocol(entry) => {
-                let color = match entry.category {
-                    PdLogCategory::Connect => Color32::GREEN,
-                    PdLogCategory::Disconnect => Color32::RED,
-                    PdLogCategory::Reset => Color32::from_rgb(217, 70, 239),
-                    PdLogCategory::SourceCaps => Color32::from_rgb(100, 149, 237),
-                    PdLogCategory::Request => Color32::YELLOW,
-                    PdLogCategory::Diagnostic | PdLogCategory::Control => Color32::GRAY,
-                    PdLogCategory::Extended => Color32::from_rgb(255, 165, 0),
-                    PdLogCategory::Error => Color32::from_rgb(255, 80, 80),
-                };
-                let color = readable_color(ui, color);
+                let color = readable_color(ui, category_color(entry.category));
                 append(&format!("[WIRE] {}", entry.summary()), color);
                 for detail in &entry.details {
                     append(&format!("       {detail}"), color);
