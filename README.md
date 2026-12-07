@@ -141,15 +141,16 @@ finds the minimum and maximum in each visible pixel column of dense traces.
 The GPU draws the lines in both modes. A browser frontend using the Slint plot
 adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`.
 
-- Live voltage, current and power charts rendered on the GPU, at up to 1000 SPS
-- Pinch or scroll to zoom, double tap to pause, drag to pan through history
-- On desktop, open a `.km003c` capture to inspect voltage, current and PD
-  packets on one time axis. Each exchange reads from top to bottom in wire order.
-  Choose **PD packets** to browse the recording. Selecting a packet links its
+- One chart for the meter's data and opened `.km003c` captures alike: switchable
+  VBUS, IBUS, power, CC and D+/D− series rendered on the GPU at up to 1000 SPS,
+  with the USB PD packets drawn over them in wire order
+- The view follows the newest data; pinch or scroll to zoom, drag back through
+  history, **Live** to follow again
+- Choose **PD packets** to browse the packets. Selecting a packet links its
   list row and chart marker. Expand rows to compare decoded fields and raw bytes.
   Click the plot background or press Esc to clear the selection.
-- PD tab with sink detection, CC readings, the negotiated contract, the PD
-  message log and the firmware trace
+- Sink detection, CC readings and the negotiated contract under the readings,
+  and the firmware trace in the packet list
 - Files tab: live recording to Parquet or CSV, and export of the recordings
   stored on the meter
 - Automatic reconnection when the device is replugged
@@ -163,7 +164,6 @@ It cannot plot the recordings stored on the meter yet, only export them. See
 <p align="center">
   <img alt="km003c-slint on Android, charts in the light theme" src="assets/km003c-slint-android-light.png" width="30%">
   <img alt="km003c-slint on Android, charts in the dark theme" src="assets/km003c-slint-android-dark.png" width="30%">
-  <img alt="km003c-slint on Android, PD tab" src="assets/km003c-slint-android-pd.png" width="30%">
 </p>
 
 ### Python Bindings

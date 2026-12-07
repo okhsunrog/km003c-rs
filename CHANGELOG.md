@@ -200,6 +200,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the choice, `?capture=name.km003c` opens a capture served next to the page,
   and an unknown value is reported instead of falling back silently.
 - The web pages of both apps show the KM003C logo as their favicon.
+- The Slint app has one chart for the meter's data and opened captures alike,
+  with the PD packets drawn over it. Its chips switch VBUS, IBUS, power, CC1,
+  CC2, D+ and D− on and off (`Preferences::chart_series`); series of one unit
+  share a Y axis of round steps. The view follows the newest data, keeps
+  following through a zoom, and stops when dragged back. The three charts,
+  their focus switch, the pause buttons and the PD tab are gone: the packet
+  list holds the PD messages and the firmware trace, the sink, contract and
+  CC lines sit under the readings, and the PD settings moved to View. Current
+  in an opened capture keeps its sign, as it does live.
+- `PacketStairs` borrows the timeline instead of owning a copy, so a live
+  timeline can be laid out again as it grows. `Timeline` numbers firmware
+  trace entries like PD entries (`first_trace_number`, `trace_index`).
 - The egui app shares its device-time charts and collapsible PD log between
   live data and opened captures. The chart layout, metrics, Y scales and PD
   filters are in View. Device contains the firmware trace switch. The sink,

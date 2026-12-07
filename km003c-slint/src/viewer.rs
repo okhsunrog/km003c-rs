@@ -1,0 +1,1429 @@
+//! The chart screen. The meter's data and an opened capture are the same kind
+//! of [`Document`]: a [`Timeline`], its series reduced for zooming out and its
+//! PD packets listed. The view follows the newest data of the meter and shows
+//! a whole capture.
+
+// The browser opens captures only, until it streams from the meter over WebUSB.
+#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
+
+use std::cell::RefCell;
+use std::collections::{HashSet, VecDeque};
+use std::ops::Range;
+use std::rc::{Rc, Weak};
+
+use km003c_lib::pd_log::format_hex;
+use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, sender, short_label};
+use km003c_lib::time_view::{TimeView, ZoomFocus};
+use km003c_lib::{MeasurementSample, Metric, PdLogEntry, Sop, Timeline};
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
+use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
+
+use crate::{App, Axis, CAPACITY, DataColors, Packet, PacketMark, PacketOrigin, Viewer};
+
+/// The series the chart can show, in the order of its chips.
+pub const SERIES: [Metric; 7] = [
+    Metric::Voltage,
+    Metric::SignedCurrent,
+    Metric::SignedPower,
+    Metric::Cc1,
+    Metric::Cc2,
+    Metric::DPlus,
+    Metric::DMinus,
+];
+const N: usize = SERIES.len();
+
+/// The meter's data shown at most: the newest samples, with room left in the
+/// GPU buffer for the gaps between them.
+pub const LIVE_SAMPLES: usize = CAPACITY - CAPACITY / 8;
+
+/// The longest span the view follows the meter with, in seconds.
+const MAX_WINDOW: f64 = 3600.0;
+
+impl PacketOrigin {
+    fn of(entry: &PdLogEntry) -> Self {
+        if matches!(entry.sop, Some(Sop::SopPrime | Sop::SopDoublePrime)) {
+            return Self::Cable;
+        }
+        match sender(entry) {
+            Lane::Source => Self::Source,
+            Lane::Sink => Self::Sink,
+            _ => Self::Neutral,
+        }
+    }
+
+    fn of_group(timeline: &Timeline, group: &Group) -> Self {
+        let mut origins = group
+            .items
+            .iter()
+            .map(|item| Self::of(&timeline.pd_entries()[item.first].value));
+        let first = origins.next().unwrap_or(Self::Neutral);
+        if origins.all(|origin| origin == first) {
+            first
+        } else {
+            Self::Neutral
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Frame {
+    time: f64,
+    values: [f32; N],
+}
+
+impl Frame {
+    fn of(time: f64, sample: &MeasurementSample) -> Self {
+        Self {
+            time,
+            values: SERIES.map(|metric| metric.value(sample) as f32),
+        }
+    }
+
+    /// Breaks the lines before a sample that follows lost ones.
+    const fn gap(time: f64) -> Self {
+        Self {
+            time,
+            values: [f32::NAN; N],
+        }
+    }
+
+    fn is_gap(&self) -> bool {
+        self.values[0].is_nan()
+    }
+}
+
+/// Frames of one level that the next level reduces at a time.
+const BLOCK: usize = 128;
+
+#[derive(Default)]
+struct Level {
+    frames: VecDeque<Frame>,
+    /// The frames at the front that the next level holds reduced.
+    reduced: usize,
+}
+
+/// The series at full resolution and reduced again and again, so that any
+/// time span fits the GPU buffer at the finest level holding it.
+#[derive(Default)]
+struct Levels(Vec<Level>);
+
+impl Levels {
+    fn push(&mut self, frame: Frame) {
+        if self.0.is_empty() {
+            self.0.push(Level::default());
+        }
+        self.0[0].frames.push_back(frame);
+        let mut k = 0;
+        while self.0[k].frames.len() - self.0[k].reduced >= BLOCK {
+            let level = &mut self.0[k];
+            let block: Vec<Frame> = level
+                .frames
+                .range(level.reduced..level.reduced + BLOCK)
+                .copied()
+                .collect();
+            level.reduced += BLOCK;
+            if k + 1 == self.0.len() {
+                self.0.push(Level::default());
+            }
+            let next = &mut self.0[k + 1].frames;
+            reduce(&block, |frame| next.push_back(frame));
+            k += 1;
+        }
+    }
+
+    fn trim_before(&mut self, time: f64) {
+        for level in &mut self.0 {
+            let old = level.frames.partition_point(|f| f.time < time);
+            level.frames.drain(..old);
+            level.reduced = level.reduced.saturating_sub(old);
+        }
+    }
+
+    /// Level `l` up to the newest frame: a level lags the one below it by
+    /// the frames not reduced yet, so their tails follow it.
+    fn span(&self, l: usize) -> Span<'_> {
+        Span {
+            main: &self.0[l].frames,
+            tail: (0..l)
+                .rev()
+                .flat_map(|k| self.0[k].frames.range(self.0[k].reduced..).copied())
+                .collect(),
+        }
+    }
+
+    /// The finest level whose frames in `range` fit the GPU buffer, and
+    /// those frames with one more on either side.
+    fn pick(&self, range: [f64; 2]) -> Option<(usize, Span<'_>, Range<usize>)> {
+        for l in 0..self.0.len() {
+            let span = self.span(l);
+            let start = span.partition_point(|f| f.time < range[0]).saturating_sub(1);
+            let end = (span.partition_point(|f| f.time <= range[1]) + 1).min(span.len());
+            if end.saturating_sub(start) <= CAPACITY || l + 1 == self.0.len() {
+                return Some((l, span, end.saturating_sub(CAPACITY).max(start)..end));
+            }
+        }
+        None
+    }
+}
+
+struct Span<'a> {
+    main: &'a VecDeque<Frame>,
+    tail: Vec<Frame>,
+}
+
+impl Span<'_> {
+    fn len(&self) -> usize {
+        self.main.len() + self.tail.len()
+    }
+
+    fn get(&self, index: usize) -> &Frame {
+        self.main
+            .get(index)
+            .unwrap_or_else(|| &self.tail[index - self.main.len()])
+    }
+
+    fn partition_point(&self, pred: impl Fn(&Frame) -> bool) -> usize {
+        let main = self.main.partition_point(&pred);
+        if main < self.main.len() {
+            main
+        } else {
+            main + self.tail.partition_point(pred)
+        }
+    }
+
+    fn frames(&self, range: Range<usize>) -> impl Iterator<Item = &Frame> {
+        let split = self.main.len();
+        let main = range.start.min(split)..range.end.min(split);
+        let tail = range.start.max(split) - split..range.end.max(split) - split;
+        self.main.range(main).chain(&self.tail[tail])
+    }
+}
+
+// Retain the first/last frame and the extrema of every series in time order.
+// Preserve a gap between retained frames whenever the original block was broken.
+fn reduce(block: &[Frame], mut push: impl FnMut(Frame)) {
+    let valid = |f: &Frame| !f.is_gap();
+    let Some(first) = block.iter().position(valid) else {
+        push(block[0]);
+        return;
+    };
+    let mut indices = [first; 2 + 2 * N];
+    for (i, frame) in block.iter().enumerate().filter(|(_, f)| valid(f)) {
+        indices[1] = i;
+        for ch in 0..N {
+            let slot = 2 + 2 * ch;
+            if frame.values[ch] < block[indices[slot]].values[ch] {
+                indices[slot] = i;
+            }
+            if frame.values[ch] > block[indices[slot + 1]].values[ch] {
+                indices[slot + 1] = i;
+            }
+        }
+    }
+    indices.sort_unstable();
+    let mut next = 0;
+    for index in indices {
+        if index < next {
+            continue;
+        }
+        if let Some(gap) = block[next..index].iter().find(|f| !valid(f)) {
+            push(*gap);
+        }
+        push(block[index]);
+        next = index + 1;
+    }
+    if next < block.len() {
+        push(block[next]);
+    }
+}
+
+/// An entry in the packet list. Numbers stay valid while older entries drop
+/// off a live timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Row {
+    Pd(u64),
+    Trace(u64),
+}
+
+/// How the listed rows changed, for the list's views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Change {
+    Added(usize, usize),
+    Reset,
+}
+
+pub struct Document {
+    timeline: Timeline,
+    filter: EntryFilter,
+    stairs: PacketStairs,
+    levels: Levels,
+    /// The lowest and highest value of every series.
+    extents: [[f32; 2]; N],
+    /// The listed rows in time order, with their times.
+    rows: Vec<(u64, Row)>,
+    samples_seen: u64,
+    pd_seen: u64,
+    trace_seen: u64,
+    /// Changes whenever the reduced levels do.
+    generation: u64,
+}
+
+impl Document {
+    pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
+        let mut doc = Self {
+            timeline,
+            filter,
+            stairs: PacketStairs::default(),
+            levels: Levels::default(),
+            extents: [[f32::INFINITY, f32::NEG_INFINITY]; N],
+            rows: Vec::new(),
+            samples_seen: 0,
+            pd_seen: 0,
+            trace_seen: 0,
+            generation: 0,
+        };
+        doc.sync();
+        doc
+    }
+
+    fn decode(bytes: &[u8], filter: EntryFilter) -> Result<(Self, bool), String> {
+        let capture = km003c_lib::capture::Capture::read(bytes).map_err(|e| e.to_string())?;
+        let timeline = Timeline::from_capture(&capture).map_err(|e| e.to_string())?;
+        Ok((Self::new(timeline, filter), capture.truncated))
+    }
+
+    pub fn timeline_mut(&mut self) -> &mut Timeline {
+        &mut self.timeline
+    }
+
+    /// The first and last time of anything held, in seconds.
+    fn full(&self) -> Option<[f64; 2]> {
+        let t = &self.timeline;
+        t.time_range_ms().map(|r| [t.seconds(*r.start()), t.seconds(*r.end())])
+    }
+
+    /// Take in what was added to the timeline since the last call.
+    fn sync(&mut self) -> Vec<Change> {
+        let t = &self.timeline;
+        let added = t.samples_added() - self.samples_seen;
+        if added > 0 {
+            let samples = t.samples();
+            let new = usize::try_from(added).unwrap_or(usize::MAX).min(samples.len());
+            for sample in samples.range(samples.len() - new..) {
+                let time = t.seconds(sample.time_ms);
+                if sample.value.missing_samples > 0 {
+                    self.levels.push(Frame::gap(time));
+                }
+                let frame = Frame::of(time, &sample.value);
+                for (extent, value) in self.extents.iter_mut().zip(frame.values) {
+                    if value.is_finite() {
+                        *extent = [extent[0].min(value), extent[1].max(value)];
+                    }
+                }
+                self.levels.push(frame);
+            }
+            self.samples_seen = t.samples_added();
+            if let Some(front) = samples.front() {
+                self.levels.trim_before(t.seconds(front.time_ms));
+            }
+            self.generation += 1;
+        }
+
+        let pd_end = t.first_pd_number() + t.pd_entries().len() as u64;
+        let trace_end = t.first_trace_number() + t.trace_entries().len() as u64;
+        if (pd_end, trace_end) == (self.pd_seen, self.trace_seen) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        let (first_pd, first_trace) = (t.first_pd_number(), t.first_trace_number());
+        let before = self.rows.len();
+        self.rows.retain(|(_, row)| match *row {
+            Row::Pd(n) => n >= first_pd,
+            Row::Trace(n) => n >= first_trace,
+        });
+        if self.rows.len() != before {
+            changes.push(Change::Reset);
+        }
+        let mut new: Vec<(u64, Row)> = (self.pd_seen.max(first_pd)..pd_end)
+            .filter_map(|n| {
+                let entry = &t.pd_entries()[t.pd_index(n)?];
+                self.filter.keeps(&entry.value).then_some((entry.time_ms, Row::Pd(n)))
+            })
+            .collect();
+        new.extend(
+            (self.trace_seen.max(first_trace)..trace_end)
+                .filter_map(|n| Some((t.trace_entries()[t.trace_index(n)?].time_ms, Row::Trace(n)))),
+        );
+        new.sort_by_key(|(time, _)| *time);
+        if pd_end != self.pd_seen {
+            self.stairs = PacketStairs::new(t, self.filter);
+        }
+        self.pd_seen = pd_end;
+        self.trace_seen = trace_end;
+        for (time, row) in new {
+            let at = self.rows.partition_point(|(t, _)| *t <= time);
+            self.rows.insert(at, (time, row));
+            match changes.last_mut() {
+                Some(Change::Added(start, count)) if *start + *count == at => *count += 1,
+                _ => changes.push(Change::Added(at, 1)),
+            }
+        }
+        changes
+    }
+
+    fn set_filter(&mut self, filter: EntryFilter) {
+        if filter != self.filter {
+            self.filter = filter;
+            self.rows.clear();
+            self.pd_seen = 0;
+            self.trace_seen = 0;
+            self.sync();
+        }
+    }
+
+    /// Forget the data, keeping the decoder state of the meter.
+    fn clear(&mut self) {
+        let filter = self.filter;
+        self.timeline.clear();
+        *self = Self::new(std::mem::take(&mut self.timeline), filter);
+    }
+
+    fn row_time(&self, row: Row) -> Option<u64> {
+        let t = &self.timeline;
+        Some(match row {
+            Row::Pd(n) => t.pd_entries()[t.pd_index(n)?].time_ms,
+            Row::Trace(n) => t.trace_entries()[t.trace_index(n)?].time_ms,
+        })
+    }
+
+    fn position(&self, row: Row) -> Option<usize> {
+        let time = self.row_time(row)?;
+        let start = self.rows.partition_point(|(t, _)| *t < time);
+        self.rows[start..]
+            .iter()
+            .take_while(|(t, _)| *t == time)
+            .position(|(_, r)| *r == row)
+            .map(|i| start + i)
+    }
+
+    fn packet(&self, row: Row, expanded: bool) -> Option<Packet> {
+        let t = &self.timeline;
+        match row {
+            Row::Pd(n) => {
+                let index = t.pd_index(n)?;
+                let entry = &t.pd_entries()[index];
+                let request = self.stairs.unsupported_request(index);
+                Some(Packet {
+                    origin: PacketOrigin::of(&entry.value),
+                    time: format!("{:.3} s", t.seconds(entry.time_ms)).into(),
+                    sop: entry.value.sop.map(|s| s.to_string()).unwrap_or_default().into(),
+                    label: match request {
+                        Some(i) => format!("{} · {}", entry.value.title, short_label(&t.pd_entries()[i].value)),
+                        None => short_label(&entry.value),
+                    }
+                    .into(),
+                    detail: if expanded {
+                        packet_detail(t, index, request).into()
+                    } else {
+                        SharedString::default()
+                    },
+                })
+            }
+            Row::Trace(n) => {
+                let entry = &t.trace_entries()[t.trace_index(n)?];
+                let seconds = t.seconds(entry.time_ms);
+                Some(Packet {
+                    origin: PacketOrigin::Neutral,
+                    time: format!("{seconds:.3} s").into(),
+                    sop: "FW".into(),
+                    label: entry.value.label.as_str().into(),
+                    detail: if expanded {
+                        format!(
+                            "{seconds:.3} s · firmware {}\n{}",
+                            entry.value.source, entry.value.label
+                        )
+                        .into()
+                    } else {
+                        SharedString::default()
+                    },
+                })
+            }
+        }
+    }
+
+    /// The scale of every series: the range of its unit's axis. Hidden
+    /// series share their unit's range too, so showing them is seamless.
+    fn axes(&self, shown: [bool; N]) -> Vec<AxisScale> {
+        let mut axes: Vec<AxisScale> = Vec::new();
+        for (i, metric) in SERIES.iter().enumerate() {
+            let unit = metric.unit();
+            let axis = match axes.iter_mut().position(|a| a.unit == unit) {
+                Some(index) => &mut axes[index],
+                None => {
+                    axes.push(AxisScale {
+                        unit,
+                        range: [f32::INFINITY, f32::NEG_INFINITY],
+                        series: Vec::new(),
+                    });
+                    axes.last_mut().unwrap()
+                }
+            };
+            if shown[i] {
+                axis.series.push(i);
+                let [lo, hi] = self.extents[i];
+                axis.range = [axis.range[0].min(lo), axis.range[1].max(hi)];
+            }
+        }
+        for axis in &mut axes {
+            let least = if axis.unit == "A" { 0.1 } else { 1. };
+            axis.range = axis_range(axis.range, least);
+        }
+        axes
+    }
+}
+
+struct AxisScale {
+    unit: &'static str,
+    range: [f32; 2],
+    /// The shown series on this axis.
+    series: Vec<usize>,
+}
+
+/// Four round steps from zero, or from a round value below zero, to just
+/// above the data; at least up to `least`, so noise does not fill the chart.
+fn axis_range([lo, hi]: [f32; 2], least: f32) -> [f32; 2] {
+    let (lo, hi, least) = (f64::from(lo), f64::from(hi), f64::from(least));
+    let (lo, hi) = if lo <= hi {
+        (lo, (hi * 1.02).max(least))
+    } else {
+        (0., least)
+    };
+    // Noise just below zero does not move the axis off zero.
+    let lo = if lo < -0.05 * hi { lo } else { 0. };
+    let steps = (-6..8).flat_map(|exp| [1., 1.5, 2., 2.5, 3., 4., 5., 6., 8.].map(|m| m * 10_f64.powi(exp)));
+    for step in steps {
+        let bottom = (lo / step).floor() * step;
+        if bottom + 4. * step >= hi * 0.9999 {
+            return [bottom as f32, (bottom + 4. * step) as f32];
+        }
+    }
+    [lo as f32, hi as f32]
+}
+
+fn axis_labels(unit: &str, [lo, hi]: [f32; 2]) -> Vec<SharedString> {
+    let step = (hi - lo) / 4.;
+    // The fewest decimals that show the step exactly.
+    let decimals = (0..4)
+        .find(|&d| {
+            let scaled = step * 10_f32.powi(d);
+            (scaled - scaled.round()).abs() < 1e-3 * scaled.max(1.)
+        })
+        .unwrap_or(4) as usize;
+    (0..=4)
+        .map(|i| format!("{:.decimals$} {unit}", lo + step * (4 - i) as f32).into())
+        .collect()
+}
+
+fn packet_detail(timeline: &Timeline, index: usize, request: Option<usize>) -> String {
+    let packet = &timeline.pd_entries()[index];
+    let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
+    if let Some(request) = request {
+        let request = &timeline.pd_entries()[request];
+        lines.push(format!(
+            "In response to {} at {:.3} s (+{} ms)",
+            short_label(&request.value),
+            timeline.seconds(request.time_ms),
+            packet.time_ms - request.time_ms
+        ));
+    }
+    lines.extend(packet.value.details.iter().cloned());
+    if !packet.value.details.is_empty() && (!packet.value.raw.is_empty() || !timeline.samples().is_empty()) {
+        lines.push(String::new());
+    }
+    if !packet.value.raw.is_empty() {
+        lines.push(format!("Raw: {}", format_hex(&packet.value.raw)));
+    }
+    if let Some(sample) = timeline.sample_near(packet.time_ms) {
+        lines.push(format!(
+            "At {:.3} s · VBUS {:.3} V · IBUS {:+.3} A",
+            timeline.seconds(sample.time_ms),
+            Metric::Voltage.value(&sample.value),
+            Metric::SignedCurrent.value(&sample.value)
+        ));
+    }
+    lines.join("\n")
+}
+
+// The virtualized list formats only requested rows. Expansion follows the
+// entry even when the panel switches between a group and all packets.
+struct PacketList {
+    doc: Rc<RefCell<Document>>,
+    group: RefCell<Option<Vec<Row>>>,
+    expanded: RefCell<HashSet<Row>>,
+    notify: ModelNotify,
+}
+
+impl PacketList {
+    fn new(doc: Rc<RefCell<Document>>) -> Self {
+        Self {
+            doc,
+            group: RefCell::default(),
+            expanded: RefCell::default(),
+            notify: ModelNotify::default(),
+        }
+    }
+
+    fn row(&self, position: usize) -> Option<Row> {
+        match &*self.group.borrow() {
+            Some(rows) => rows.get(position).copied(),
+            None => self.doc.borrow().rows.get(position).map(|(_, row)| *row),
+        }
+    }
+
+    fn position(&self, row: Row) -> Option<usize> {
+        match &*self.group.borrow() {
+            Some(rows) => rows.iter().position(|r| *r == row),
+            None => self.doc.borrow().position(row),
+        }
+    }
+
+    fn set_group(&self, group: Option<Vec<Row>>) {
+        self.group.replace(group);
+        self.notify.reset();
+    }
+
+    fn apply(&self, changes: Vec<Change>) {
+        if self.group.borrow().is_some() {
+            return;
+        }
+        for change in changes {
+            match change {
+                Change::Added(at, count) => self.notify.row_added(at, count),
+                Change::Reset => self.notify.reset(),
+            }
+        }
+    }
+
+    fn toggle_detail(&self, row: Row) -> bool {
+        let mut expanded = self.expanded.borrow_mut();
+        let opening = expanded.insert(row);
+        if !opening {
+            expanded.remove(&row);
+        }
+        drop(expanded);
+        if let Some(position) = self.position(row) {
+            self.notify.row_changed(position);
+        }
+        opening
+    }
+}
+
+impl Model for PacketList {
+    type Data = Packet;
+    fn row_count(&self) -> usize {
+        match &*self.group.borrow() {
+            Some(rows) => rows.len(),
+            None => self.doc.borrow().rows.len(),
+        }
+    }
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+    fn row_data(&self, position: usize) -> Option<Self::Data> {
+        let row = self.row(position)?;
+        let expanded = self.expanded.borrow().contains(&row);
+        Some(self.doc.borrow().packet(row, expanded).unwrap_or(Packet {
+            time: "—".into(),
+            sop: SharedString::default(),
+            label: "No longer held".into(),
+            detail: SharedString::default(),
+            origin: PacketOrigin::Neutral,
+        }))
+    }
+}
+
+#[derive(Default)]
+pub struct State {
+    /// The meter's data; absent in the browser.
+    live: Option<Rc<RefCell<Document>>>,
+    capture: Option<Rc<RefCell<Document>>>,
+    list: Option<Rc<PacketList>>,
+    view: TimeView,
+    size: [f32; 2],
+    marks: Vec<Group>,
+    selected: Option<Row>,
+    group: Option<[f64; 2]>,
+    // Pointer position, device time and last input of a continuous wheel gesture.
+    focus: Option<ZoomFocus>,
+    shown: [bool; N],
+}
+
+pub type Shared = Rc<RefCell<State>>;
+
+impl State {
+    fn current(&self) -> Option<&Rc<RefCell<Document>>> {
+        self.capture.as_ref().or(self.live.as_ref())
+    }
+
+    fn showing_live(&self) -> bool {
+        self.capture.is_none() && self.live.is_some()
+    }
+
+    fn following(&self) -> bool {
+        self.showing_live() && self.view.history.is_none()
+    }
+
+    fn range(&self, doc: &Document, window: f64) -> [f64; 2] {
+        let full = doc.full();
+        match self.view.history {
+            Some(range) => range,
+            None if self.showing_live() => {
+                let last = full.map_or(0., |f| f[1]);
+                [last - window, last]
+            }
+            None => full.map_or([0., 1.], |[a, b]| [a, b.max(a + 0.002)]),
+        }
+    }
+
+    /// Show a document from the start: its whole capture, or the newest data
+    /// of the meter.
+    fn show(&mut self, app: &App, doc: Option<Rc<RefCell<Document>>>) {
+        self.view = TimeView::default();
+        self.selected = None;
+        self.group = None;
+        self.focus = None;
+        self.marks.clear();
+        let ui = app.global::<Viewer>();
+        ui.set_selected_row(-1);
+        ui.set_grouped(false);
+        ui.set_waveform(Default::default());
+        self.list = doc.map(|doc| Rc::new(PacketList::new(doc)));
+        ui.set_packets(self.list.clone().map(ModelRc::from).unwrap_or_default());
+        self.refresh(app);
+    }
+
+    fn refresh(&mut self, app: &App) {
+        let ui = app.global::<Viewer>();
+        ui.set_live(self.showing_live());
+        ui.set_following(self.following());
+        let Some(doc) = self.current().cloned() else {
+            ui.set_marks(ModelRc::default());
+            return;
+        };
+        let doc = doc.borrow();
+        let range = self.range(&doc, f64::from(ui.get_time_window()));
+        let span = range[1] - range[0];
+        let digits = if span < 0.01 {
+            4
+        } else if span < 0.1 {
+            3
+        } else if span < 100. {
+            2
+        } else {
+            0
+        };
+        let ticks: Vec<SharedString> = (0..=4)
+            .map(|i| format!("{:.digits$} s", range[0] + f64::from(i) * span / 4.).into())
+            .collect();
+        ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
+
+        let colors = app.global::<DataColors>().get_series();
+        let axes: Vec<Axis> = doc
+            .axes(self.shown)
+            .into_iter()
+            .filter(|axis| !axis.series.is_empty())
+            .map(|axis| Axis {
+                labels: ModelRc::new(VecModel::from(axis_labels(axis.unit, axis.range))),
+                color: colors.row_data(axis.series[0]).unwrap_or_default(),
+            })
+            .collect();
+        ui.set_axes(ModelRc::new(VecModel::from(axes)));
+
+        let [width, height] = self.size;
+        let timeline = &doc.timeline;
+        let selected_time = self
+            .selected
+            .and_then(|row| doc.row_time(row))
+            .map(|ms| timeline.seconds(ms));
+        ui.set_cursor(selected_time.map_or(-1., |t| ((t - range[0]) / span) as f32));
+        let selected_index = match self.selected {
+            Some(Row::Pd(n)) => timeline.pd_index(n),
+            _ => None,
+        };
+        ui.set_selected_row(
+            self.selected
+                .and_then(|row| self.list.as_ref()?.position(row))
+                .map_or(-1, |p| p as i32),
+        );
+
+        let x = |time| (((time - range[0]) / span) as f32 * width).clamp(0., width);
+        let mut marks = Vec::new();
+        self.marks.clear();
+        // Each row occupies 22 logical pixels. Reserve at least half the plot for the curves.
+        let row_count = ((height / 44.) as usize).clamp(2, 6);
+        for (row_index, row) in doc
+            .stairs
+            .rows(timeline, range, width, row_count)
+            .into_iter()
+            .enumerate()
+        {
+            let mut row = row.into_iter().peekable();
+            while let Some(group) = row.next() {
+                // Keep the final instant visible in the plot's last pixel column.
+                let left = x(group.anchor_time).min((width - 1.).max(0.));
+                let right = row.peek().map_or(width, |next| x(next.anchor_time));
+                marks.push(PacketMark {
+                    caption: group.caption.as_str().into(),
+                    row: row_index as i32,
+                    left,
+                    right,
+                    last_x: x(group.span[1]),
+                    selected: selected_index.is_some_and(|i| group.items.iter().any(|item| item.first == i)),
+                    origin: PacketOrigin::of_group(timeline, &group),
+                });
+                self.marks.push(group);
+            }
+        }
+        ui.set_marks(ModelRc::new(VecModel::from(marks)));
+        app.window().request_redraw();
+    }
+
+    fn select(&mut self, app: &App, row: Row, reveal_in_list: bool) {
+        let Some(doc) = self.current().cloned() else { return };
+        let doc = doc.borrow();
+        let Some(time) = doc.row_time(row).map(|ms| doc.timeline.seconds(ms)) else {
+            return;
+        };
+        let ui = app.global::<Viewer>();
+        let [left, right] = self.range(&doc, f64::from(ui.get_time_window()));
+        if !(left..=right).contains(&time) {
+            let half = (right - left) / 2.;
+            self.view.history = Some([time - half, time + half]);
+            self.focus = None;
+        }
+        self.selected = Some(row);
+        if reveal_in_list {
+            ui.set_panel_open(true);
+            if let Some(position) = self.list.as_ref().and_then(|list| list.position(row)) {
+                ui.set_selected_row(position as i32);
+            }
+            ui.set_reveal_request(ui.get_reveal_request().wrapping_add(1));
+        }
+    }
+
+    fn pick(&mut self, app: &App, index: usize) {
+        let (Some(group), Some(list), Some(doc)) = (self.marks.get(index), self.list.clone(), self.current().cloned())
+        else {
+            return;
+        };
+        let grouped = group.items.len() > 1;
+        let span = group.span;
+        let doc = doc.borrow();
+        let t = &doc.timeline;
+        let number = |i: usize| t.first_pd_number() + i as u64;
+        let selected = group
+            .items
+            .iter()
+            .map(|item| item.first)
+            .find(|&i| t.seconds(t.pd_entries()[i].time_ms) == group.anchor_time)
+            .unwrap_or(group.items[0].first);
+        list.set_group(grouped.then(|| group.items.iter().map(|item| Row::Pd(number(item.first))).collect()));
+        let selected = Row::Pd(number(selected));
+        self.group = grouped.then_some(span);
+        drop(doc);
+        app.global::<Viewer>().set_grouped(grouped);
+        self.select(app, selected, true);
+    }
+
+    fn all_packets(&mut self, app: &App) {
+        let Some(list) = &self.list else { return };
+        list.set_group(None);
+        self.group = None;
+        app.global::<Viewer>().set_grouped(false);
+        if let Some(row) = self.selected {
+            self.select(app, row, true);
+        }
+    }
+
+    fn zoom(&mut self, app: &App, fraction: f32, y: f32, index: i32, factor: f32) {
+        static ORIGIN: std::sync::OnceLock<km003c_lib::runtime::Instant> = std::sync::OnceLock::new();
+        let Some(doc) = self.current().cloned() else { return };
+        let doc = doc.borrow();
+        let ui = app.global::<Viewer>();
+        let window = f64::from(ui.get_time_window());
+        if self.following() {
+            // Keep following: the newest data stays at the right edge.
+            ui.set_time_window((window / f64::from(factor)).clamp(0.002, MAX_WINDOW) as f32);
+            return;
+        }
+        let range = self.range(&doc, window);
+        let span = range[1] - range[0];
+        let pos = fraction * self.size[0];
+        let now = ORIGIN
+            .get_or_init(km003c_lib::runtime::Instant::now)
+            .elapsed()
+            .as_secs_f64();
+        let time = ZoomFocus::anchor(&mut self.focus, [pos, y], now, || {
+            usize::try_from(index)
+                .ok()
+                .and_then(|i| self.marks.get(i))
+                .map_or(range[0] + f64::from(fraction) * span, |mark| mark.anchor_time)
+        });
+        let full = doc.full().unwrap_or([0., 1.]);
+        self.view.zoom(
+            range,
+            ((time - range[0]) / span).clamp(0., 1.),
+            f64::from(factor),
+            ((full[1] - full[0]).max(1.) * 2.).max(window),
+        );
+    }
+
+    fn pan(&mut self, app: &App, fraction: f32) {
+        let Some(doc) = self.current().cloned() else { return };
+        let doc = doc.borrow();
+        let ui = app.global::<Viewer>();
+        let range = self.range(&doc, f64::from(ui.get_time_window()));
+        let [first, last] = doc.full().unwrap_or([0., 1.]);
+        self.view.pan(range, f64::from(fraction), first, last);
+        self.focus = None;
+        // Panning to the newest data follows the meter again.
+        if self.showing_live()
+            && let Some([left, right]) = self.view.history
+            && fraction > 0.
+            && right >= last
+        {
+            ui.set_time_window((right - left).clamp(0.002, MAX_WINDOW) as f32);
+            self.view.live();
+        }
+    }
+
+    fn fit(&mut self) {
+        self.focus = None;
+        if self.showing_live() {
+            self.view.history = self
+                .current()
+                .and_then(|doc| doc.borrow().full())
+                .map(|[a, b]| [a, b.max(a + 0.002)]);
+        } else {
+            self.view.live();
+        }
+    }
+
+    fn entry_filter(app: &App) -> EntryFilter {
+        EntryFilter {
+            good_crc: !app.get_pd_hide_good_crc(),
+            diagnostics: false,
+        }
+    }
+
+    fn set_shown(&mut self, app: &App, shown: [bool; N]) {
+        self.shown = shown;
+        app.global::<Viewer>()
+            .set_shown(ModelRc::new(VecModel::from(shown.to_vec())));
+    }
+
+    /// The series shown, for the preferences.
+    pub fn shown_series(&self) -> Vec<Metric> {
+        SERIES
+            .iter()
+            .zip(self.shown)
+            .filter(|(_, shown)| *shown)
+            .map(|(metric, _)| *metric)
+            .collect()
+    }
+}
+
+/// Open a capture's bytes in place of what is shown.
+fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated: bool) {
+    let ui = app.global::<Viewer>();
+    ui.set_panel_open(false);
+    ui.set_status(if truncated {
+        "Recovered through the last complete capture block".into()
+    } else {
+        "".into()
+    });
+    ui.set_name(name.into());
+    let doc = Rc::new(RefCell::new(doc));
+    let mut s = state.borrow_mut();
+    s.capture = Some(doc.clone());
+    s.show(app, Some(doc));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let (doc, truncated) = Document::decode(bytes, State::entry_filter(app))?;
+    open_capture(app, state, name, doc, truncated);
+    Ok(())
+}
+
+/// Add data to the meter's document: `feed` pushes it into the timeline.
+pub fn feed_live(app: &App, state: &Shared, feed: impl FnOnce(&mut Timeline)) {
+    let mut s = state.borrow_mut();
+    let Some(doc) = s.live.clone() else { return };
+    feed(doc.borrow_mut().timeline_mut());
+    let changes = doc.borrow_mut().sync();
+    if s.showing_live() {
+        if let Some(list) = &s.list {
+            list.apply(changes);
+        }
+        s.refresh(app);
+    }
+}
+
+/// Read the meter's document, as for its PD status.
+pub fn with_live<R>(state: &Shared, read: impl FnOnce(&Timeline) -> R) -> Option<R> {
+    let s = state.borrow();
+    let doc = s.live.as_ref()?.borrow();
+    Some(read(&doc.timeline))
+}
+
+/// Set up the chart screen; `live` holds the meter's data, if there is a meter.
+pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
+    let state = Shared::default();
+    {
+        let mut s = state.borrow_mut();
+        let filter = State::entry_filter(app);
+        s.live = live.map(|timeline| Rc::new(RefCell::new(Document::new(timeline, filter))));
+        s.set_shown(app, SERIES.map(|metric| shown.contains(&metric)));
+        let doc = s.live.clone();
+        s.show(app, doc);
+    }
+    let ui = app.global::<Viewer>();
+    macro_rules! action {
+        ($callback:ident, |$s:ident, $a:ident $(, $arg:ident)*| $body:block) => {{
+            let state = state.clone();
+            let weak = app.as_weak();
+            ui.$callback(move |$($arg),*| {
+                if let Some($a) = weak.upgrade() {
+                    let mut $s = state.borrow_mut();
+                    $body
+                    $s.refresh(&$a);
+                }
+            });
+        }};
+    }
+    action!(on_zoom, |s, app, x, y, mark, factor| {
+        s.zoom(&app, x, y, mark, factor);
+    });
+    action!(on_pan, |s, app, fraction| {
+        s.pan(&app, fraction);
+    });
+    action!(on_resize, |s, app, w, h| {
+        if s.size == [w, h] {
+            return;
+        }
+        s.size = [w.max(1.), h.max(1.)];
+    });
+    action!(on_pick, |s, app, i| {
+        s.pick(&app, i as usize);
+    });
+    action!(on_clear_selection, |s, app| {
+        s.selected = None;
+    });
+    action!(on_inspect, |s, app, position| {
+        if let Some(row) = s.list.as_ref().and_then(|list| list.row(position as usize)) {
+            s.select(&app, row, false);
+        }
+    });
+    action!(on_toggle_detail, |s, app, position| {
+        if let Some(list) = s.list.clone()
+            && let Some(row) = list.row(position as usize)
+        {
+            let opening = list.toggle_detail(row);
+            s.select(&app, row, opening);
+        }
+    });
+    action!(on_all_packets, |s, app| {
+        s.all_packets(&app);
+    });
+    action!(on_fit, |s, app| {
+        s.fit();
+    });
+    action!(on_follow, |s, app| {
+        s.view.live();
+        s.focus = None;
+    });
+    action!(on_fit_group, |s, app| {
+        if let Some([a, b]) = s.group {
+            let margin = ((b - a) * 0.2).max(0.002);
+            s.view.history = Some([a - margin, b + margin]);
+            s.focus = None;
+            s.all_packets(&app);
+        }
+    });
+    action!(on_toggle_series, |s, app, index| {
+        let mut shown = s.shown;
+        if let Some(flag) = shown.get_mut(index as usize) {
+            *flag = !*flag;
+        }
+        s.set_shown(&app, shown);
+    });
+    action!(on_close, |s, app| {
+        s.capture = None;
+        let ui = app.global::<Viewer>();
+        ui.set_name("".into());
+        ui.set_status("".into());
+        ui.set_panel_open(false);
+        let doc = s.live.clone();
+        s.show(&app, doc);
+    });
+    ui.set_size_request(ui.get_size_request().wrapping_add(1));
+    state
+}
+
+/// Show GoodCRC or not, in every document.
+pub fn set_entry_filter(app: &App, state: &Shared) {
+    let mut s = state.borrow_mut();
+    let filter = State::entry_filter(app);
+    for doc in [&s.live, &s.capture].into_iter().flatten() {
+        doc.borrow_mut().set_filter(filter);
+    }
+    let doc = s.current().cloned();
+    s.show(app, doc);
+}
+
+/// Forget the meter's data.
+pub fn clear_live(app: &App, state: &Shared) {
+    let mut s = state.borrow_mut();
+    let Some(doc) = s.live.clone() else { return };
+    doc.borrow_mut().clear();
+    if s.showing_live() {
+        s.show(app, Some(doc));
+    }
+}
+
+/// Open captures from files, on the desktop and Android.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_files(app: &App, state: &Shared, path: Option<std::path::PathBuf>, runtime: &tokio::runtime::Handle) {
+    let ui = app.global::<Viewer>();
+    ui.set_desktop(!cfg!(target_os = "android"));
+    // File I/O and decoding run outside the event loop. Only the most recent
+    // request may replace the displayed document.
+    let generation = Rc::new(std::cell::Cell::new(0u64));
+    let open = {
+        let runtime = runtime.clone();
+        let weak = app.as_weak();
+        let state = state.clone();
+        let generation = generation.clone();
+        move |path: Option<std::path::PathBuf>| {
+            let ticket = generation.get() + 1;
+            generation.set(ticket);
+            let generation = generation.clone();
+            let weak = weak.clone();
+            let state = state.clone();
+            let Some(app) = weak.upgrade() else { return };
+            let filter = State::entry_filter(&app);
+            let task = runtime.spawn_blocking(move || {
+                #[cfg(not(target_os = "android"))]
+                let path = path.or_else(|| {
+                    rfd::FileDialog::new()
+                        .add_filter("KM003C capture", &["km003c"])
+                        .pick_file()
+                });
+                let path = path?;
+                let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                let result = std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| Document::decode(&bytes, filter));
+                Some((name, result))
+            });
+            slint::spawn_local(async move {
+                let (Ok(Some((name, result))), Some(app)) = (task.await, weak.upgrade()) else {
+                    return;
+                };
+                if generation.get() != ticket {
+                    return;
+                }
+                match result {
+                    Ok((doc, truncated)) => open_capture(&app, &state, &name, doc, truncated),
+                    Err(error) => app
+                        .global::<Viewer>()
+                        .set_status(format!("Could not open {name}: {error}").into()),
+                }
+            })
+            .expect("called on the Slint event loop");
+        }
+    };
+    if let Some(path) = path {
+        open(Some(path));
+    }
+    ui.on_open(move || open(None));
+}
+
+/// The GPU side of the chart, kept between frames.
+pub struct Waveform {
+    doc: Weak<RefCell<Document>>,
+    renderer: PlotRenderer,
+    buffer: PlotBuffer,
+    loaded: Option<Loaded>,
+}
+
+/// What the GPU buffer holds: consecutive frames of one level.
+struct Loaded {
+    level: usize,
+    scales: [[f32; 2]; N],
+    generation: u64,
+    first: f64,
+    last: f64,
+    count: usize,
+}
+
+impl State {
+    pub fn render(&self, app: &App, gpu: &slint::GraphicsAPI<'_>, cache: &mut Option<Waveform>) {
+        let ui = app.global::<Viewer>();
+        let Some(doc_rc) = self.current() else {
+            if cache.take().is_some() {
+                ui.set_waveform(Default::default());
+            }
+            return;
+        };
+        let slint::GraphicsAPI::WGPU31 { device, queue, .. } = gpu else {
+            return;
+        };
+        let doc = doc_rc.borrow();
+        let range = self.range(&doc, f64::from(ui.get_time_window()));
+        let picked = doc.levels.pick(range);
+        let Some((level, span, visible)) = picked.filter(|(_, _, v)| v.len() >= 2 && !self.size.contains(&0.)) else {
+            if cache.take().is_some() {
+                ui.set_waveform(Default::default());
+            }
+            return;
+        };
+        if cache.as_ref().is_none_or(|c| !c.doc.ptr_eq(&Rc::downgrade(doc_rc))) {
+            *cache = Some(Waveform {
+                doc: Rc::downgrade(doc_rc),
+                buffer: PlotBuffer::new(N, CAPACITY),
+                renderer: PlotRenderer::new(
+                    device,
+                    queue,
+                    PlotConfig {
+                        num_channels: N,
+                        capacity: CAPACITY,
+                        y_min: 0.,
+                        y_max: 1.,
+                        auto_range: false,
+                        channel_colors: vec![[1.; 4]; N],
+                    },
+                ),
+                loaded: None,
+            });
+        }
+        let wave = cache.as_mut().unwrap();
+        let mut scales = [[0., 1.]; N];
+        for axis in doc.axes(self.shown) {
+            for (i, metric) in SERIES.iter().enumerate() {
+                if metric.unit() == axis.unit {
+                    scales[i] = axis.range;
+                }
+            }
+        }
+        let first = span.get(visible.start).time;
+        let last = span.get(visible.end - 1).time;
+        let fresh = |l: &Loaded| l.level == level && l.scales == scales;
+        let covers = |l: &Loaded| l.first <= first && l.last >= last;
+        let upload = |frames: &mut dyn Iterator<Item = &Frame>, buffer: &PlotBuffer| {
+            let mut times = Vec::new();
+            let mut values = Vec::new();
+            for frame in frames {
+                times.push(frame.time);
+                values.extend(
+                    frame
+                        .values
+                        .iter()
+                        .zip(scales)
+                        .map(|(v, [lo, hi])| (v - lo) / (hi - lo)),
+                );
+            }
+            buffer.push_timed_batch(&times, &values);
+            times.len()
+        };
+        match &mut wave.loaded {
+            // Frames of the finest level never change, so newer ones append.
+            Some(l) if level == 0 && fresh(l) && l.first <= first && l.last < last && l.last >= first => {
+                let from = span.partition_point(|f| f.time <= l.last);
+                let added = upload(&mut span.frames(from..span.len()), &wave.buffer);
+                l.count = (l.count + added).min(CAPACITY);
+                l.last = span.get(span.len() - 1).time;
+                l.first = match span.len().checked_sub(l.count) {
+                    Some(index) => span.get(index).time,
+                    None => f64::NEG_INFINITY,
+                };
+            }
+            Some(l) if fresh(l) && covers(l) && (level == 0 || l.generation == doc.generation) => {}
+            _ => {
+                let start = if span.len() <= CAPACITY {
+                    0
+                } else {
+                    visible.start.min(span.len() - CAPACITY)
+                };
+                let end = (start + CAPACITY).min(span.len());
+                wave.buffer.clear();
+                upload(&mut span.frames(start..end), &wave.buffer);
+                wave.loaded = Some(Loaded {
+                    level,
+                    scales,
+                    generation: doc.generation,
+                    first: span.get(start).time,
+                    last: span.get(end - 1).time,
+                    count: end - start,
+                });
+            }
+        }
+        let loaded = wave.loaded.as_ref().unwrap();
+        let newest = span.partition_point(|f| f.time <= loaded.last).saturating_sub(1);
+        let scale = app.window().scale_factor();
+        let colors = app.global::<DataColors>().get_series();
+        let colors: Vec<_> = (0..N)
+            .map(|i| crate::plot_color(colors.row_data(i).unwrap_or_default(), self.shown[i]))
+            .collect();
+        wave.renderer.set_channel_colors(&colors);
+        let result = wave.renderer.render_view(
+            &wave.buffer,
+            PlotView {
+                width: (self.size[0] * scale).round() as u32,
+                height: (self.size[1] * scale).round() as u32,
+                visible_samples: visible.len() as u32,
+                view_offset: newest.saturating_sub(visible.end - 1) as u32,
+                scale_factor: scale,
+                x_range: Some(range),
+                y_range: Some([0., 1.]),
+            },
+        );
+        if result.rendered {
+            match slint::Image::try_from(result.texture) {
+                Ok(image) => ui.set_waveform(image),
+                Err(e) => tracing::warn!("Could not wrap the chart texture: {e:?}"),
+            }
+            app.window().request_redraw();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FIXTURE: &[u8] = include_bytes!("../../km003c-egui/tests/fixtures/negotiation.km003c");
+
+    fn fixture() -> Document {
+        Document::decode(FIXTURE, EntryFilter::default()).unwrap().0
+    }
+
+    #[test]
+    fn expanded_packets_keep_their_identity_between_group_and_full_list() {
+        let list = PacketList::new(Rc::new(RefCell::new(fixture())));
+        assert_eq!(list.row_count(), 7);
+        let (first, last) = (list.row(1).unwrap(), list.row(6).unwrap());
+        list.toggle_detail(first);
+        list.toggle_detail(last);
+        list.set_group(Some(vec![first, last]));
+        let request = list.row_data(0).unwrap();
+        assert!(request.detail.contains("RDO:") && request.detail.contains("Raw:") && request.detail.contains("VBUS"));
+        assert!(!list.row_data(1).unwrap().detail.is_empty());
+        list.toggle_detail(first);
+        list.set_group(None);
+        assert!(list.row_data(1).unwrap().detail.is_empty());
+        assert!(!list.row_data(6).unwrap().detail.is_empty());
+    }
+
+    #[test]
+    fn overview_keeps_channel_extrema_at_their_original_times_and_breaks_at_a_gap() {
+        let mut frames: Vec<_> = (0..BLOCK)
+            .map(|i| Frame {
+                time: i as f64 * 0.012,
+                values: [0.4; N],
+            })
+            .collect();
+        frames[7].values[0] = 0.98;
+        frames[18].values[1] = 0.02;
+        frames[40] = Frame::gap(frames[40].time);
+        frames[90].values[6] = -1.;
+        let mut overview = Vec::new();
+        reduce(&frames, |f| overview.push(f));
+        assert_eq!(
+            overview.iter().map(|f| f.time).collect::<Vec<_>>(),
+            [0, 7, 18, 40, 90, 127].map(|i| frames[i].time)
+        );
+        assert!(overview[3].is_gap());
+    }
+
+    #[test]
+    fn coarser_levels_reach_the_newest_frame_and_drop_trimmed_ones() {
+        let mut levels = Levels::default();
+        let count = BLOCK * BLOCK * 3 + 5;
+        for i in 0..count {
+            levels.push(Frame {
+                time: i as f64,
+                values: [(i % 7) as f32; N],
+            });
+        }
+        assert!(levels.0.len() >= 3);
+        for l in 0..levels.0.len() {
+            let span = levels.span(l);
+            assert_eq!(span.get(0).time, 0.);
+            assert_eq!(span.get(span.len() - 1).time, (count - 1) as f64, "level {l}");
+            let times: Vec<_> = span.frames(0..span.len()).map(|f| f.time).collect();
+            assert!(times.windows(2).all(|w| w[0] < w[1]), "level {l} is in time order");
+        }
+        let (level, _, visible) = levels.pick([0., count as f64]).unwrap();
+        assert_eq!(level, 0, "{count} frames fit the buffer");
+        assert_eq!(visible, 0..count);
+        levels.trim_before(1000.);
+        assert_eq!(levels.span(0).get(0).time, 1000.);
+        assert!(levels.span(1).get(0).time >= 1000.);
+    }
+
+    #[test]
+    fn live_rows_arrive_in_time_order_and_follow_the_filter() {
+        let capture = km003c_lib::capture::Capture::read(FIXTURE).unwrap();
+        let events: Vec<_> = capture.pd_streams().flat_map(|stream| stream.unwrap().events).collect();
+        let full = fixture();
+        let mut live = Document::new(Timeline::live(Default::default()), EntryFilter::default());
+        let (a, b) = events.split_at(events.len() / 2);
+        let now = km003c_lib::runtime::Instant::now();
+        live.timeline_mut().push_pd_events(a, now);
+        let [Change::Added(0, early)] = live.sync()[..] else {
+            panic!("the first rows are added at the start");
+        };
+        live.timeline_mut().push_pd_events(b, now);
+        assert_eq!(live.sync(), [Change::Added(early, full.rows.len() - early)]);
+        assert_eq!(live.rows, full.rows);
+
+        let mut with_crc = fixture();
+        with_crc.set_filter(EntryFilter {
+            good_crc: true,
+            diagnostics: false,
+        });
+        assert!(with_crc.rows.len() > full.rows.len());
+        let row = full.rows[3].1;
+        assert_eq!(
+            with_crc.position(row),
+            with_crc.rows.iter().position(|(_, r)| *r == row)
+        );
+    }
+
+    #[test]
+    fn axes_share_a_unit_and_take_round_steps() {
+        assert_eq!(axis_range([0.1, 9.2], 1.), [0., 10.]);
+        assert_eq!(axis_range([-0.003, 0.004], 0.1), [0., 0.1]);
+        assert_eq!(axis_range([-1.4, 1.9], 0.1), [-2., 2.]);
+        assert_eq!(axis_range([0., 20.3], 1.), [0., 24.]);
+        assert_eq!(axis_range([f32::INFINITY, f32::NEG_INFINITY], 1.), [0., 1.]);
+        assert_eq!(
+            axis_labels("V", [0., 10.]),
+            ["10.0 V", "7.5 V", "5.0 V", "2.5 V", "0.0 V"].map(SharedString::from)
+        );
+        assert_eq!(
+            axis_labels("A", [-2., 2.]),
+            ["2 A", "1 A", "0 A", "-1 A", "-2 A"].map(SharedString::from)
+        );
+        let doc = fixture();
+        let mut shown = [false; N];
+        shown[0] = true;
+        shown[3] = true;
+        let axes = doc.axes(shown);
+        let volts = axes.iter().find(|a| a.unit == "V").unwrap();
+        assert_eq!(volts.series, [0, 3]);
+        assert!(axes.iter().filter(|a| a.unit != "V").all(|a| a.series.is_empty()));
+    }
+}

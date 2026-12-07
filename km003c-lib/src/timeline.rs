@@ -63,8 +63,8 @@ impl Default for TimelineCapacity {
 /// entries on one time axis.
 ///
 /// Entries keep their place across trimming through stable numbers: the
-/// `n`-th sample or PD entry ever added is number `n`, whatever has dropped
-/// off the front since.
+/// `n`-th sample, PD entry or trace entry ever added is number `n`, whatever
+/// has dropped off the front since.
 #[derive(Debug, Clone, Default)]
 pub struct Timeline {
     capacity: Option<TimelineCapacity>,
@@ -82,6 +82,7 @@ pub struct Timeline {
     origin_ms: Option<u64>,
     samples_added: u64,
     pd_entries_added: u64,
+    trace_entries_added: u64,
     version: u64,
 }
 
@@ -158,6 +159,7 @@ impl Timeline {
             let time_ms = self.trace_clock.extend(entry.timestamp);
             self.note_time(time_ms);
             self.trace_entries.push_back(Timed { time_ms, value: entry });
+            self.trace_entries_added += 1;
         }
         if let Some(capacity) = self.capacity {
             trim(&mut self.trace_entries, capacity.trace_entries);
@@ -262,6 +264,17 @@ impl Timeline {
     pub fn pd_index(&self, number: u64) -> Option<usize> {
         let index = usize::try_from(number.checked_sub(self.first_pd_number())?).ok()?;
         (index < self.pd_entries.len()).then_some(index)
+    }
+
+    /// Number of the first firmware trace entry still held.
+    pub fn first_trace_number(&self) -> u64 {
+        self.trace_entries_added - self.trace_entries.len() as u64
+    }
+
+    /// The index of trace entry `number`, if it is still held.
+    pub fn trace_index(&self, number: u64) -> Option<usize> {
+        let index = usize::try_from(number.checked_sub(self.first_trace_number())?).ok()?;
+        (index < self.trace_entries.len()).then_some(index)
     }
 
     /// Charge, energy and gap totals of the measurements so far.

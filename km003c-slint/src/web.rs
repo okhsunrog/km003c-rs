@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use crate::{App, CAPACITY, CaptureView, capture_view};
+use crate::{App, CAPACITY, Viewer, viewer};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
@@ -10,7 +10,7 @@ extern "C" {
 }
 
 thread_local! {
-    static APP: RefCell<Option<(App, capture_view::Shared)>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<(App, viewer::Shared)>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(start)]
@@ -18,7 +18,7 @@ pub fn start() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     slint::BackendSelector::new()
         .require_wgpu_31(slint::wgpu_31::WGPUConfiguration::Automatic(
-            slint_realtime_plot::required_wgpu_settings(CAPACITY, 2),
+            slint_realtime_plot::required_wgpu_settings(CAPACITY, viewer::SERIES.len()),
         ))
         .select()
         .map_err(|e| e.to_string())?;
@@ -26,10 +26,10 @@ pub fn start() -> Result<(), JsValue> {
     app.set_pd_hide_good_crc(true);
     app.set_theme_index(2);
     app.set_gpu_charts_available(true);
-    let ui = app.global::<CaptureView>();
+    let ui = app.global::<Viewer>();
     ui.set_browser(true);
     ui.set_desktop(true);
-    let state = capture_view::install_actions(&app, Default::default(), || {});
+    let state = viewer::install(&app, None, &km003c_lib::Preferences::default().chart_series);
     ui.on_open(|| open_capture_picker());
     let weak = app.as_weak();
     let viewer = state.clone();
@@ -52,7 +52,7 @@ pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
     APP.with(|slot| {
         let viewer = slot.borrow();
         let (app, state) = viewer.as_ref().ok_or("Viewer is not ready")?;
-        capture_view::load(app, state, name, bytes).map_err(Into::into)
+        viewer::load(app, state, name, bytes).map_err(Into::into)
     })
 }
 #[wasm_bindgen]
@@ -62,7 +62,7 @@ pub fn stats() -> String {
         let Some((app, _)) = viewer.as_ref() else {
             return String::new();
         };
-        let ui = app.global::<CaptureView>();
+        let ui = app.global::<Viewer>();
         format!(
             "{} marks={} packets={} selected={} panel={} texture={:?} ticks={:?}",
             ui.get_name(),

@@ -1,17 +1,17 @@
-use crate::{App, CAPACITY, CaptureView, PdRow, backend, capture_view, files, pd, plot_color};
-use std::cell::{Cell, RefCell};
+use crate::{App, CAPACITY, Viewer, backend, files, viewer};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::{
     AppearanceTheme, DeviceState, MeasurementAccumulator, MeasurementSample, Metric, Preferences, RecordingFormat,
-    SampleRate, Session, SessionEvent,
+    SampleRate, Session, SessionEvent, Timeline, TimelineCapacity,
 };
 use slint::wgpu_31::WGPUConfiguration;
-use slint::{ComponentHandle, FilterModel, Model, VecModel};
-use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, required_wgpu_settings};
+use slint::{ComponentHandle, VecModel};
+use slint_realtime_plot::required_wgpu_settings;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
@@ -30,25 +30,9 @@ const PREFERENCES_INTERVAL: Duration = Duration::from_secs(2);
 /// permission grant, and macOS handles it badly, so only reset elsewhere.
 const USB_RESET: bool = !cfg!(any(target_os = "android", target_os = "macos"));
 
-/// Charts in display order: voltage, current, power.
-/// Signed current and power preserve the meter's direction of flow.
-const CHART_METRICS: [Metric; 3] = [Metric::Voltage, Metric::SignedCurrent, Metric::SignedPower];
-const CHART_COLORS: [[f32; 4]; 3] = [
-    [0.133, 0.773, 0.369, 1.0], // #22c55e
-    [0.231, 0.510, 0.965, 1.0], // #3b82f6
-    [0.961, 0.620, 0.043, 1.0], // #f59e0b
-];
-
-/// The three chart rings plus a count of frames pushed into each.
-///
-/// The count lets a paused view hold still: new frames shift the live edge, so
-/// the view offset has to grow by the same amount.
-struct Charts {
-    buffers: [PlotBuffer; 3],
-    pushed: AtomicU64,
-}
-
-type Buffers = Arc<Charts>;
+/// The readouts: voltage, current, power. Signed current and power preserve
+/// the meter's direction of flow.
+const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::SignedCurrent, Metric::SignedPower];
 
 /// Requests from the UI thread to the task that owns the files.
 #[derive(Debug, Clone, Copy)]
@@ -58,10 +42,6 @@ enum UiCommand {
     LoadCatalog,
     ExportOffline(usize, RecordingFormat),
     SetPdTrace(bool),
-}
-
-fn rate_hz(rate: SampleRate) -> f32 {
-    rate.hz() as f32
 }
 
 fn rate_index(rate: SampleRate) -> usize {
@@ -106,7 +86,7 @@ fn desktop_dirs() -> Dirs {
 }
 
 /// The UI's settings as preferences, keeping the fields it has no control for.
-fn current_preferences(app: &App, saved: &Preferences) -> Preferences {
+fn current_preferences(app: &App, chart: &viewer::Shared, saved: &Preferences) -> Preferences {
     let mut preferences = saved.clone();
     preferences.theme = match app.get_theme_index() {
         1 => AppearanceTheme::Light,
@@ -116,7 +96,8 @@ fn current_preferences(app: &App, saved: &Preferences) -> Preferences {
     if let Some(&rate) = SampleRate::ALL.get(app.get_rate_index().max(0) as usize) {
         preferences.sample_rate = rate;
     }
-    preferences.time_window_seconds = Some(f64::from(app.get_time_window()));
+    preferences.time_window_seconds = Some(f64::from(app.global::<Viewer>().get_time_window()));
+    preferences.chart_series = chart.borrow().shown_series();
     preferences.recording_format = format_at(app.get_recording_format_index());
     preferences.pd_hide_good_crc = app.get_pd_hide_good_crc();
     preferences.pd_trace_enabled = app.get_pd_trace_enabled();
@@ -134,7 +115,10 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let headless = backend::is_headless(std::env::var("SLINT_BACKEND").ok().as_deref());
     if !headless {
         slint::BackendSelector::new()
-            .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(CAPACITY, 2)))
+            .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(
+                CAPACITY,
+                viewer::SERIES.len(),
+            )))
             .select()
             .expect("Unable to create Slint backend with WGPU renderer");
     }
@@ -153,28 +137,27 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         AppearanceTheme::Light => 1,
         AppearanceTheme::Dark => 2,
     });
-    app.set_capacity(CAPACITY as i32);
     app.set_rate_index(rate_index(initial_rate) as i32);
-    app.set_sample_rate(rate_hz(initial_rate));
     if let Some(seconds) = preferences.time_window_seconds {
-        app.set_time_window(seconds as f32);
+        app.global::<Viewer>().set_time_window(seconds as f32);
     }
     app.set_recording_format_index(format_index(preferences.recording_format));
     app.set_pd_hide_good_crc(preferences.pd_hide_good_crc);
     app.set_pd_trace_enabled(preferences.pd_trace_enabled);
     app.set_recordings_dir(dirs.recordings.display().to_string().into());
 
-    let buffers: Buffers = Arc::new(Charts {
-        buffers: std::array::from_fn(|_| PlotBuffer::new(1, CAPACITY)),
-        pushed: AtomicU64::new(0),
+    let live = Timeline::live(TimelineCapacity {
+        samples: viewer::LIVE_SAMPLES,
+        ..TimelineCapacity::default()
     });
-
+    let chart = viewer::install(&app, Some(live), &preferences.chart_series);
+    CHART.set(Some(chart.clone()));
     #[cfg(not(target_os = "android"))]
     let capture_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
     #[cfg(target_os = "android")]
     let capture_path = None;
     let open_live = capture_path.is_none();
-    let viewer = capture_view::install(&app, capture_path, runtime.handle());
+    viewer::install_files(&app, &chart, capture_path, runtime.handle());
 
     let (session, events) = {
         let _guard = runtime.enter();
@@ -183,7 +166,6 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let (commands, command_rx) = mpsc::unbounded_channel();
     let pump = Pump::new(
         session.clone(),
-        buffers.clone(),
         app.as_weak(),
         dirs.clone(),
         initial_rate,
@@ -257,39 +239,24 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         });
     }
 
-    // Every row is kept; the view filters out GoodCRC while the box is ticked.
-    let pd_rows = Rc::new(VecModel::<PdRow>::default());
-    PD_ROWS.set(Some(pd_rows.clone()));
-    let hide_good_crc = Rc::new(Cell::new(app.get_pd_hide_good_crc()));
-    let visible_rows = Rc::new(FilterModel::new(pd_rows.clone(), {
-        let hide_good_crc = hide_good_crc.clone();
-        move |row: &PdRow| !(hide_good_crc.get() && row.good_crc)
-    }));
-    app.set_pd_rows(visible_rows.clone().into());
     {
-        let visible_rows = visible_rows.clone();
-        app.on_pd_filter_changed(move |hide| {
-            hide_good_crc.set(hide);
-            visible_rows.reset();
+        let weak = app.as_weak();
+        let chart = chart.clone();
+        app.on_pd_filter_changed(move |_| {
+            if let Some(app) = weak.upgrade() {
+                viewer::set_entry_filter(&app, &chart);
+            }
         });
     }
     {
-        let pd_rows = pd_rows.clone();
-        app.on_pd_clear(move || pd_rows.set_vec(Vec::new()));
+        let weak = app.as_weak();
+        let chart = chart.clone();
+        app.on_clear_live(move || {
+            if let Some(app) = weak.upgrade() {
+                viewer::clear_live(&app, &chart);
+            }
+        });
     }
-    app.on_pd_row_toggled(move |index| {
-        let Ok(index) = usize::try_from(index) else {
-            return;
-        };
-        if index >= visible_rows.row_count() {
-            return;
-        }
-        let source = visible_rows.unfiltered_row(index);
-        if let Some(mut row) = pd_rows.row_data(source) {
-            row.expanded = !row.expanded;
-            pd_rows.set_row_data(source, row);
-        }
-    });
 
     // Settings are written when they change, checked on a timer so a pinch
     // zoom does not write the file on every frame.
@@ -298,11 +265,12 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         let weak = app.as_weak();
         let saved = saved_preferences.clone();
         let path = dirs.preferences.clone();
+        let chart = chart.clone();
         move || {
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let current = current_preferences(&app, &saved.borrow());
+            let current = current_preferences(&app, &chart, &saved.borrow());
             if current == *saved.borrow() {
                 return;
             }
@@ -322,7 +290,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     if headless {
         info!("Headless MCP inspection uses software rendering; GPU charts require a windowed backend");
     } else {
-        install_renderer(&app, buffers, viewer);
+        install_renderer(&app, chart);
     }
     app.run().expect("event loop failed");
 
@@ -332,127 +300,18 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     runtime.shutdown_timeout(Duration::from_secs(5));
 }
 
-/// Render the three charts from their ring buffers before every frame.
-fn install_renderer(app: &App, buffers: Buffers, viewer: capture_view::Shared) {
-    let mut capture_gpu = None;
-    let mut renderers: Option<[PlotRenderer; 3]> = None;
-    let mut last_pushed = 0u64;
+/// Render the chart before every frame.
+fn install_renderer(app: &App, chart: viewer::Shared) {
+    let mut cache = None;
     let weak = app.as_weak();
     app.window()
         .set_rendering_notifier(move |state, graphics_api| match state {
-            slint::RenderingState::RenderingSetup => {
-                if let slint::GraphicsAPI::WGPU31 { device, queue, .. } = graphics_api {
-                    renderers = Some(std::array::from_fn(|chart| {
-                        PlotRenderer::new(
-                            device,
-                            queue,
-                            PlotConfig {
-                                num_channels: 1,
-                                capacity: CAPACITY,
-                                y_min: 0.0,
-                                y_max: 1.0,
-                                auto_range: true,
-                                channel_colors: vec![CHART_COLORS[chart]],
-                            },
-                        )
-                    }));
-                }
-            }
             slint::RenderingState::BeforeRendering => {
-                let (Some(renderers), Some(app)) = (renderers.as_mut(), weak.upgrade()) else {
-                    return;
-                };
-                if !app.global::<CaptureView>().get_name().is_empty() {
-                    viewer.borrow().render(&app, graphics_api, &mut capture_gpu);
-                    return;
-                }
-                capture_gpu = None;
-                app.set_available_samples(buffers.buffers[0].available_samples() as i32);
-                let pushed = buffers.pushed.load(Ordering::Relaxed);
-                let new_frames = pushed.saturating_sub(last_pushed);
-                last_pushed = pushed;
-                if !app.get_paused() {
-                    app.set_paused_shift(0);
-                } else if new_frames > 0 {
-                    // Keep the paused view on the same samples while data
-                    // arrives, and the time labels on the pause moment.
-                    let grow = |value: i32| (i64::from(value) + new_frames as i64).min(CAPACITY as i64) as i32;
-                    app.set_view_offset(grow(app.get_view_offset()));
-                    app.set_paused_shift(grow(app.get_paused_shift()));
-                }
-                let visible = app.get_visible_samples().max(2) as u32;
-                let offset = app.get_effective_view_offset().max(0) as u32;
-                let scale = app.window().scale_factor();
-                let sizes = [
-                    (app.get_voltage_texture_width(), app.get_voltage_texture_height()),
-                    (app.get_current_texture_width(), app.get_current_texture_height()),
-                    (app.get_power_texture_width(), app.get_power_texture_height()),
-                ];
-
-                let mut rendered = false;
-                let colors = [app.get_voltage_color(), app.get_current_color(), app.get_power_color()];
-                for (chart, renderer) in renderers.iter_mut().enumerate() {
-                    if app.get_tab() != 0 {
-                        continue;
-                    }
-                    let (width, height) = sizes[chart];
-                    if width <= 0 || height <= 0 {
-                        continue;
-                    }
-                    let color = colors[chart];
-                    renderer.set_channel_colors(&[plot_color(color, true)]);
-                    let output = renderer.render(
-                        &buffers.buffers[chart],
-                        width.max(1) as u32,
-                        height.max(1) as u32,
-                        visible,
-                        offset,
-                        scale,
-                    );
-                    if !output.rendered {
-                        continue;
-                    }
-                    rendered = true;
-                    let texture = match slint::Image::try_from(output.texture) {
-                        Ok(texture) => texture,
-                        Err(error) => {
-                            tracing::warn!("Plot texture could not be wrapped: {error:?}");
-                            continue;
-                        }
-                    };
-                    let divisions = output.y_divisions as i32;
-                    match chart {
-                        0 => {
-                            app.set_voltage_texture(texture);
-                            app.set_voltage_y_min(output.y_min);
-                            app.set_voltage_y_max(output.y_max);
-                            app.set_voltage_y_divisions(divisions);
-                        }
-                        1 => {
-                            app.set_current_texture(texture);
-                            app.set_current_y_min(output.y_min);
-                            app.set_current_y_max(output.y_max);
-                            app.set_current_y_divisions(divisions);
-                        }
-                        _ => {
-                            app.set_power_texture(texture);
-                            app.set_power_y_min(output.y_min);
-                            app.set_power_y_max(output.y_max);
-                            app.set_power_y_divisions(divisions);
-                        }
-                    }
-                }
-
-                // Draw again only while the plots change: new samples request
-                // a frame from the readout timer, so an idle window stays idle.
-                if rendered {
-                    app.window().request_redraw();
+                if let Some(app) = weak.upgrade() {
+                    chart.borrow().render(&app, graphics_api, &mut cache);
                 }
             }
-            slint::RenderingState::RenderingTeardown => {
-                renderers = None;
-                capture_gpu = None;
-            }
+            slint::RenderingState::RenderingTeardown => cache = None,
             _ => {}
         })
         .expect("Unable to set rendering notifier");
@@ -463,7 +322,7 @@ fn install_renderer(app: &App, buffers: Buffers, viewer: capture_view::Shared) {
 struct Readout {
     status: Option<String>,
     device: Option<String>,
-    sample_rate: Option<(f32, i32)>,
+    rate_index: Option<i32>,
     measurement: Option<MeasurementSample>,
     live: Option<bool>,
 }
@@ -479,16 +338,14 @@ fn update_ui(app: &slint::Weak<App>, readout: Readout) {
         if let Some(device) = readout.device {
             app.set_device(device.into());
         }
-        if let Some((hz, index)) = readout.sample_rate {
-            app.set_sample_rate(hz);
+        if let Some(index) = readout.rate_index {
             app.set_rate_index(index);
-            app.set_view_offset(0);
         }
         if let Some(sample) = readout.measurement {
             app.set_has_reading(true);
             app.set_measurement_live(true);
             app.set_sample_age_seconds(0.0);
-            let [voltage, current, power] = CHART_METRICS.map(|metric| metric.value(&sample));
+            let [voltage, current, power] = READOUT_METRICS.map(|metric| metric.value(&sample));
             app.set_voltage_text(format!("{voltage:.3}").into());
             app.set_current_text(format!("{current:.3}").into());
             app.set_power_text(format!("{power:.3}").into());
@@ -553,49 +410,50 @@ fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
 }
 
 thread_local! {
-    /// The unfiltered PD log, owned by the UI thread.
-    static PD_ROWS: Cell<Option<Rc<VecModel<PdRow>>>> = const { Cell::new(None) };
+    /// The chart, owned by the UI thread.
+    static CHART: RefCell<Option<viewer::Shared>> = const { RefCell::new(None) };
 }
 
-/// Append new PD rows to the log, dropping the oldest past the limit.
-fn apply_pd_update(app: &slint::Weak<App>, update: pd::PdUpdate) {
+/// Add data to the meter's document on the UI thread; `pd_summary` also
+/// updates the PD line under the readouts.
+fn feed(app: &slint::Weak<App>, pd_summary: bool, feed: impl FnOnce(&mut Timeline) + Send + 'static) {
     let _ = app.upgrade_in_event_loop(move |app| {
-        let rows = PD_ROWS.take();
-        if let Some(model) = &rows {
-            for row in update.rows {
-                model.push(row);
-            }
-            while model.row_count() > pd::MAX_ROWS {
-                model.remove(0);
-            }
-        }
-        PD_ROWS.set(rows);
-        if let Some(contract) = update.contract {
-            app.set_pd_contract(contract.into());
+        let Some(chart) = CHART.with_borrow(Clone::clone) else {
+            return;
+        };
+        viewer::feed_live(&app, &chart, feed);
+        if pd_summary && let Some(summary) = viewer::with_live(&chart, summarize_pd) {
+            app.set_pd_summary(summary.into());
         }
     });
 }
 
-fn set_pd_status(app: &slint::Weak<App>, lines: pd::PdStatusLines) {
-    let _ = app.upgrade_in_event_loop(move |app| {
-        app.set_pd_sink(lines.sink.into());
-        app.set_pd_lines(lines.lines.into());
-        if let Some(contract) = lines.contract {
-            app.set_pd_contract(contract.into());
-        }
-    });
+/// The sink, the power contract and the CC lines in one line.
+fn summarize_pd(timeline: &Timeline) -> String {
+    let sink = match timeline.sink_attached() {
+        Some(true) => "Sink attached",
+        Some(false) => "No sink",
+        None => "Sink: detecting…",
+    };
+    let mut summary = format!("{sink} · Contract: {}", timeline.contract());
+    if let Some(status) = timeline.last_status() {
+        summary += &format!(
+            " · CC1 {:.2} V · CC2 {:.2} V",
+            status.cc1.get::<volt>(),
+            status.cc2.get::<volt>()
+        );
+    }
+    summary
 }
 
 /// Turns session events into plot samples, files and UI updates.
 struct Pump {
     session: Session,
-    buffers: Buffers,
     app: slint::Weak<App>,
     dirs: Arc<Dirs>,
     accumulator: MeasurementAccumulator,
     rate: SampleRate,
     last_readout: Instant,
-    pd: pd::PdState,
     last_pd_status: Instant,
     pd_trace_enabled: bool,
     device: Option<Arc<DeviceState>>,
@@ -604,24 +462,15 @@ struct Pump {
 }
 
 impl Pump {
-    fn new(
-        session: Session,
-        buffers: Buffers,
-        app: slint::Weak<App>,
-        dirs: Arc<Dirs>,
-        rate: SampleRate,
-        pd_trace_enabled: bool,
-    ) -> Self {
+    fn new(session: Session, app: slint::Weak<App>, dirs: Arc<Dirs>, rate: SampleRate, pd_trace_enabled: bool) -> Self {
         Self {
             session,
-            buffers,
             app,
             files: Files::new(dirs.clone()),
             dirs,
             accumulator: MeasurementAccumulator::default(),
             rate,
             last_readout: Instant::now() - READOUT_INTERVAL,
-            pd: pd::PdState::default(),
             last_pd_status: Instant::now() - PD_STATUS_INTERVAL,
             pd_trace_enabled,
             device: None,
@@ -705,48 +554,43 @@ impl Pump {
             SessionEvent::Samples(samples) => self.samples(samples),
             SessionEvent::StreamingStopped => update_ui(&self.app, status("Acquisition stopped".to_string())),
             SessionEvent::StreamingStarted(new_rate) => {
-                // Samples are placed by index, so a new rate starts a new series.
+                // The chart places samples by time, so a new rate continues
+                // it; the gap before the first new sample is no loss.
                 if new_rate == self.rate {
                     self.accumulator.reset_continuity();
                 } else {
-                    for buffer in &self.buffers.buffers {
-                        buffer.clear();
-                    }
                     self.accumulator.reset();
                 }
                 self.rate = new_rate;
+                feed(&self.app, false, Timeline::reset_continuity);
                 update_ui(
                     &self.app,
                     Readout {
                         status: Some(format!("Streaming at {new_rate}")),
-                        sample_rate: Some((rate_hz(new_rate), rate_index(new_rate) as i32)),
+                        rate_index: Some(rate_index(new_rate) as i32),
                         ..Readout::default()
                     },
                 );
             }
-            SessionEvent::PdEvents(events) => apply_pd_update(&self.app, self.pd.events(&events, Instant::now())),
+            SessionEvent::PdEvents(events) => {
+                feed(&self.app, true, move |timeline| {
+                    timeline.push_pd_events(&events, km003c_lib::runtime::Instant::now());
+                });
+            }
             SessionEvent::PdStatusUpdate(status) => {
                 let now = Instant::now();
-                let lines = self.pd.status(&status, now);
-                if lines.contract.is_some() || now.duration_since(self.last_pd_status) >= PD_STATUS_INTERVAL {
+                let summary = now.duration_since(self.last_pd_status) >= PD_STATUS_INTERVAL;
+                if summary {
                     self.last_pd_status = now;
-                    set_pd_status(&self.app, lines);
                 }
+                feed(&self.app, summary, move |timeline| {
+                    timeline.push_status(status, km003c_lib::runtime::Instant::now());
+                });
             }
-            SessionEvent::PdTrace(trace) => {
-                let rows = pd::trace_rows(&trace);
-                apply_pd_update(&self.app, pd::PdUpdate { rows, contract: None });
-            }
+            SessionEvent::PdTrace(trace) => feed(&self.app, false, move |timeline| timeline.push_trace(&trace)),
             SessionEvent::Connected(state) => {
                 info!("Connected to {} (FW {})", state.model(), state.firmware_version());
-                let contract = self.pd.device_reconnected();
-                apply_pd_update(
-                    &self.app,
-                    pd::PdUpdate {
-                        rows: Vec::new(),
-                        contract: Some(contract),
-                    },
-                );
+                feed(&self.app, true, Timeline::device_connected);
                 if self.pd_trace_enabled {
                     let _ = self.session.set_pd_trace_enabled(true);
                 }
@@ -780,15 +624,9 @@ impl Pump {
                 update_ui(&self.app, status("Disconnected".to_string()));
                 self.device = None;
                 apply_files(&self.app, self.files.device_disconnected());
-                // The contract stays: the sink may still be plugged in.
-                set_pd_status(
-                    &self.app,
-                    pd::PdStatusLines {
-                        sink: "—".to_string(),
-                        lines: "—".to_string(),
-                        contract: None,
-                    },
-                );
+                // The data and the contract stay: the sink may still be plugged in.
+                feed(&self.app, false, Timeline::device_disconnected);
+                let _ = self.app.upgrade_in_event_loop(|app| app.set_pd_summary("".into()));
                 if retry_when_present {
                     schedule_reconnect(&self.session, self.rate);
                 }
@@ -807,24 +645,14 @@ impl Pump {
     }
 
     fn samples(&mut self, samples: Vec<km003c_lib::AdcQueueSample>) {
-        let mut measurements = Vec::with_capacity(samples.len());
-        for sample in samples {
-            let Some(measurement) = self.accumulator.push(sample, self.rate) else {
-                continue;
-            };
-            // The plot's X axis is the sample index, so a gap has to occupy
-            // its slots; NaN renders as a break in the line.
-            let gap = usize::from(measurement.missing_samples).min(CAPACITY);
-            for (chart, metric) in CHART_METRICS.iter().enumerate() {
-                let buffer = &self.buffers.buffers[chart];
-                for _ in 0..gap {
-                    buffer.push_frame(&[f32::NAN]);
-                }
-                buffer.push_frame(&[metric.value(&measurement) as f32]);
-            }
-            self.buffers.pushed.fetch_add(gap as u64 + 1, Ordering::Relaxed);
-            measurements.push(measurement);
-        }
+        let measurements: Vec<_> = samples
+            .iter()
+            .filter_map(|&sample| self.accumulator.push(sample, self.rate))
+            .collect();
+        let rate = self.rate;
+        feed(&self.app, false, move |timeline| {
+            timeline.push_samples(&samples, rate);
+        });
         let Some(&latest) = measurements.last() else {
             return;
         };

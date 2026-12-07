@@ -94,6 +94,8 @@ pub struct Preferences {
     pub pd_packet_view: bool,
     /// Leave GoodCRC acknowledgements out of the PD log.
     pub pd_hide_good_crc: bool,
+    /// The series the Slint app's chart shows.
+    pub chart_series: Vec<Metric>,
 }
 
 impl Default for Preferences {
@@ -113,6 +115,7 @@ impl Default for Preferences {
             pd_trace_enabled: false,
             pd_packet_view: false,
             pd_hide_good_crc: true,
+            chart_series: vec![Metric::Voltage, Metric::SignedCurrent],
         }
     }
 }

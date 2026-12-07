@@ -1,14 +1,15 @@
 //! Slint monitor for desktop and Android, and a browser capture viewer.
 //!
-//! The device session from km003c-lib runs on a Tokio runtime. Its samples go
-//! through the shared [`km003c_lib::MeasurementAccumulator`] into lock-protected ring
-//! buffers, which `slint-realtime-plot` renders on the GPU each frame.
-//! Recording, offline export, the PD contract and the preferences come from
-//! km003c-lib as well, so they behave as in the egui app.
+//! The device session from km003c-lib runs on a Tokio runtime. Its samples
+//! and PD events go into a [`km003c_lib::Timeline`] on the UI thread, the same
+//! kind of document an opened capture is, and `slint-realtime-plot` draws its
+//! series on the GPU each frame. Recording, offline export, the PD contract
+//! and the preferences come from km003c-lib as well, so they behave as in the
+//! egui app.
 
 slint::include_modules!();
 
-mod capture_view;
+mod viewer;
 #[cfg(target_arch = "wasm32")]
 mod web;
 
@@ -22,10 +23,8 @@ mod backend;
 mod dynamic_colors;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
-#[cfg(not(target_arch = "wasm32"))]
-mod pd;
 
-/// Ring capacity per chart: 4.4 minutes at 1000 SPS, 87 minutes at 50 SPS.
+/// Frames the chart's GPU buffer holds: 4.4 minutes at 1000 SPS.
 const CAPACITY: usize = 1 << 18;
 
 // The plot texture is sRGB, so shader colors are linear.

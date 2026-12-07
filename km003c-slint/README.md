@@ -7,40 +7,45 @@ the meter plugged into the phone.
 <p align="center">
   <img alt="km003c-slint on Android, charts in the light theme" src="../assets/km003c-slint-android-light.png" width="30%">
   <img alt="km003c-slint on Android, charts in the dark theme" src="../assets/km003c-slint-android-dark.png" width="30%">
-  <img alt="km003c-slint on Android, PD tab" src="../assets/km003c-slint-android-pd.png" width="30%">
 </p>
 
-It plots voltage, current and power from the AdcQueue stream at 2, 10, 50 or
-1000 SPS. Current and power preserve their sign, so reverse flow stays visible.
-The charts use the shared [`realtime-plot`](../realtime-plot)
-GPU core through the local `slint-realtime-plot` adapter. It draws the samples as anti-aliased line segments when zoomed in and as a
-min/max envelope when zoomed out. A 262,144-sample ring per chart holds
-4.4 minutes at 1000 SPS or 87 minutes at 50 SPS.
+One chart shows the meter's data with the USB PD packets drawn over it, the
+same screen as an opened capture. Chips switch its series on and off: VBUS,
+IBUS, power, CC1, CC2, D+ and D−. Series of one unit share a Y axis, the first
+unit on the left and the others on the right, in four round steps from zero.
+Current and power preserve their sign, so reverse flow stays visible. The
+shown series and the time window are remembered between runs.
 
-Device handling is the same as in `km003c-egui`: both use the `session` and
-`measurement` modules of `km003c-lib`. Gaps in the sample sequence show as
-breaks in the line rather than being joined across.
+The AdcQueue stream runs at 2, 10, 50 or 1000 SPS. Samples and PD events go
+into a `Timeline` from `km003c-lib`, which keeps the newest 229,376 samples:
+3.8 minutes at 1000 SPS or 76 minutes at 50 SPS. The chart reduces them level
+by level, keeping each block's extremes at their times, and draws the finest
+level that fits the 262,144-frame GPU buffer of the shared
+[`realtime-plot`](../realtime-plot) core: anti-aliased line segments when
+zoomed in and a min/max envelope when zoomed out. Gaps in the sample sequence
+show as breaks in the line rather than being joined across.
 
-- Pinch or scroll to zoom, double tap or double click to pause, drag to pan
-  while paused. The time axis stays on the pause moment while data keeps
-  arriving.
-- In a short window, the wheel scrolls the page; Ctrl+wheel still zooms time.
-  Shared controls select all charts or one expanded chart. Landscape uses a
-  compact navigation bar and wide desktop windows use a navigation rail.
+- The view follows the newest data. Pinch or scroll to change the time window
+  while following; dragging back in time leaves it, **Live** or dragging to the
+  newest data returns, and **Fit** shows everything held.
+- PD packets stand on the chart as labels in stairs, coloured by sender, with
+  counts where they crowd. **PD packets** opens their list: tap a label or a
+  row for its time, decoded fields and bytes. GoodCRC is hidden by default,
+  and the firmware's Type-C and protocol-engine trace can be listed too, both
+  from View. **Clear the meter's data** in View starts the chart over.
+- Under the readings, a line shows whether a sink is attached, the power
+  contract and the CC1/CC2 voltages. A contract survives a reconnect of the
+  meter, marked as seen before it, until the sink is unplugged.
 - Light, dark and system themes are available from View and remembered between
   runs. The palette changes both the readings and the GPU lines. A stopped or
   disconnected stream marks its last reading rather than presenting it as live.
+- Landscape uses a compact navigation bar and wide desktop windows use a
+  navigation rail.
 - The device reconnects on its own when it is replugged.
-- The status line counts received, missing and discarded samples.
 - On Android the screen stays on while the app is in front.
 
-The PD tab shows whether a sink is attached, the CC1/CC2 and VBUS readings,
-the power contract as the negotiation establishes it, and the PD message log
-in time order. Tapping a message expands its PDOs or RDO; GoodCRC
-acknowledgements are hidden by default, and the firmware's Type-C and
-protocol-engine trace can be mixed in. A contract survives a reconnect of the
-meter, marked as seen before it, until the sink is unplugged. The log and the
-contract come from `km003c-lib`, as in the egui timeline.
+Device handling is the same as in `km003c-egui`: both use the `session`,
+`measurement` and `timeline` modules of `km003c-lib`.
 
 The Files tab records the live stream to Parquet or CSV and exports the
 recordings stored on the meter. The record button in the top bar starts and
@@ -51,11 +56,9 @@ to `~/Documents/KM003C` on the desktop and to
 `adb pull` reaches them. Settings are remembered between runs.
 
 On desktop, **Open capture** (the folder in the top bar) or a positional
-`.km003c` file opens a recording on its device time axis. VBUS and |IBUS|
-share one plot with separate scales. Click a packet for its timestamp, header
-and bytes, or click a count to inspect the members and zoom to that group.
-Scroll to zoom around a packet or the pointer, drag to pan, and use **Fit**
-for the whole recording. Opening a file at launch skips device discovery.
+`.km003c` file opens a recording in the same chart, which then shows the whole
+capture; **Back to the meter** returns to the live data. Opening a file at
+launch skips device discovery.
 
 Not yet ported from `km003c-egui`: plotting the recordings stored on the
 meter, and metric selection per chart.
@@ -92,7 +95,7 @@ SLINT_EMIT_DEBUG_INFO=1 SLINT_MCP_PORT=9315 cargo run --features mcp --locked
 The app lets Slint initialize that backend automatically, without requesting
 WGPU or installing a GPU rendering notifier. Headless mode supports the real
 UI, callbacks, settings, and MCP screenshots; custom GPU chart textures require
-the windowed backend. The Charts page labels this limitation. Use a windowed
+the windowed backend. The chart labels this limitation. Use a windowed
 MCP session to validate GPU chart rendering.
 
 `KM003C_AUTO_CONNECT=0` disables discovery and capture at startup; Reconnect

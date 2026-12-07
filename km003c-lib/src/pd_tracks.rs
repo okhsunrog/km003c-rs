@@ -244,7 +244,7 @@ pub fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) 
 }
 
 /// Which PD entries get a row and a marker.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct EntryFilter {
     pub good_crc: bool,
     pub diagnostics: bool,
@@ -315,12 +315,15 @@ impl Group {
     }
 }
 
-/// Row assignments for an immutable recording. A cable exchange immediately
-/// followed by a power offer shares its staircase with the negotiation.
-/// Unmatched traffic uses a short idle gap as a visual separator.
+/// Row assignments for the PD entries of a timeline. A cable exchange
+/// immediately followed by a power offer shares its staircase with the
+/// negotiation. Unmatched traffic uses a short idle gap as a visual separator.
 /// Within a staircase, ties retain capture order and filtered packets take no space.
+///
+/// The rows refer to entries by index, so they hold for the timeline they were
+/// built from until its PD entries change; build them again then.
+#[derive(Default)]
 pub struct PacketStairs {
-    timeline: Timeline,
     filter: EntryFilter,
     // (ordinal among visible members, total visible members) by timeline index.
     positions: Vec<(usize, usize)>,
@@ -328,9 +331,8 @@ pub struct PacketStairs {
 }
 
 impl PacketStairs {
-    pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
+    pub fn new(t: &Timeline, filter: EntryFilter) -> Self {
         const IDLE_GAP_MS: u64 = 64;
-        let t = &timeline;
         let entries = t.pd_entries();
         let mut positions = vec![(0, 0); entries.len()];
         let mut unsupported_requests = std::collections::BTreeMap::new();
@@ -374,7 +376,6 @@ impl PacketStairs {
             Self::finish(&mut positions, &mut run);
         }
         Self {
-            timeline,
             filter,
             positions,
             unsupported_requests,
@@ -388,34 +389,22 @@ impl PacketStairs {
         }
     }
 
-    pub fn timeline(&self) -> &Timeline {
-        &self.timeline
-    }
-
     /// Recorded request correlated with this Not_Supported reply, if known.
     pub fn unsupported_request(&self, reply: usize) -> Option<usize> {
         self.unsupported_requests.get(&reply).copied()
     }
 
     /// Compute visible groups. Row order is independent of zoom and pan.
-    pub fn rows(&self, range: [f64; 2], width: f32, row_count: usize) -> Vec<Vec<Group>> {
-        let mut layout = group_tracks(
-            &self.timeline,
-            range,
-            width,
-            row_count,
-            Display::AnchoredPackets,
-            self.filter,
-            |i| {
-                let (ordinal, len) = self.positions[i];
-                // Overflow stays in chronological order across rows, then left to right within a row.
-                if len <= row_count {
-                    ordinal
-                } else {
-                    row_count - 1 - (len - 1 - ordinal) * row_count / len
-                }
-            },
-        );
+    pub fn rows(&self, t: &Timeline, range: [f64; 2], width: f32, row_count: usize) -> Vec<Vec<Group>> {
+        let mut layout = group_tracks(t, range, width, row_count, Display::AnchoredPackets, self.filter, |i| {
+            let (ordinal, len) = self.positions[i];
+            // Overflow stays in chronological order across rows, then left to right within a row.
+            if len <= row_count {
+                ordinal
+            } else {
+                row_count - 1 - (len - 1 - ordinal) * row_count / len
+            }
+        });
         layout.pop().expect("the packet overlay has one lane").1
     }
 }
@@ -579,17 +568,15 @@ mod tests {
         let mut t = Timeline::default();
         t.push_pd_events(&events, Instant::now());
         let stairs = PacketStairs::new(
-            t,
+            &t,
             EntryFilter {
                 good_crc: false,
                 diagnostics: false,
             },
         );
         for range in [[0., 1.], [0., 0.02], [0.003, 0.02]] {
-            for (index, row) in stairs.rows(range, 1000., 6).iter().enumerate() {
-                let time = stairs
-                    .timeline()
-                    .seconds(u64::from(events[index].timestamp.as_millis()));
+            for (index, row) in stairs.rows(&t, range, 1000., 6).iter().enumerate() {
+                let time = t.seconds(u64::from(events[index].timestamp.as_millis()));
                 if (range[0]..=range[1]).contains(&time) {
                     assert_eq!(row.len(), 1);
                     assert_eq!(row[0].items[0].first, index);
@@ -598,7 +585,7 @@ mod tests {
             }
         }
         // At overview scale and reduced height, a group begins at its first packet.
-        let rows = stairs.rows([0., 10.], 200., 2);
+        let rows = stairs.rows(&t, [0., 10.], 200., 2);
         assert_eq!(rows[0][0].items.len(), 3);
         assert_eq!(rows[0][0].anchor_time, rows[0][0].span[0]);
     }
@@ -634,7 +621,7 @@ mod tests {
             (false, 2, [0, HIDDEN, 1, 1, 0, 1, 1]),
         ] {
             let stairs = PacketStairs::new(
-                timeline.clone(),
+                &timeline,
                 EntryFilter {
                     good_crc,
                     diagnostics: false,
@@ -642,7 +629,7 @@ mod tests {
             );
             for range in [[-2., 2.], [-0.01, 0.32], [0.28, 0.302], [0.2905, 0.2915]] {
                 let mut found = [HIDDEN; 7];
-                for (row, groups) in stairs.rows(range, 800., row_count).into_iter().enumerate() {
+                for (row, groups) in stairs.rows(&timeline, range, 800., row_count).into_iter().enumerate() {
                     for item in groups.iter().flat_map(|group| &group.items) {
                         assert_eq!(row, expected[item.first]);
                         found[item.first] = row;
