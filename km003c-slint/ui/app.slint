@@ -1,3 +1,5 @@
+import { CaptureView, CapturePage } from "capture.slint";
+export { CaptureView, PacketMark, PacketChoice } from "capture.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import {
     FilledButton,
@@ -391,7 +393,7 @@ export component App inherits MaterialWindow {
     callback offline-load();
     callback offline-export(int);
 
-    title: "POWER-Z KM003C";
+    title: CaptureView.name == "" ? "POWER-Z KM003C" : CaptureView.name + " · POWER-Z KM003C";
     icon: @image-url("../../assets/km003c-logo.svg");
     min-width: 280px;
     min-height: 240px;
@@ -405,7 +407,16 @@ export component App inherits MaterialWindow {
         root.pd-trace-changed(root.pd-trace-enabled);
     }
 
+    if CaptureView.name != "": CapturePage {
+        x: root.safe-area-insets.left; y: root.safe-area-insets.top;
+        width: root.width - self.x - root.safe-area-insets.right;
+        height: root.height - self.y - root.safe-area-insets.bottom;
+        voltage-color: DataColors.voltage; current-color: DataColors.current;
+        gpu-available: root.gpu-charts-available;
+    }
+
     HorizontalLayout {
+        visible: CaptureView.name == "";
         x: root.safe-area-insets.left;
         y: root.safe-area-insets.top;
         width: root.width - root.safe-area-insets.right - root.safe-area-insets.left;
@@ -447,6 +458,10 @@ export component App inherits MaterialWindow {
                     }
                 }
 
+                if CaptureView.desktop: IconButton {
+                    icon: AppIcons.folder; tooltip: "Open capture…";
+                    clicked => { CaptureView.open(); }
+                }
                 view-button := TextButton {
                     text: "View";
                     clicked => { view-menu.show(); }
@@ -515,6 +530,10 @@ export component App inherits MaterialWindow {
                 }
             }
 
+            if CaptureView.status != "": MaterialText {
+                text: CaptureView.status;
+                color: MaterialPalette.on_surface_variant;
+            }
             if !root.measurement-live: MaterialText {
                 text: root.has-reading ? "Last reading · " + root.reading-age : "Waiting for the first measurement";
                 style: MaterialTypography.label_medium;

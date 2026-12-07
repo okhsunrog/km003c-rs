@@ -50,6 +50,13 @@ to `~/Documents/KM003C` on the desktop and to
 `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
 `adb pull` reaches them. Settings are remembered between runs.
 
+On desktop, **Open capture** (the folder in the top bar) or a positional
+`.km003c` file opens a recording on its device time axis. VBUS and |IBUS|
+share one plot with separate scales. Click a packet for its timestamp, header
+and bytes, or click a count to inspect the members and zoom to that group.
+Scroll to zoom around a packet or the pointer, drag to pan, and use **Fit**
+for the whole recording. Opening a file at launch skips device discovery.
+
 Not yet ported from `km003c-egui`: plotting the recordings stored on the
 meter, and metric selection per chart.
 

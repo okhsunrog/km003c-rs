@@ -23,7 +23,7 @@
 //!
 //! then import it with `import { PlotWidget } from "@slint-realtime-plot/plot.slint";`.
 
-pub use realtime_plot::{MAX_CHANNELS, PlotBuffer, PlotConfig, PlotRenderer, RenderOutput};
+pub use realtime_plot::{MAX_CHANNELS, PlotBuffer, PlotConfig, PlotRenderer, PlotView, RenderOutput};
 
 use slint::wgpu_30::WGPUSettings;
 

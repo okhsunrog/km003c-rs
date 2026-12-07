@@ -1,0 +1,262 @@
+import { Palette, ListView, ScrollView } from "std-widgets.slint";
+import { FilterChip, TextButton, MaterialPalette } from "@material";
+
+export struct PacketMark {
+    caption: string, row: int, anchor: float, left: float, right: float,
+    first-x: float, last-x: float, sender: int, selected: bool,
+}
+export struct PacketChoice { label: string, index: int }
+
+export global CaptureView {
+    in property <string> name;
+    in property <string> status;
+    in property <bool> desktop;
+    in property <image> waveform;
+    in property <[PacketMark]> marks;
+    in property <[PacketChoice]> members;
+    in property <string> detail;
+    in property <float> cursor: -1;
+    in property <[string]> ticks;
+    in property <float> voltage-max: 10;
+    in property <float> current-max: 2;
+    in-out property <bool> voltage: true;
+    in-out property <bool> current: true;
+    callback open();
+    callback close();
+    callback resize(float, float);
+    callback zoom(float, float, int, float);
+    callback pan(float);
+    callback fit();
+    callback pick(int);
+    callback inspect(int);
+    callback fit-group();
+    callback dismiss();
+}
+
+component PlotInput inherits TouchArea {
+    in property <length> origin-x;
+    in property <length> origin-y;
+    in property <length> plot-width;
+    in property <int> mark: -1;
+    property <length> last-x;
+    property <bool> dragged;
+    in property <bool> pinching;
+    pointer-event(e) => {
+        if e.kind == PointerEventKind.down {
+            self.last-x = self.mouse-x + root.origin-x;
+            self.dragged = false;
+        }
+    }
+    moved => {
+        if self.pressed && !root.pinching {
+            let x = self.mouse-x + root.origin-x;
+            if abs(x - self.last-x) > 3px || self.dragged {
+                self.dragged = true;
+                CaptureView.pan((self.last-x - x) / max(1px, root.plot-width));
+                self.last-x = x;
+            }
+        }
+    }
+    clicked => {
+        if !self.dragged && !root.pinching && root.mark >= 0 { CaptureView.pick(root.mark); }
+    }
+    scroll-event(e) => {
+        if abs(e.delta-y) >= abs(e.delta-x) {
+            CaptureView.zoom((root.origin-x + self.mouse-x) / max(1px, root.plot-width), (root.origin-y + self.mouse-y) / 1px, root.mark,
+                Math.pow(1.0025, clamp(e.delta-y / 1px, -400, 400)));
+        } else {
+            CaptureView.pan(-e.delta-x / max(1px, root.plot-width));
+        }
+        return accept;
+    }
+}
+
+export component CapturePage inherits Rectangle {
+    in property <color> voltage-color;
+    in property <color> current-color;
+    in property <bool> gpu-available: true;
+    private property <bool> dark: Palette.background.to-hsv().value < 0.5;
+    background: MaterialPalette.surface;
+    VerticalLayout {
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: CaptureView.name;
+                font-size: 17px;
+                font-weight: 600;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                color: MaterialPalette.on_surface;
+                vertical-alignment: center;
+            }
+            TextButton { text: "Live charts"; clicked => { CaptureView.close(); } }
+        }
+        if CaptureView.status != "": Text {
+            text: CaptureView.status;
+            wrap: word-wrap;
+            color: MaterialPalette.on_surface_variant;
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            FilterChip { text: "VBUS · V"; checked <=> CaptureView.voltage; }
+            FilterChip { text: "|IBUS| · A"; checked <=> CaptureView.current; }
+            Rectangle { horizontal-stretch: 1; }
+            TextButton { text: "Fit"; clicked => { CaptureView.fit(); } }
+        }
+        stage := Rectangle {
+            vertical-stretch: 1;
+            min-height: 56px;
+            private property <bool> inspecting: CaptureView.members.length > 0 || CaptureView.detail != "";
+            private property <bool> side: root.width >= 1100px && self.inspecting;
+            private property <length> dock-height: min(self.height * 0.46, 40px + (CaptureView.members.length > 0
+                ? min(112px, CaptureView.members.length * 40px) : min(96px, detail-text.preferred-height + 8px)));
+            graph := Rectangle {
+                x: 0; y: 0;
+                width: parent.side ? parent.width - 320px : parent.width;
+                height: parent.inspecting && !parent.side ? max(48px, parent.height - parent.dock-height - 4px) : parent.height;
+                plot := Rectangle {
+                    x: 45px; y: 9px;
+                    width: max(1px, parent.width - 90px);
+                    height: max(1px, parent.height - 35px);
+                    clip: true;
+                    background: root.dark ? #161b20 : #fafbfc;
+                    changed width => { CaptureView.resize(self.width / 1px, self.height / 1px); }
+                    changed height => { CaptureView.resize(self.width / 1px, self.height / 1px); }
+                    init => { CaptureView.resize(self.width / 1px, self.height / 1px); }
+                    for i in 5: Rectangle {
+                        y: i * (parent.height - 1px) / 4; height: 1px;
+                        background: MaterialPalette.outline_variant;
+                    }
+                    for i in 5: Rectangle {
+                        x: i * (parent.width - 1px) / 4; width: 1px;
+                        background: MaterialPalette.outline_variant;
+                    }
+                    Image { source: CaptureView.waveform; image-fit: fill; width: parent.width; height: parent.height; }
+                    if CaptureView.cursor >= 0 && CaptureView.cursor <= 1: Rectangle {
+                        x: CaptureView.cursor * parent.width; width: 1px;
+                        background: MaterialPalette.primary;
+                    }
+                    if !root.gpu-available: Text {
+                        text: "Waveforms require the windowed GPU renderer.";
+                        color: MaterialPalette.on_surface_variant;
+                        vertical-alignment: center; horizontal-alignment: center;
+                    }
+                    pinch := ScaleRotateGestureHandler {
+                        property <float> previous-scale: 1;
+                        property <bool> pinching;
+                        started => { self.previous-scale = 1; self.pinching = true; }
+                        updated => {
+                            CaptureView.zoom(self.center.x / max(1px, plot.width), self.center.y / 1px, -1, self.scale / max(0.001, self.previous-scale));
+                            self.previous-scale = self.scale;
+                        }
+                        ended => { self.pinching = false; }
+                        backdrop := PlotInput { plot-width: plot.width; pinching: pinch.pinching; }
+                        for m[index] in CaptureView.marks: Rectangle {
+                            x: m.left * 1px;
+                            y: 3px + m.row * 22px;
+                            width: max(0px, (m.right - m.left) * 1px);
+                            height: 20px;
+                            Rectangle {
+                                x: (m.first-x - m.left) * 1px; y: 0px;
+                                width: max(0px, (m.last-x - m.first-x) * 1px);
+                                height: 1px;
+                                background: MaterialPalette.on_surface_variant;
+                            }
+                            chip := Rectangle {
+                                property <length> gap: min(3px, parent.width * 0.2);
+                                width: max(0px, min(320px, natural.preferred-width + 10px, parent.width - self.gap));
+                                x: clamp((m.anchor - m.left) * 1px - self.width / 2, self.gap / 2, parent.width - self.width);
+                                y: 2px; height: 18px;
+                                border-radius: 4px;
+                                border-width: m.selected || input.has-hover ? 1px : 0px;
+                                border-color: MaterialPalette.primary;
+                                background: m.sender == 1 ? (root.dark ? #273c50 : #d3e5f1)
+                                    : m.sender == 2 ? (root.dark ? #49382b : #f3e1d2) : MaterialPalette.surface_container_high;
+                                accessible-role: button;
+                                accessible-label: m.caption;
+                                accessible-action-default => { CaptureView.pick(index); }
+                                natural := Text {
+                                    x: min(5px, parent.width * 0.1);
+                                    width: max(0px, parent.width - 2 * self.x);
+                                    text: m.caption;
+                                    color: MaterialPalette.on_surface;
+                                    font-size: 12px;
+                                    overflow: clip;
+                                    vertical-alignment: center;
+                                }
+                                input := PlotInput {
+                                    origin-x: (m.left * 1px) + chip.x; origin-y: (5 + m.row * 22) * 1px;
+                                    plot-width: plot.width; mark: index; pinching: pinch.pinching;
+                                }
+                            }
+                            Rectangle {
+                                x: (m.anchor - m.left) * 1px - 1.5px; y: -1px;
+                                width: 3px; height: 3px; border-radius: 2px;
+                                background: MaterialPalette.on_surface_variant;
+                            }
+                        }
+                    }
+                }
+                for i in 5: Text {
+                    x: 0; width: plot.x - 4px;
+                    y: plot.y + i * (plot.height - 1px) / 4 - self.height / 2;
+                    visible: CaptureView.voltage;
+                    text: (CaptureView.voltage-max * (4 - i) / 4).to-fixed(1) + " V";
+                    horizontal-alignment: right; color: root.voltage-color; font-size: 11px;
+                }
+                for i in 5: Text {
+                    x: plot.x + plot.width + 4px;
+                    y: plot.y + i * (plot.height - 1px) / 4 - self.height / 2;
+                    visible: CaptureView.current;
+                    text: (CaptureView.current-max * (4 - i) / 4).to-fixed(2) + " A";
+                    color: root.current-color; font-size: 11px;
+                }
+                for i in 5: Text {
+                    x: plot.x + i * plot.width / 4 - self.width / 2;
+                    y: plot.y + plot.height + 3px;
+                    text: CaptureView.ticks[i];
+                    color: MaterialPalette.on_surface_variant; font-size: 11px;
+                }
+            }
+            inspector := VerticalLayout {
+                visible: stage.inspecting;
+                x: stage.side ? graph.width + 8px : 0px;
+                y: stage.side ? 0px : graph.height + 4px;
+                width: stage.side ? stage.width - self.x : stage.width;
+                height: stage.side ? stage.height : stage.dock-height;
+                alignment: start;
+                HorizontalLayout {
+                    height: 36px;
+                    Text {
+                        text: CaptureView.members.length > 0 ? CaptureView.members.length + " packets" : "Packet details";
+                        color: MaterialPalette.on_surface; font-weight: 600; min-width: 0px;
+                        vertical-alignment: center; horizontal-stretch: 1;
+                    }
+                    if CaptureView.members.length > 0: TextButton {
+                        text: "Zoom to group"; clicked => { CaptureView.fit-group(); }
+                    }
+                    TextButton { text: "Close"; clicked => { CaptureView.dismiss(); } }
+                }
+                if CaptureView.members.length > 0: ListView {
+                    height: min(parent.height - 36px, CaptureView.members.length * 40px);
+                    for member in CaptureView.members: TextButton {
+                        text: member.label; clicked => { CaptureView.inspect(member.index); }
+                    }
+                }
+                details-scroll := ScrollView {
+                    visible: CaptureView.detail != "";
+                    height: CaptureView.detail == "" ? 0px : max(1px, parent.height - 36px);
+                    content-width: self.visible-width;
+                    detail-text := Text {
+                        x: 0; y: 0; width: details-scroll.visible-width;
+                        height: self.preferred-height;
+                        text: CaptureView.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
+                    }
+                }
+            }
+        }
+    }
+}

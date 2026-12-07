@@ -11,6 +11,7 @@
         let
           pkgs = import nixpkgs { inherit system; };
           libraries = with pkgs; [
+            dbus
             fontconfig
             freetype
             stdenv.cc.cc.lib

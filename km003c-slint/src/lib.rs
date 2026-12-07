@@ -9,6 +9,7 @@
 slint::include_modules!();
 
 mod backend;
+mod capture_view;
 mod dynamic_colors;
 mod files;
 mod pd;
@@ -150,7 +151,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let headless = backend::is_headless(std::env::var("SLINT_BACKEND").ok().as_deref());
     if !headless {
         slint::BackendSelector::new()
-            .require_wgpu_30(WGPUConfiguration::Automatic(required_wgpu_settings(CAPACITY, 1)))
+            .require_wgpu_30(WGPUConfiguration::Automatic(required_wgpu_settings(CAPACITY, 2)))
             .select()
             .expect("Unable to create Slint backend with WGPU renderer");
     }
@@ -185,6 +186,13 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         pushed: AtomicU64::new(0),
     });
 
+    #[cfg(not(target_os = "android"))]
+    let capture_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    #[cfg(target_os = "android")]
+    let capture_path = None;
+    let open_live = capture_path.is_none();
+    let viewer = capture_view::install(&app, capture_path, runtime.handle());
+
     let (session, events) = {
         let _guard = runtime.enter();
         Session::spawn()
@@ -199,7 +207,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         preferences.pd_trace_enabled,
     );
     runtime.spawn(pump.run(events, command_rx));
-    if backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
+    if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
         let _ = session.connect(initial_rate, USB_RESET);
     } else {
         app.set_status("Connect the KM003C to start measuring".into());
@@ -331,7 +339,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     if headless {
         info!("Headless MCP inspection uses software rendering; GPU charts require a windowed backend");
     } else {
-        install_renderer(&app, buffers);
+        install_renderer(&app, buffers, viewer);
     }
     app.run().expect("event loop failed");
 
@@ -341,8 +349,27 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     runtime.shutdown_timeout(Duration::from_secs(5));
 }
 
+// The plot texture is sRGB, so shader colors are linear.
+fn plot_color(color: slint::Color, visible: bool) -> [f32; 4] {
+    let linear = |v: u8| {
+        let v = f32::from(v) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [
+        linear(color.red()),
+        linear(color.green()),
+        linear(color.blue()),
+        if visible { 1.0 } else { 0.0 },
+    ]
+}
+
 /// Render the three charts from their ring buffers before every frame.
-fn install_renderer(app: &App, buffers: Buffers) {
+fn install_renderer(app: &App, buffers: Buffers, viewer: capture_view::Shared) {
+    let mut capture_gpu = None;
     let mut renderers: Option<[PlotRenderer; 3]> = None;
     let mut last_pushed = 0u64;
     let weak = app.as_weak();
@@ -370,6 +397,11 @@ fn install_renderer(app: &App, buffers: Buffers) {
                 let (Some(renderers), Some(app)) = (renderers.as_mut(), weak.upgrade()) else {
                     return;
                 };
+                if !app.global::<CaptureView>().get_name().is_empty() {
+                    viewer.borrow().render(&app, graphics_api, &mut capture_gpu);
+                    return;
+                }
+                capture_gpu = None;
                 app.set_available_samples(buffers.buffers[0].available_samples() as i32);
                 let pushed = buffers.pushed.load(Ordering::Relaxed);
                 let new_frames = pushed.saturating_sub(last_pushed);
@@ -403,21 +435,7 @@ fn install_renderer(app: &App, buffers: Buffers) {
                         continue;
                     }
                     let color = colors[chart];
-                    // The render target is sRGB, so shader colors are linear.
-                    let linear = |v: u8| {
-                        let v = f32::from(v) / 255.0;
-                        if v <= 0.04045 {
-                            v / 12.92
-                        } else {
-                            ((v + 0.055) / 1.055).powf(2.4)
-                        }
-                    };
-                    renderer.set_channel_colors(&[[
-                        linear(color.red()),
-                        linear(color.green()),
-                        linear(color.blue()),
-                        1.0,
-                    ]]);
+                    renderer.set_channel_colors(&[plot_color(color, true)]);
                     let output = renderer.render(
                         &buffers.buffers[chart],
                         width.max(1) as u32,
@@ -466,7 +484,10 @@ fn install_renderer(app: &App, buffers: Buffers) {
                     app.window().request_redraw();
                 }
             }
-            slint::RenderingState::RenderingTeardown => renderers = None,
+            slint::RenderingState::RenderingTeardown => {
+                renderers = None;
+                capture_gpu = None;
+            }
             _ => {}
         })
         .expect("Unable to set rendering notifier");

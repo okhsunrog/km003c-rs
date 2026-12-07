@@ -106,7 +106,8 @@ def exercise(binary, output, backend="headless-software"):
         env["SLINT_MCP_PORT"] = str(port)
         client = Mcp(port)
         with (output / "app.log").open("w") as log:
-            process = subprocess.Popen([str(binary)], env=env, stdout=log, stderr=subprocess.STDOUT)
+            fixture = Path(__file__).resolve().parents[2] / "km003c-egui/tests/fixtures/negotiation.km003c"
+            process = subprocess.Popen([str(binary), str(fixture)], env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 30
                 while True:
@@ -125,6 +126,21 @@ def exercise(binary, output, backend="headless-software"):
                 properties = client.data("get_window_properties", windowHandle=window)
                 root = properties["rootElementHandle"]
                 assert properties["size"]["width"] > 0 and properties["size"]["height"] > 0
+
+                # File decoding is asynchronous. Wait for its packet model before exercising the UI.
+                deadline = time.monotonic() + 15
+                while True:
+                    try:
+                        client.find(root, "Soft_Reset", "Button")
+                        break
+                    except AssertionError:
+                        if time.monotonic() >= deadline:
+                            raise
+                        time.sleep(0.1)
+                client.click(root, "Soft_Reset")
+                client.find(root, "Packet details", "Text")
+                client.screenshot(window, output / "capture-packet.png")
+                client.click(root, "Live charts")
 
                 record = client.find(root, "Start recording", "Button")
                 assert client.data("get_element_properties", elementHandle=record)["accessibleLabel"] == "Start recording"
@@ -159,7 +175,7 @@ def exercise(binary, output, backend="headless-software"):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("The changed preferences were not saved")
                     time.sleep(0.1)
-                report = {"passed": ["display-free startup", "query pipeline", "theme changes", "chart focus", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
+                report = {"passed": ["opened capture and selected packet", "display-free startup", "query pipeline", "theme changes", "chart focus", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
                 (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
                 print("MCP smoke test passed:", output)
             finally:
