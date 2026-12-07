@@ -96,6 +96,9 @@ pub struct Preferences {
     pub pd_hide_good_crc: bool,
     /// The series the Slint app's chart shows.
     pub chart_series: Vec<Metric>,
+    /// The Slint app records `.km003c` captures rather than tables in
+    /// [`Self::recording_format`].
+    pub record_captures: bool,
 }
 
 impl Default for Preferences {
@@ -116,6 +119,7 @@ impl Default for Preferences {
             pd_packet_view: false,
             pd_hide_good_crc: true,
             chart_series: vec![Metric::Voltage, Metric::Current],
+            record_captures: true,
         }
     }
 }

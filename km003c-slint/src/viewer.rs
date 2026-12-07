@@ -11,10 +11,12 @@ use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
+use km003c_lib::bytes::Bytes;
+use km003c_lib::capture::{Capture, CaptureMetadata};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, sender, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
-use km003c_lib::{MeasurementSample, Metric, PdLogEntry, Sop, Timeline};
+use km003c_lib::{MeasurementSample, Metric, PdLogEntry, SampleRate, Sop, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
@@ -38,6 +40,10 @@ pub const LIVE_SAMPLES: usize = CAPACITY - CAPACITY / 8;
 
 /// The longest span the view follows the meter with, in seconds.
 const MAX_WINDOW: f64 = 3600.0;
+
+/// How far the meter's responses kept in memory may reach before its oldest
+/// sample, so trimming them runs now and then rather than on every response.
+const LIVE_CAPTURE_SLACK_MS: u64 = 10_000;
 
 impl PacketOrigin {
     fn of(entry: &PdLogEntry) -> Self {
@@ -254,6 +260,8 @@ enum Change {
 
 pub struct Document {
     timeline: Timeline,
+    /// The responses behind the timeline, for saving a part of it.
+    capture: Capture,
     filter: EntryFilter,
     stairs: PacketStairs,
     levels: Levels,
@@ -272,6 +280,7 @@ impl Document {
     pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
         let mut doc = Self {
             timeline,
+            capture: Capture::default(),
             filter,
             stairs: PacketStairs::default(),
             levels: Levels::default(),
@@ -289,7 +298,40 @@ impl Document {
     fn decode(bytes: &[u8], filter: EntryFilter) -> Result<(Self, bool), String> {
         let capture = km003c_lib::capture::Capture::read(bytes).map_err(|e| e.to_string())?;
         let timeline = Timeline::from_capture(&capture).map_err(|e| e.to_string())?;
-        Ok((Self::new(timeline, filter), capture.truncated))
+        let truncated = capture.truncated;
+        let mut doc = Self::new(timeline, filter);
+        doc.capture = capture;
+        Ok((doc, truncated))
+    }
+
+    /// Keep a response of the meter, dropping those the timeline no longer
+    /// holds samples for.
+    pub fn keep_frame(&mut self, frame: &Bytes, rate: SampleRate) {
+        self.capture.push_frame(frame, rate, false);
+        let Some(first_sample) = self.timeline.samples().front().map(|s| s.value.timestamp.as_millis()) else {
+            return;
+        };
+        let first_kept = self
+            .capture
+            .pd_statuses
+            .first()
+            .map(|status| status.timestamp.as_millis());
+        if first_kept.is_some_and(|first| u64::from(first) + LIVE_CAPTURE_SLACK_MS < u64::from(first_sample)) {
+            self.capture.trim_before(u64::from(first_sample));
+        }
+    }
+
+    /// Who and what the meter's responses come from, for saved parts.
+    pub fn set_metadata(&mut self, metadata: CaptureMetadata) {
+        self.capture.metadata = metadata;
+    }
+
+    /// The responses between two times in seconds, as a capture of their own.
+    fn part(&self, [from, to]: [f64; 2]) -> Capture {
+        let t = &self.timeline;
+        let mut part = self.capture.slice(&(t.time_ms_at(from)..=t.time_ms_at(to)));
+        part.metadata.note = Some(format!("{from:.3}–{to:.3} s of the original"));
+        part
     }
 
     pub fn timeline_mut(&mut self) -> &mut Timeline {
@@ -384,8 +426,10 @@ impl Document {
     /// Forget the data, keeping the decoder state of the meter.
     fn clear(&mut self) {
         let filter = self.filter;
+        let metadata = std::mem::take(&mut self.capture.metadata);
         self.timeline.clear();
         *self = Self::new(std::mem::take(&mut self.timeline), filter);
+        self.capture.metadata = metadata;
     }
 
     fn row_time(&self, row: Row) -> Option<u64> {
@@ -656,9 +700,17 @@ pub struct State {
     // Pointer position, device time and last input of a continuous wheel gesture.
     focus: Option<ZoomFocus>,
     shown: [bool; N],
+    /// A range of the shown data, in seconds.
+    selection: Option<[f64; 2]>,
+    /// Saves a part of the shown data, as the platform does: a file dialog,
+    /// the recordings folder or a browser download.
+    save: Option<Saver>,
 }
 
 pub type Shared = Rc<RefCell<State>>;
+
+/// Saves a part of the shown data.
+type Saver = Rc<dyn Fn(&App, Capture)>;
 
 impl State {
     fn current(&self) -> Option<&Rc<RefCell<Document>>> {
@@ -692,6 +744,7 @@ impl State {
         self.selected = None;
         self.group = None;
         self.focus = None;
+        self.selection = None;
         self.marks.clear();
         let ui = app.global::<Viewer>();
         ui.set_selected_row(-1);
@@ -722,6 +775,17 @@ impl State {
         } else {
             0
         };
+        let (left, right, text) = match self.selection {
+            Some([a, b]) => (
+                ((a - range[0]) / span) as f32,
+                ((b - range[0]) / span) as f32,
+                format!("{a:.3}–{b:.3} s · {:.3} s selected", b - a),
+            ),
+            None => (-1., -1., String::new()),
+        };
+        ui.set_selection_left(left);
+        ui.set_selection_right(right);
+        ui.set_selection_text(text.into());
         let ticks: Vec<SharedString> = (0..=4)
             .map(|i| format!("{:.digits$} s", range[0] + f64::from(i) * span / 4.).into())
             .collect();
@@ -956,6 +1020,25 @@ pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8]) -> Result<(), S
     Ok(())
 }
 
+/// Keep a response of the meter for saving a part of its data.
+pub fn keep_live_frame(state: &Shared, frame: &Bytes, rate: SampleRate) {
+    if let Some(doc) = &state.borrow().live {
+        doc.borrow_mut().keep_frame(frame, rate);
+    }
+}
+
+/// Set who the meter's data comes from, for the parts saved from it.
+pub fn set_live_metadata(state: &Shared, metadata: CaptureMetadata) {
+    if let Some(doc) = &state.borrow().live {
+        doc.borrow_mut().set_metadata(metadata);
+    }
+}
+
+/// Set how a selected part of the shown data is saved.
+pub fn set_saver(state: &Shared, save: impl Fn(&App, Capture) + 'static) {
+    state.borrow_mut().save = Some(Rc::new(save));
+}
+
 /// Add data to the meter's document: `feed` pushes it into the timeline.
 pub fn feed_live(app: &App, state: &Shared, feed: impl FnOnce(&mut Timeline)) {
     let mut s = state.borrow_mut();
@@ -1064,6 +1147,29 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
         }
         s.set_shown(&app, shown);
     });
+    action!(on_select_range, |s, app, from, to| {
+        if let Some(doc) = s.current().cloned() {
+            let range = s.range(&doc.borrow(), f64::from(app.global::<Viewer>().get_time_window()));
+            let at = |fraction: f32| range[0] + f64::from(fraction.clamp(0., 1.)) * (range[1] - range[0]);
+            let (a, b) = (at(from.min(to)), at(from.max(to)));
+            s.selection = (b - a > 0.0005).then_some([a, b]);
+        }
+    });
+    action!(on_clear_range, |s, app| {
+        s.selection = None;
+    });
+    action!(on_zoom_range, |s, app| {
+        if let Some(range) = s.selection {
+            s.view.history = Some(range);
+            s.focus = None;
+        }
+    });
+    action!(on_save_range, |s, app| {
+        if let (Some(range), Some(doc), Some(save)) = (s.selection, s.current(), s.save.clone()) {
+            let part = doc.borrow().part(range);
+            save(&app, part);
+        }
+    });
     action!(on_close, |s, app| {
         s.capture = None;
         let ui = app.global::<Viewer>();
@@ -1098,9 +1204,22 @@ pub fn clear_live(app: &App, state: &Shared) {
     }
 }
 
-/// Open captures from files, on the desktop and Android.
+/// Opens a capture file, or asks for one when given none.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn install_files(app: &App, state: &Shared, path: Option<std::path::PathBuf>, runtime: &tokio::runtime::Handle) {
+pub type Opener = Rc<dyn Fn(Option<std::path::PathBuf>)>;
+
+/// Open captures from files and save selected parts to files, on the desktop
+/// and Android. Android has no file dialogs: parts go to `recordings`, and
+/// captures open from the list of that folder.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn install_files(
+    app: &App,
+    state: &Shared,
+    path: Option<std::path::PathBuf>,
+    recordings: std::path::PathBuf,
+    runtime: &tokio::runtime::Handle,
+) -> Opener {
+    install_saver(state, recordings, runtime.clone());
     let ui = app.global::<Viewer>();
     ui.set_desktop(!cfg!(target_os = "android"));
     // File I/O and decoding run outside the event loop. Only the most recent
@@ -1150,10 +1269,52 @@ pub fn install_files(app: &App, state: &Shared, path: Option<std::path::PathBuf>
             .expect("called on the Slint event loop");
         }
     };
+    let open: Opener = Rc::new(open);
     if let Some(path) = path {
         open(Some(path));
     }
-    ui.on_open(move || open(None));
+    {
+        let open = open.clone();
+        ui.on_open(move || open(None));
+    }
+    open
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio::runtime::Handle) {
+    set_saver(state, move |app, part| {
+        let name = crate::files::capture_file_name("km003c-part");
+        let recordings = recordings.clone();
+        let task = runtime.spawn_blocking(move || {
+            #[cfg(not(target_os = "android"))]
+            let path = rfd::FileDialog::new()
+                .add_filter("KM003C capture", &[km003c_lib::capture::CAPTURE_EXTENSION])
+                .set_directory(&recordings)
+                .set_file_name(&name)
+                .save_file()?;
+            #[cfg(target_os = "android")]
+            let path = recordings.join(&name);
+            let result = crate::files::write_capture(&path, &part).map(|()| {
+                format!(
+                    "Saved {} samples and {} PD packets to {}",
+                    part.adc_sample_count(),
+                    part.pd_packets.len(),
+                    path.file_name().unwrap_or_default().to_string_lossy()
+                )
+            });
+            Some(result)
+        });
+        let weak = app.as_weak();
+        slint::spawn_local(async move {
+            let (Ok(Some(result)), Some(app)) = (task.await, weak.upgrade()) else {
+                return;
+            };
+            app.global::<Viewer>()
+                .set_status(result.unwrap_or_else(|error| format!("Could not save: {error}")).into());
+            app.invoke_captures_refresh();
+        })
+        .expect("called on the Slint event loop");
+    });
 }
 
 /// The GPU side of the chart, kept between frames.
@@ -1406,6 +1567,30 @@ mod tests {
             with_crc.position(row),
             with_crc.rows.iter().position(|(_, r)| *r == row)
         );
+    }
+
+    #[test]
+    fn a_selected_part_holds_only_its_range() {
+        let doc = fixture();
+        let whole = doc.capture.adc_sample_count();
+        let first_packet = doc.timeline.seconds(doc.timeline.pd_entries()[1].time_ms);
+        let part = doc.part([first_packet - 0.5, first_packet + 0.5]);
+        assert!(part.adc_sample_count() > 0 && part.adc_sample_count() < whole);
+        assert!(!part.pd_packets.is_empty());
+        assert!(
+            part.metadata
+                .note
+                .as_deref()
+                .is_some_and(|note| note.contains("of the original"))
+        );
+        // The part reads back as a capture of its own.
+        let sink = std::io::Cursor::new(Vec::new());
+        let mut writer = km003c_lib::capture::CaptureWriter::new(sink, &part.metadata, false).unwrap();
+        writer.write_capture(&part).unwrap();
+        let bytes = writer.finish().unwrap().into_inner();
+        let (again, truncated) = Document::decode(&bytes, EntryFilter::default()).unwrap();
+        assert!(!truncated);
+        assert_eq!(again.capture.adc_sample_count(), part.adc_sample_count());
     }
 
     #[test]

@@ -212,6 +212,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Timeline` counts time from its first measurement, the start of the
   session, rather than from the earliest event: PD events the meter kept from
   before the session no longer push the start back hours.
+- The Slint app records `.km003c` captures with its record button by
+  default (`Preferences::record_captures`; Parquet and CSV remain), lists the
+  captures in its recordings folder in the Files tab to open them, Android
+  included, and saves a range selected on the chart (Shift-drag, or Select
+  on a touch screen) as a capture: from an opened capture, or from the
+  meter's responses, which it keeps for as long as their samples are shown.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

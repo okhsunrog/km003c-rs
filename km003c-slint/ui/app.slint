@@ -109,6 +109,7 @@ export struct OfflineRow {
 component OfflineRowView inherits Rectangle {
     in property <OfflineRow> entry;
     in property <bool> enabled;
+    in property <string> action: "Export";
     callback export();
 
     height: layout.preferred-height;
@@ -138,7 +139,7 @@ component OfflineRowView inherits Rectangle {
         }
 
         TonalButton {
-            text: "Export";
+            text: root.action;
             enabled: root.enabled;
             clicked => {
                 root.export();
@@ -185,6 +186,7 @@ export component App inherits MaterialWindow {
         Palette.color-scheme = root.theme-index == 1 ? ColorScheme.light : root.theme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
     changed recording => { if root.recording { root.recording-seconds = 0; } }
+    changed tab => { if root.tab == 1 { root.captures-refresh(); } }
 
     Timer {
         interval: 500ms;
@@ -203,9 +205,9 @@ export component App inherits MaterialWindow {
     // Forget the meter's data shown so far.
     callback clear-live();
 
-    // Files tab: the live capture.
+    // Files tab: the live recording.
     in property <bool> recording: false;
-    // 0: Parquet, 1: CSV.
+    // 0: .km003c capture, 1: Parquet, 2: CSV.
     in-out property <int> recording-format-index: 0;
     callback recording-format-selected(int);
     callback start-recording();
@@ -213,6 +215,11 @@ export component App inherits MaterialWindow {
     in property <string> recording-progress: "";
     in property <string> recording-status: "";
     in property <string> recordings-dir: "";
+
+    // Files tab: the captures in the recordings folder, newest first.
+    in property <[OfflineRow]> capture-rows;
+    callback captures-refresh();
+    callback capture-open(int);
 
     // Files tab: recordings stored on the meter.
     in property <[OfflineRow]> offline-rows;
@@ -415,7 +422,7 @@ export component App inherits MaterialWindow {
                                 Disableable {
                                     enabled: !root.recording;
                                     SegmentedButton {
-                                        items: [{ text: "Parquet" }, { text: "CSV" }];
+                                        items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
                                         current_index <=> root.recording-format-index;
                                         index_changed(index) => {
                                             root.recording-format-selected(index);
@@ -455,6 +462,22 @@ export component App inherits MaterialWindow {
                                     wrap: word-wrap;
                                 }
                             }
+                        }
+
+                        MaterialText {
+                            text: "Captures";
+                            style: MaterialTypography.title_medium;
+                        }
+                        if root.capture-rows.length == 0: MaterialText {
+                            text: "Recorded and saved captures appear here.";
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                        }
+                        for row[index] in root.capture-rows: OfflineRowView {
+                            entry: row;
+                            enabled: true;
+                            action: "Open";
+                            export => { root.capture-open(index); }
                         }
 
                         HorizontalLayout {

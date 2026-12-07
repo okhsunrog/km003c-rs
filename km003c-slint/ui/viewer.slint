@@ -69,6 +69,13 @@ export global Viewer {
     // Seconds shown while following the meter.
     in-out property <float> time-window: 30;
     in-out property <bool> show-packet-guides: false;
+    // A selected range, as fractions of the plot's width; -1 without one.
+    in property <float> selection-left: -1;
+    in property <float> selection-right: -1;
+    in property <string> selection-text;
+    // Dragging selects a range instead of panning, for touch screens;
+    // Shift-drag selects either way.
+    in-out property <bool> selecting;
     callback open();
     callback close();
     callback resize(float, float);
@@ -83,6 +90,10 @@ export global Viewer {
     callback toggle-detail(int);
     callback all-packets();
     callback toggle-series(int);
+    callback select-range(float, float);
+    callback clear-range();
+    callback zoom-range();
+    callback save-range();
 }
 
 component PlotInput inherits TouchArea {
@@ -91,13 +102,17 @@ component PlotInput inherits TouchArea {
     in property <length> plot-width;
     in property <int> mark: -1;
     property <length> last-x;
+    property <length> start-x;
     property <bool> dragged;
+    property <bool> selecting;
     in property <bool> pinching;
     callback tapped();
     pointer-event(e) => {
         if e.kind == PointerEventKind.down {
             self.last-x = self.mouse-x + root.origin-x;
+            self.start-x = self.last-x;
             self.dragged = false;
+            self.selecting = Viewer.selecting || e.modifiers.shift;
         }
     }
     moved => {
@@ -105,7 +120,11 @@ component PlotInput inherits TouchArea {
             let x = self.mouse-x + root.origin-x;
             if abs(x - self.last-x) > 3px || self.dragged {
                 self.dragged = true;
-                Viewer.pan((self.last-x - x) / max(1px, root.plot-width));
+                if self.selecting {
+                    Viewer.select-range(self.start-x / max(1px, root.plot-width), x / max(1px, root.plot-width));
+                } else {
+                    Viewer.pan((self.last-x - x) / max(1px, root.plot-width));
+                }
                 self.last-x = x;
             }
         }
@@ -235,14 +254,19 @@ export component ViewerPage inherits FocusScope {
             spacing: 6px;
             alignment: stretch;
             vertical-stretch: 0;
-            for label[index] in ["VBUS · V", "|IBUS| · A", "Power · W", "CC1", "CC2", "D+", "D−"]: SeriesChip {
+            for label[index] in ["VBUS", "|IBUS|", "Power", "CC1", "CC2", "D+", "D−"]: SeriesChip {
                 text: label;
                 accent: DataColors.series[index];
                 checked: Viewer.shown[index];
                 clicked => { Viewer.toggle-series(index); }
             }
             FilterChip {
-                text: "Packet guides";
+                text: "Select";
+                tooltip: "Drag on the chart to select a range to zoom to or save; Shift-drag works too";
+                checked <=> Viewer.selecting;
+            }
+            FilterChip {
+                text: "Guides";
                 tooltip: "Keep a time guide visible for every packet label on the plot";
                 checked <=> Viewer.show-packet-guides;
             }
@@ -253,6 +277,23 @@ export component ViewerPage inherits FocusScope {
                 clicked => { Viewer.follow(); }
             }
             TextButton { text: "Fit"; clicked => { Viewer.fit(); } }
+        }
+        if Viewer.selection-text != "": HorizontalLayout {
+            spacing: 4px;
+            Text {
+                text: Viewer.selection-text;
+                color: MaterialPalette.on_surface;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+                min-width: 0px;
+            }
+            TextButton { text: "Zoom"; clicked => { Viewer.zoom-range(); } }
+            TextButton { text: "Save…"; clicked => { Viewer.save-range(); } }
+            IconButton {
+                icon: Icons.close; tooltip: "Clear the selection";
+                clicked => { Viewer.clear-range(); }
+            }
         }
         stage := Rectangle {
             vertical-stretch: 1;
@@ -282,6 +323,13 @@ export component ViewerPage inherits FocusScope {
                     for i in 5: Rectangle {
                         x: i * (parent.width - 1px) / 4; width: 1px;
                         background: MaterialPalette.outline_variant;
+                    }
+                    if Viewer.selection-text != "": Rectangle {
+                        x: clamp(Viewer.selection-left, 0, 1) * parent.width;
+                        width: max(1px, (clamp(Viewer.selection-right, 0, 1) - clamp(Viewer.selection-left, 0, 1)) * parent.width);
+                        background: MaterialPalette.primary.transparentize(0.85);
+                        border-width: 1px;
+                        border-color: MaterialPalette.primary.transparentize(0.4);
                     }
                     Image { source: Viewer.waveform; image-fit: fill; width: parent.width; height: parent.height; }
                     if Viewer.cursor >= 0 && Viewer.cursor <= 1: Rectangle {

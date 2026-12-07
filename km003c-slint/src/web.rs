@@ -4,9 +4,34 @@ use crate::{App, CAPACITY, Viewer, viewer};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
-#[wasm_bindgen(inline_js = "export function open_capture_picker() { document.getElementById('file').click(); }")]
+#[wasm_bindgen(inline_js = "
+export function open_capture_picker() { document.getElementById('file').click(); }
+export function download(name, bytes) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+    const link = Object.assign(document.createElement('a'), { href: url, download: name });
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}")]
 extern "C" {
     fn open_capture_picker();
+    fn download(name: &str, bytes: &[u8]);
+}
+
+/// Save selected parts as browser downloads.
+fn install_downloads(state: &viewer::Shared) {
+    viewer::set_saver(state, |app, part| {
+        let sink = std::io::Cursor::new(Vec::new());
+        let written = km003c_lib::capture::CaptureWriter::new(sink, &part.metadata, false).and_then(|mut writer| {
+            writer.write_capture(&part)?;
+            writer.finish()
+        });
+        match written {
+            Ok(sink) => download("km003c-part.km003c", &sink.into_inner()),
+            Err(error) => app
+                .global::<Viewer>()
+                .set_status(format!("Could not save: {error}").into()),
+        }
+    });
 }
 
 thread_local! {
@@ -30,6 +55,7 @@ pub fn start() -> Result<(), JsValue> {
     ui.set_browser(true);
     ui.set_desktop(true);
     let state = viewer::install(&app, None, &km003c_lib::Preferences::default().chart_series);
+    install_downloads(&state);
     ui.on_open(|| open_capture_picker());
     let weak = app.as_weak();
     let viewer = state.clone();

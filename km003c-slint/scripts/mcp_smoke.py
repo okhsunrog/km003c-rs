@@ -168,15 +168,16 @@ def exercise(binary, output, backend="headless-software"):
                 client.screenshot(window, output / "chart-dark.png")
 
                 # One chart: its series are switched on and off.
-                power = client.find(root, "Power · W", "Button")
+                power = client.find(root, "Power", "Button")
                 assert not client.data("get_element_properties", elementHandle=power).get("accessibleChecked", False)
-                client.click(root, "Power · W")
+                client.click(root, "Power")
                 assert client.data("get_element_properties", elementHandle=power).get("accessibleChecked", False)
                 client.click(root, "View")
                 chip = client.find(root, "Hide GoodCRC", "Button")
                 checked = client.data("get_element_properties", elementHandle=chip).get("accessibleChecked", False)
                 client.click(root, "Hide GoodCRC")
                 client.click(root, "Files", "Tab")
+                client.find(root, "Recorded and saved captures appear here.", "Text")
                 client.screenshot(window, output / "files-dark.png")
 
                 preference_file = home / "config/km003c/preferences.json"

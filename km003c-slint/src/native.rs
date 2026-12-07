@@ -15,7 +15,7 @@ use slint_realtime_plot::required_wgpu_settings;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use files::{Dirs, Files, FilesUpdate};
+use files::{Dirs, Files, FilesUpdate, RecordAs};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
@@ -36,7 +36,7 @@ const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::Current, Metric::
 /// Requests from the UI thread to the task that owns the files.
 #[derive(Debug, Clone, Copy)]
 enum UiCommand {
-    StartRecording(RecordingFormat),
+    StartRecording(RecordAs),
     StopRecording,
     LoadCatalog,
     ExportOffline(usize, RecordingFormat),
@@ -47,15 +47,29 @@ fn rate_index(rate: SampleRate) -> usize {
     usize::from(rate.index())
 }
 
-fn format_index(format: RecordingFormat) -> i32 {
-    RecordingFormat::ALL.iter().position(|&f| f == format).unwrap_or(0) as i32
+fn record_index(preferences: &Preferences) -> i32 {
+    let record_as = if preferences.record_captures {
+        RecordAs::Capture
+    } else {
+        RecordAs::Table(preferences.recording_format)
+    };
+    RecordAs::ALL.iter().position(|&r| r == record_as).unwrap_or(0) as i32
 }
 
-fn format_at(index: i32) -> RecordingFormat {
-    RecordingFormat::ALL
+fn record_at(index: i32) -> RecordAs {
+    RecordAs::ALL
         .get(index.max(0) as usize)
         .copied()
-        .unwrap_or_default()
+        .unwrap_or(RecordAs::Capture)
+}
+
+/// The table format for exports of the meter's own recordings, which hold
+/// measurements only.
+fn export_format_at(index: i32) -> RecordingFormat {
+    match record_at(index) {
+        RecordAs::Table(format) => format,
+        RecordAs::Capture => RecordingFormat::default(),
+    }
 }
 
 pub fn main() {
@@ -97,7 +111,13 @@ fn current_preferences(app: &App, chart: &viewer::Shared, saved: &Preferences) -
     }
     preferences.time_window_seconds = Some(f64::from(app.global::<Viewer>().get_time_window()));
     preferences.chart_series = chart.borrow().shown_series();
-    preferences.recording_format = format_at(app.get_recording_format_index());
+    match record_at(app.get_recording_format_index()) {
+        RecordAs::Capture => preferences.record_captures = true,
+        RecordAs::Table(format) => {
+            preferences.record_captures = false;
+            preferences.recording_format = format;
+        }
+    }
     preferences.pd_hide_good_crc = app.get_pd_hide_good_crc();
     preferences.pd_trace_enabled = app.get_pd_trace_enabled();
     preferences
@@ -140,7 +160,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     if let Some(seconds) = preferences.time_window_seconds {
         app.global::<Viewer>().set_time_window(seconds as f32);
     }
-    app.set_recording_format_index(format_index(preferences.recording_format));
+    app.set_recording_format_index(record_index(&preferences));
     app.set_pd_hide_good_crc(preferences.pd_hide_good_crc);
     app.set_pd_trace_enabled(preferences.pd_trace_enabled);
     app.set_recordings_dir(dirs.recordings.display().to_string().into());
@@ -156,7 +176,8 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     #[cfg(target_os = "android")]
     let capture_path = None;
     let open_live = capture_path.is_none();
-    viewer::install_files(&app, &chart, capture_path, runtime.handle());
+    let open = viewer::install_files(&app, &chart, capture_path, dirs.recordings.clone(), runtime.handle());
+    install_capture_list(&app, &dirs.recordings, open);
 
     let (session, events) = {
         let _guard = runtime.enter();
@@ -202,8 +223,8 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         let weak = app.as_weak();
         app.on_start_recording(move || {
             if let Some(app) = weak.upgrade() {
-                let format = format_at(app.get_recording_format_index());
-                let _ = commands.send(UiCommand::StartRecording(format));
+                let record_as = record_at(app.get_recording_format_index());
+                let _ = commands.send(UiCommand::StartRecording(record_as));
             }
         });
     }
@@ -226,7 +247,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         let weak = app.as_weak();
         app.on_offline_export(move |index| {
             if let Some(app) = weak.upgrade() {
-                let format = format_at(app.get_recording_format_index());
+                let format = export_format_at(app.get_recording_format_index());
                 let _ = commands.send(UiCommand::ExportOffline(index.max(0) as usize, format));
             }
         });
@@ -297,6 +318,31 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let _ = session.disconnect();
     // Dropping the runtime drops a running recorder, which writes its file.
     runtime.shutdown_timeout(Duration::from_secs(5));
+}
+
+/// The Files tab's list of the captures in the recordings folder.
+fn install_capture_list(app: &App, recordings: &std::path::Path, open: viewer::Opener) {
+    let paths = Rc::new(RefCell::new(Vec::new()));
+    {
+        let weak = app.as_weak();
+        let paths = paths.clone();
+        let recordings = recordings.to_path_buf();
+        app.on_captures_refresh(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let captures = files::captures(&recordings);
+            let rows: Vec<_> = captures.iter().map(|capture| capture.row.clone()).collect();
+            *paths.borrow_mut() = captures.into_iter().map(|capture| capture.path).collect();
+            app.set_capture_rows(Rc::new(VecModel::from(rows)).into());
+        });
+    }
+    let weak = app.as_weak();
+    app.on_capture_open(move |index| {
+        let path = paths.borrow().get(index.max(0) as usize).cloned();
+        if let (Some(path), Some(app)) = (path, weak.upgrade()) {
+            app.set_tab(0);
+            open(Some(path));
+        }
+    });
 }
 
 /// Render the chart before every frame.
@@ -386,6 +432,9 @@ fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
     let _ = app.upgrade_in_event_loop(move |app| {
         if let Some(recording) = recording {
             app.set_recording(recording);
+            if !recording {
+                app.invoke_captures_refresh();
+            }
         }
         if let Some(progress) = progress {
             app.set_recording_progress(progress.into());
@@ -524,8 +573,9 @@ impl Pump {
 
     fn command(&mut self, command: UiCommand) {
         let update = match command {
-            UiCommand::StartRecording(format) => {
-                self.files.start_recording(format, self.device.as_deref(), self.latest)
+            UiCommand::StartRecording(record_as) => {
+                self.files
+                    .start_recording(record_as, self.device.as_deref(), self.latest)
             }
             UiCommand::StopRecording => self.files.stop_recording(),
             UiCommand::LoadCatalog => self.files.request_catalog(&self.session, self.device.is_some()),
@@ -587,9 +637,26 @@ impl Pump {
                 });
             }
             SessionEvent::PdTrace(trace) => feed(&self.app, false, move |timeline| timeline.push_trace(&trace)),
+            SessionEvent::Frame { frame, rate } => {
+                apply_files(&self.app, self.files.record_frame(&frame, rate));
+                let _ = self.app.upgrade_in_event_loop(move |_| {
+                    if let Some(chart) = CHART.with_borrow(Clone::clone) {
+                        viewer::keep_live_frame(&chart, &frame, rate);
+                    }
+                });
+            }
             SessionEvent::Connected(state) => {
                 info!("Connected to {} (FW {})", state.model(), state.firmware_version());
                 feed(&self.app, true, Timeline::device_connected);
+                // The responses are kept too, so that any part of the data can
+                // be saved as a capture; a new connection starts without them.
+                let _ = self.session.set_frame_forwarding(true);
+                let metadata = km003c_lib::capture::CaptureMetadata::from_device(&state, false);
+                let _ = self.app.upgrade_in_event_loop(move |_| {
+                    if let Some(chart) = CHART.with_borrow(Clone::clone) {
+                        viewer::set_live_metadata(&chart, metadata);
+                    }
+                });
                 if self.pd_trace_enabled {
                     let _ = self.session.set_pd_trace_enabled(true);
                 }

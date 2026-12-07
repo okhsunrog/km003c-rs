@@ -151,8 +151,10 @@ adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`
   Click the plot background or press Esc to clear the selection.
 - Sink detection, CC readings and the negotiated contract under the readings,
   and the firmware trace in the packet list
-- Files tab: live recording to Parquet or CSV, and export of the recordings
-  stored on the meter
+- Record `.km003c` captures (or Parquet/CSV tables), select a range on the chart
+  and save it as a capture, even after the moment has passed, and open the
+  captures in the recordings folder from the Files tab, also on Android
+- Export of the recordings stored on the meter
 - Automatic reconnection when the device is replugged
 - Shares everything but the widgets with `km003c-egui` through `km003c-lib`:
   the device session, measurements, PD log and contract, recording, export

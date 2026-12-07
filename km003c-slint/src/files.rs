@@ -1,9 +1,16 @@
-//! The Files tab: live recording, recovery of interrupted recordings, and
-//! export of the recordings stored on the meter.
+//! The Files tab: live recording, the captures in the recordings folder,
+//! recovery of interrupted recordings, and export of the recordings stored on
+//! the meter.
 
+use std::fs::File;
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use km003c_lib::SampleRate;
+use km003c_lib::bytes::Bytes;
+use km003c_lib::capture::{CAPTURE_EXTENSION, Capture, CaptureMetadata, CaptureWriter};
 
 use km003c_lib::uom::si::electric_charge::milliampere_hour;
 use km003c_lib::uom::si::energy::milliwatt_hour;
@@ -23,6 +30,49 @@ pub struct Dirs {
     pub journal: PathBuf,
     /// Recordings and exports.
     pub recordings: PathBuf,
+}
+
+/// What the record button writes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordAs {
+    /// A `.km003c` capture: every response, PD included, which the chart
+    /// opens again.
+    Capture,
+    /// A table of the measurements for other tools.
+    Table(RecordingFormat),
+}
+
+impl RecordAs {
+    /// In the order of the Files tab's choice.
+    pub const ALL: [Self; 3] = [
+        Self::Capture,
+        Self::Table(RecordingFormat::Parquet),
+        Self::Table(RecordingFormat::Csv),
+    ];
+}
+
+/// A capture being recorded from the session's responses.
+struct CaptureRecording {
+    writer: CaptureWriter<BufWriter<File>>,
+    path: PathBuf,
+    responses: u64,
+    started: Instant,
+}
+
+impl CaptureRecording {
+    fn finish(self) -> String {
+        let name = display_name(&self.path);
+        let finished = self
+            .writer
+            .finish()
+            .map_err(|error| error.to_string())
+            .and_then(|sink| sink.into_inner().map_err(|error| error.into_error().to_string()))
+            .and_then(|file| file.sync_all().map_err(|error| error.to_string()));
+        match finished {
+            Ok(()) => format!("Saved {} responses to {name}", self.responses),
+            Err(error) => format!("Saving {name} failed: {error}"),
+        }
+    }
 }
 
 /// Changes to the Files tab.
@@ -57,6 +107,7 @@ impl FilesUpdate {
 pub struct Files {
     dirs: Arc<Dirs>,
     recorder: Option<Recorder>,
+    capture: Option<CaptureRecording>,
     catalog: Vec<LogMetadata>,
     export: Option<OfflineExport>,
     export_format: RecordingFormat,
@@ -68,6 +119,7 @@ impl Files {
         Self {
             dirs,
             recorder: None,
+            capture: None,
             catalog: Vec::new(),
             export: None,
             export_format: RecordingFormat::default(),
@@ -75,16 +127,20 @@ impl Files {
         }
     }
 
+    fn recording(&self) -> bool {
+        self.recorder.is_some() || self.capture.is_some()
+    }
+
     pub fn start_recording(
         &mut self,
-        format: RecordingFormat,
+        record_as: RecordAs,
         device: Option<&DeviceState>,
         origin: Option<MeasurementSample>,
     ) -> FilesUpdate {
         let Some(device) = device else {
             return FilesUpdate::status("Connect the KM003C before recording");
         };
-        if self.recorder.is_some() {
+        if self.recording() {
             return FilesUpdate::default();
         }
         if self.offline_busy {
@@ -93,6 +149,10 @@ impl Files {
         if let Err(error) = std::fs::create_dir_all(&self.dirs.recordings) {
             return FilesUpdate::status(format!("Cannot create {}: {error}", self.dirs.recordings.display()));
         }
+        let format = match record_as {
+            RecordAs::Capture => return self.start_capture(device),
+            RecordAs::Table(format) => format,
+        };
         let path = self.dirs.recordings.join(file_name("km003c-live", format));
         match Recorder::start(
             path,
@@ -115,7 +175,67 @@ impl Files {
         }
     }
 
+    fn start_capture(&mut self, device: &DeviceState) -> FilesUpdate {
+        let path = self.dirs.recordings.join(capture_file_name("km003c-live"));
+        let started = File::create(&path).map_err(|error| error.to_string()).and_then(|file| {
+            CaptureWriter::new(
+                BufWriter::new(file),
+                &CaptureMetadata::from_device(device, false),
+                false,
+            )
+            .map_err(|error| error.to_string())
+        });
+        match started {
+            Ok(writer) => {
+                let status = format!("Recording to {}", display_name(&path));
+                self.capture = Some(CaptureRecording {
+                    writer,
+                    path,
+                    responses: 0,
+                    started: Instant::now(),
+                });
+                FilesUpdate {
+                    recording: Some(true),
+                    progress: Some("0 responses".to_string()),
+                    status: Some(status),
+                    ..FilesUpdate::default()
+                }
+            }
+            Err(error) => FilesUpdate::status(format!("Could not start recording: {error}")),
+        }
+    }
+
+    /// Write a response of the meter to the capture being recorded.
+    pub fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate {
+        let Some(capture) = &mut self.capture else {
+            return FilesUpdate::default();
+        };
+        match capture.writer.record(frame, rate) {
+            Ok(()) => {
+                capture.responses += 1;
+                FilesUpdate::default()
+            }
+            Err(error) => {
+                let saved = self.capture.take().map(CaptureRecording::finish).unwrap_or_default();
+                FilesUpdate {
+                    recording: Some(false),
+                    progress: Some(String::new()),
+                    status: Some(format!("Recording stopped: {error}. {saved}")),
+                    ..FilesUpdate::default()
+                }
+            }
+        }
+    }
+
     pub fn stop_recording(&mut self) -> FilesUpdate {
+        if let Some(capture) = self.capture.take() {
+            return FilesUpdate {
+                recording: Some(false),
+                progress: Some(String::new()),
+                status: Some(capture.finish()),
+                ..FilesUpdate::default()
+            };
+        }
         let Some(recorder) = &mut self.recorder else {
             return FilesUpdate::default();
         };
@@ -147,7 +267,7 @@ impl Files {
     /// Ask the session for the catalog. The session drops offline requests
     /// while no meter is connected, so they would never be answered.
     pub fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate {
-        if self.offline_busy || self.recorder.is_some() {
+        if self.offline_busy || self.recording() {
             return FilesUpdate::default();
         }
         if !connected {
@@ -178,7 +298,7 @@ impl Files {
 
     /// Download a catalog entry; [`Self::downloaded`] then writes the file.
     pub fn export(&mut self, index: usize, format: RecordingFormat, session: &Session, connected: bool) -> FilesUpdate {
-        if self.offline_busy || self.recorder.is_some() {
+        if self.offline_busy || self.recording() {
             return FilesUpdate::default();
         }
         if !connected {
@@ -246,6 +366,15 @@ impl Files {
     /// Report progress and finished files.
     pub fn poll(&mut self) -> FilesUpdate {
         let mut update = FilesUpdate::default();
+        if let Some(capture) = &self.capture {
+            let elapsed = capture.started.elapsed();
+            update.elapsed_seconds = Some(elapsed.as_secs().min(i32::MAX as u64) as i32);
+            update.progress = Some(format!(
+                "{} responses · {:.1} s",
+                capture.responses,
+                elapsed.as_secs_f64()
+            ));
+        }
         if let Some(recorder) = &mut self.recorder {
             match recorder.poll_event() {
                 None => {
@@ -336,10 +465,77 @@ fn offline_row(metadata: &LogMetadata) -> OfflineRow {
 }
 
 fn file_name(stem: &str, format: RecordingFormat) -> String {
-    let unix_seconds = SystemTime::now()
+    format!("{stem}-{}.{}", unix_seconds(), format.extension())
+}
+
+/// A new capture's file name, unique to the second.
+pub fn capture_file_name(stem: &str) -> String {
+    format!("{stem}-{}.{CAPTURE_EXTENSION}", unix_seconds())
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs());
-    format!("{stem}-{unix_seconds}.{}", format.extension())
+        .map_or(0, |duration| duration.as_secs())
+}
+
+/// Write `capture` to a new file at `path`.
+pub fn write_capture(path: &Path, capture: &Capture) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    }
+    let file = File::create(path).map_err(|error| error.to_string())?;
+    let mut writer =
+        CaptureWriter::new(BufWriter::new(file), &capture.metadata, false).map_err(|error| error.to_string())?;
+    writer.write_capture(capture).map_err(|error| error.to_string())?;
+    writer
+        .finish()
+        .map_err(|error| error.to_string())?
+        .into_inner()
+        .map_err(|error| error.into_error().to_string())?
+        .sync_all()
+        .map_err(|error| error.to_string())
+}
+
+/// A capture in the recordings folder.
+pub struct CaptureFile {
+    pub path: PathBuf,
+    pub row: OfflineRow,
+}
+
+/// The captures in `dir`, newest first.
+pub fn captures(dir: &Path) -> Vec<CaptureFile> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == CAPTURE_EXTENSION))
+        .filter_map(|entry| {
+            let metadata = entry.metadata().ok()?;
+            Some((metadata.modified().unwrap_or(UNIX_EPOCH), metadata.len(), entry.path()))
+        })
+        .collect();
+    files.sort_by_key(|file| std::cmp::Reverse(file.0));
+    files
+        .into_iter()
+        .map(|(modified, size, path)| {
+            let ago = SystemTime::now().duration_since(modified).unwrap_or_default().as_secs();
+            let age = match ago {
+                0..60 => "just now".to_string(),
+                60..3600 => format!("{} min ago", ago / 60),
+                3600..86_400 => format!("{} h ago", ago / 3600),
+                _ => format!("{} days ago", ago / 86_400),
+            };
+            CaptureFile {
+                row: OfflineRow {
+                    name: display_name(&path).into(),
+                    detail: format!("{:.1} KB · {age}", size as f64 / 1024.).into(),
+                },
+                path,
+            }
+        })
+        .collect()
 }
 
 fn display_name(path: &Path) -> String {
@@ -371,6 +567,30 @@ mod tests {
     }
 
     #[test]
+    fn saved_captures_are_listed_newest_first() {
+        let dir = std::env::temp_dir().join(format!("km003c-slint-captures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let capture = Capture::read(include_bytes!("../../km003c-egui/tests/fixtures/negotiation.km003c")).unwrap();
+        write_capture(&dir.join("older.km003c"), &capture).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        write_capture(&dir.join("newer.km003c"), &capture).unwrap();
+        std::fs::write(dir.join("notes.txt"), "not a capture").unwrap();
+
+        let listed = captures(&dir);
+
+        let names: Vec<_> = listed.iter().map(|file| file.row.name.to_string()).collect();
+        assert_eq!(names, ["newer.km003c", "older.km003c"]);
+        assert!(listed[0].row.detail.ends_with("just now"));
+        assert_eq!(
+            Capture::read(&std::fs::read(&listed[0].path).unwrap())
+                .unwrap()
+                .adc_sample_count(),
+            capture.adc_sample_count()
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn recording_needs_a_connected_meter() {
         let dir = std::env::temp_dir().join(format!("km003c-slint-files-{}", std::process::id()));
         let mut files = Files::new(Arc::new(Dirs {
@@ -379,7 +599,7 @@ mod tests {
             recordings: dir.join("recordings"),
         }));
 
-        let update = files.start_recording(RecordingFormat::Parquet, None, None);
+        let update = files.start_recording(RecordAs::Table(RecordingFormat::Parquet), None, None);
 
         assert!(files.recorder.is_none());
         assert_eq!(update.recording, None);

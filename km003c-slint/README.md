@@ -48,13 +48,23 @@ show as breaks in the line rather than being joined across.
 Device handling is the same as in `km003c-egui`: both use the `session`,
 `measurement` and `timeline` modules of `km003c-lib`.
 
-The Files tab records the live stream to Parquet or CSV and exports the
-recordings stored on the meter. The record button in the top bar starts and
-stops a recording from any tab; the sample rate is locked while it runs. A
-recording interrupted by a crash is recovered on the next start. Recordings go
-to `~/Documents/KM003C` on the desktop and to
-`Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
-`adb pull` reaches them. Settings are remembered between runs.
+The record button in the top bar records from any tab, by default a `.km003c`
+capture of every response, PD included, which the chart opens again; Parquet
+or CSV tables of the measurements are the alternatives in the Files tab. The
+sample rate is locked while it runs, and a table interrupted by a crash is
+recovered on the next start. Files go to `~/Documents/KM003C` on the desktop
+and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
+`adb pull` and `adb push` reach them. The Files tab lists the captures there,
+newest first, to open, and exports the recordings stored on the meter.
+Settings are remembered between runs.
+
+Shift-drag on the chart, or turn on **Select** and drag on a touch screen, to
+select a range: **Zoom** fits it, **Save…** writes it as a capture of its own,
+from the meter's data as much as from an opened capture. The app keeps the
+meter's responses for this as long as their samples are shown, so a moment
+can be saved after it happened, without a recording running. The desktop asks
+where to save; Android saves to the recordings folder and the browser
+downloads the file.
 
 On desktop, **Open capture** (the folder in the top bar) or a positional
 `.km003c` file opens a recording in the same chart, which then shows the whole
