@@ -28,7 +28,7 @@ impl PowerMonitorApp {
             path.to_path_buf(),
             self.recording_format,
             metadata,
-            self.data_points.back().copied(),
+            self.live.samples().back().map(|sample| sample.value),
             &self.dirs.journal,
         ) {
             Ok(recorder) => {
@@ -45,7 +45,7 @@ impl PowerMonitorApp {
             self.recording_status = "No live measurement source is available".to_string();
             return;
         }
-        if self.data_points.is_empty() {
+        if self.live.samples().is_empty() {
             self.recording_status = "The plot buffer is empty".to_string();
             return;
         }
@@ -57,7 +57,7 @@ impl PowerMonitorApp {
             self.recording_status = "No live measurement source is available".to_string();
             return;
         };
-        let Some(first) = self.data_points.front().copied() else {
+        let Some(first) = self.live.samples().front().map(|sample| sample.value) else {
             self.recording_status = "The plot buffer is empty".to_string();
             return;
         };
@@ -70,7 +70,12 @@ impl PowerMonitorApp {
             &self.dirs.journal,
         ) {
             Ok(mut recorder) => {
-                let samples = self.data_points.iter().copied().collect::<Vec<_>>();
+                let samples = self
+                    .live
+                    .samples()
+                    .iter()
+                    .map(|sample| sample.value)
+                    .collect::<Vec<_>>();
                 match recorder.push(&samples) {
                     Ok(()) => {
                         recorder.request_finish();

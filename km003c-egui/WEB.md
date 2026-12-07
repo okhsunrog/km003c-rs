@@ -42,10 +42,9 @@ plotting and recording export run on the computer connected to the meter.
 No server-side USB bridge or separate desktop installation is required.
 
 Routine unknown device-status records (`0x45`) are kept as device diagnostics,
-not decoded as empty PD packets. The PD tab can show these diagnostics; repeated
-statuses and identical errors are grouped with a count and first/last timestamps.
-Diagnostic groups retain the first and latest raw headers, including status flags;
-real malformed PD packets remain errors. No observed PD traffic is a normal state
+not decoded as empty PD packets. The message list below the charts shows them
+with Device diagnostics turned on, each with its raw record; real malformed PD
+packets remain errors. No observed PD traffic is a normal state
 for a USB-A cable and does not imply missing power measurements.
 
 ## Build and run

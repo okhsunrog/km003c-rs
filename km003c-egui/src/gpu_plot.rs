@@ -1,17 +1,17 @@
 //! egui adapter: egui_plot owns axes/interactions; the shared core draws data.
 
-use std::{cell::RefCell, collections::VecDeque, ops::RangeInclusive, sync::Arc};
+use std::{cell::RefCell, ops::RangeInclusive, sync::Arc};
 
 use eframe::{egui, egui_wgpu};
 use egui_plot::{
     ClosestElem, Cursor, LabelFormatterFn, PlotBounds, PlotGeometry, PlotItem, PlotItemBase, PlotPoint, PlotTransform,
     Points,
 };
-use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView};
+use km003c_lib::{Metric, OfflineRecordingView, Timeline};
 use realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView, wgpu};
 
-use crate::capture_view::CaptureDocument;
 use crate::metric_color::MetricColor;
+use crate::timeline_view::CaptureDocument;
 
 /// WebGPU only in browsers: the compute renderer cannot run on WebGL.
 pub fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
@@ -40,21 +40,20 @@ pub fn wgpu_options() -> egui_wgpu::WgpuConfiguration {
 
 #[derive(Clone, Copy)]
 pub enum Series<'a> {
-    Live {
-        samples: &'a VecDeque<MeasurementSample>,
-        total: u64,
+    /// The measurements of a timeline: the live one when `capture` is
+    /// `None`, otherwise the capture's.
+    Timeline {
+        timeline: &'a Timeline,
+        capture: Option<&'a Arc<CaptureDocument>>,
     },
     Offline(Option<&'a Arc<OfflineRecordingView>>),
-    /// The measurements of an opened capture, on its own time axis.
-    Capture(&'a Arc<CaptureDocument>),
 }
 
 impl Series<'_> {
     pub fn len(self) -> usize {
         match self {
-            Self::Live { samples, .. } => samples.len(),
+            Self::Timeline { timeline, .. } => timeline.samples().len(),
             Self::Offline(view) => view.map_or(0, |view| view.samples.len()),
-            Self::Capture(document) => document.timeline.samples().len(),
         }
     }
 
@@ -100,24 +99,23 @@ impl Series<'_> {
 
     fn first_index(self) -> u64 {
         match self {
-            Self::Live { total, .. } => total.saturating_sub(self.len() as u64),
-            Self::Offline(_) | Self::Capture(_) => 0,
+            Self::Timeline { timeline, .. } => timeline.first_sample_number(),
+            Self::Offline(_) => 0,
         }
     }
 
     fn version(self) -> u64 {
         match self {
-            Self::Live { total, .. } => total,
+            Self::Timeline { timeline, .. } => timeline.samples_added(),
             Self::Offline(_) => self.len() as u64,
-            Self::Capture(document) => document.timeline.version(),
         }
     }
 
     pub fn point(self, index: usize, metric: Metric) -> PlotPoint {
         match self {
-            Self::Live { samples, .. } => {
-                let sample = &samples[index];
-                PlotPoint::new(sample.elapsed_seconds(), metric.value(sample))
+            Self::Timeline { timeline, .. } => {
+                let sample = &timeline.samples()[index];
+                PlotPoint::new(timeline.seconds(sample.time_ms), metric.value(&sample.value))
             }
             Self::Offline(Some(view)) => {
                 let sample = view.samples[index];
@@ -127,10 +125,6 @@ impl Series<'_> {
                 )
             }
             Self::Offline(None) => unreachable!(),
-            Self::Capture(document) => {
-                let sample = &document.timeline.samples()[index];
-                PlotPoint::new(document.seconds(sample.time_ms), metric.value(&sample.value))
-            }
         }
     }
 
@@ -204,8 +198,11 @@ impl GpuPlot {
 
     fn sync_bounds(&mut self, series: Series<'_>, metric: Metric, min_time: Option<f64>) {
         let same_source = match series {
-            Series::Live { .. } => self.is_live,
-            Series::Capture(document) => self.capture.as_ref().is_some_and(|old| Arc::ptr_eq(old, document)),
+            Series::Timeline { capture: None, .. } => self.is_live,
+            Series::Timeline {
+                capture: Some(document),
+                ..
+            } => self.capture.as_ref().is_some_and(|old| Arc::ptr_eq(old, document)),
             Series::Offline(view) => {
                 !self.is_live
                     && self.capture.is_none()
@@ -222,14 +219,14 @@ impl GpuPlot {
             self.buffer = None;
             self.texture_size = [0; 2];
             self.metric = Some(metric);
-            self.is_live = matches!(series, Series::Live { .. });
+            self.is_live = matches!(series, Series::Timeline { capture: None, .. });
             self.offline = match series {
                 Series::Offline(view) => view.cloned(),
-                Series::Live { .. } | Series::Capture(_) => None,
+                Series::Timeline { .. } => None,
             };
             self.capture = match series {
-                Series::Capture(document) => Some(Arc::clone(document)),
-                Series::Live { .. } | Series::Offline(_) => None,
+                Series::Timeline { capture, .. } => capture.cloned(),
+                Series::Offline(_) => None,
             };
         }
         let key = (series.version(), series.len(), min_time);
@@ -504,49 +501,52 @@ mod tests {
         electric_potential::volt,
         f64::{ElectricCurrent, ElectricPotential},
     };
-    use km003c_lib::{AdcQueueSample, MeasurementAccumulator, SampleRate};
+    use km003c_lib::{AdcQueueSample, SampleRate, TimelineCapacity};
 
-    fn sample(accumulator: &mut MeasurementAccumulator, timestamp_ms: u32) -> MeasurementSample {
+    fn input(timestamp_ms: u32) -> AdcQueueSample {
         let vbus = ElectricPotential::new::<volt>(5.0);
         let ibus = ElectricCurrent::new::<ampere>(-2.0);
-        accumulator
-            .push(
-                AdcQueueSample {
-                    timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
-                    vbus,
-                    ibus,
-                    power: vbus * ibus,
-                    cc1: vbus,
-                    cc2: vbus,
-                    vdp: vbus,
-                    vdm: vbus,
-                },
-                SampleRate::Sps1000,
-            )
-            .unwrap()
+        AdcQueueSample {
+            timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
+            vbus,
+            ibus,
+            power: vbus * ibus,
+            cc1: vbus,
+            cc2: vbus,
+            vdp: vbus,
+            vdm: vbus,
+        }
+    }
+
+    fn live(samples: usize) -> Timeline {
+        Timeline::live(TimelineCapacity {
+            samples,
+            ..TimelineCapacity::default()
+        })
+    }
+
+    fn push(timeline: &mut Timeline, times: impl IntoIterator<Item = u32>) {
+        let inputs: Vec<_> = times.into_iter().map(input).collect();
+        timeline.push_samples(&inputs, SampleRate::Sps1000);
     }
 
     #[test]
     fn series_search_uses_device_time_and_signed_metrics() {
-        let mut accumulator = MeasurementAccumulator::default();
-        let samples = VecDeque::from([
-            sample(&mut accumulator, 0),
-            sample(&mut accumulator, 1),
-            sample(&mut accumulator, 10),
-        ]);
-        let series = Series::Live {
-            samples: &samples,
-            total: 103,
+        let mut timeline = live(3);
+        push(&mut timeline, (0..100).chain([100, 101, 110]));
+        let series = Series::Timeline {
+            timeline: &timeline,
+            capture: None,
         };
         assert_eq!(series.first_index(), 100);
-        assert_eq!(series.lower_bound(0.005, Metric::Voltage), 2);
-        assert_eq!(series.point(2, Metric::Voltage).x, 0.010);
+        assert_eq!(series.lower_bound(0.105, Metric::Voltage), 2);
+        assert_eq!(series.point(2, Metric::Voltage).x, 0.110);
         assert_eq!(series.point(1, Metric::SignedCurrent).y, -2.0);
         assert_eq!(series.point(1, Metric::Current).y, 2.0);
-        assert_eq!(series.nearest(0.002), Some(1));
-        assert_eq!(series.nearest(0.009), Some(2));
+        assert_eq!(series.nearest(0.102), Some(1));
+        assert_eq!(series.nearest(0.109), Some(2));
         assert_eq!(series.nearest(-1.0), None);
-        assert_eq!(series.extent(Metric::SignedCurrent, [0.0, 0.01]), Some([-2.0, -2.0]));
+        assert_eq!(series.extent(Metric::SignedCurrent, [0.1, 0.11]), Some([-2.0, -2.0]));
     }
 
     #[test]
@@ -571,8 +571,8 @@ mod tests {
             renderer: Arc::new(egui::epaint::mutex::RwLock::new(renderer)),
             surface_config: egui_wgpu::SurfaceConfig::HIGH_THROUGHPUT,
         });
-        let mut accumulator = MeasurementAccumulator::default();
-        let mut samples: VecDeque<_> = (0..2048).map(|i| sample(&mut accumulator, i)).collect();
+        let mut timeline = live(2048);
+        push(&mut timeline, 0..2048);
         let transform = |end, width| {
             PlotTransform::new(
                 egui::Rect::from_min_size(egui::pos2(50.0, 30.0), egui::vec2(width, 100.0)),
@@ -580,47 +580,37 @@ mod tests {
                 [false, false],
             )
         };
-        let render = |gpu: &mut GpuPlot, samples: &VecDeque<_>, total, metric, end, width| {
-            let series = Series::Live { samples, total };
+        let render = |gpu: &mut GpuPlot, timeline: &Timeline, metric, end, width| {
+            let series = Series::Timeline {
+                timeline,
+                capture: None,
+            };
             gpu.sync_bounds(series, metric, None);
             gpu.render(series, metric, None, &transform(end, width), 1.0, metric.color(true))
                 .unwrap()
                 .unwrap()
         };
-        let id = render(&mut gpu, &samples, 2048, Metric::Voltage, 2.047, 320.0);
+        let id = render(&mut gpu, &timeline, Metric::Voltage, 2.047, 320.0);
         let buffer_id = gpu.buffer.as_ref().unwrap().write_pos();
-        assert_eq!(id, render(&mut gpu, &samples, 2048, Metric::Voltage, 2.047, 320.0));
+        assert_eq!(id, render(&mut gpu, &timeline, Metric::Voltage, 2.047, 320.0));
         assert_eq!(gpu.buffer.as_ref().unwrap().write_pos(), buffer_id);
         assert!(gpu.upload_values.is_empty(), "unchanged frames must not upload samples");
 
         // Stream through several GPU ring wraps while the CPU ring also evicts.
         for batch in (2048u32..4500).step_by(32) {
             let end = (batch + 32).min(4500);
-            for i in batch..end {
-                samples.push_back(sample(&mut accumulator, i));
-                samples.pop_front();
-            }
-            render(
-                &mut gpu,
-                &samples,
-                u64::from(end),
-                Metric::Voltage,
-                f64::from(end - 1) / 1000.0,
-                320.0,
-            );
+            push(&mut timeline, batch..end);
+            render(&mut gpu, &timeline, Metric::Voltage, f64::from(end - 1) / 1000.0, 320.0);
             assert!(gpu.upload_values.len() <= 33, "live tail must upload incrementally");
         }
         // Pan back within retained GPU history, then beyond it (reload).
-        render(&mut gpu, &samples, 4500, Metric::Voltage, 4.4, 320.0);
+        render(&mut gpu, &timeline, Metric::Voltage, 4.4, 320.0);
         assert!(gpu.upload_values.is_empty());
-        render(&mut gpu, &samples, 4500, Metric::Voltage, 3.3, 320.0);
+        render(&mut gpu, &timeline, Metric::Voltage, 3.3, 320.0);
         assert!(!gpu.upload_values.is_empty());
-        assert_eq!(id, render(&mut gpu, &samples, 4500, Metric::Voltage, 4.499, 640.0));
+        assert_eq!(id, render(&mut gpu, &timeline, Metric::Voltage, 4.499, 640.0));
         assert_eq!(gpu.texture_size, [640, 100]);
-        assert_eq!(
-            id,
-            render(&mut gpu, &samples, 4500, Metric::SignedCurrent, 4.499, 640.0)
-        );
+        assert_eq!(id, render(&mut gpu, &timeline, Metric::SignedCurrent, 4.499, 640.0));
         assert!(gpu.upload_values.iter().all(|value| *value == -2.0));
         let offline = Arc::new(OfflineRecordingView::new(crate::tests::captured_offline_log()));
         let series = Series::Offline(Some(&offline));
@@ -645,10 +635,9 @@ mod tests {
         assert_eq!(gpu.upload_times, vec![0.0, 10.0, 20.0]);
         assert_eq!(gpu.buffer.as_ref().unwrap().available_samples(), 3);
         gpu.invalidate();
-        samples.clear();
-        accumulator.reset();
-        samples.extend([sample(&mut accumulator, 0), sample(&mut accumulator, 1)]);
-        render(&mut gpu, &samples, 2, Metric::Voltage, 0.001, 640.0);
+        timeline.clear();
+        push(&mut timeline, [0, 1]);
+        render(&mut gpu, &timeline, Metric::Voltage, 0.001, 640.0);
         assert_eq!(gpu.buffer.as_ref().unwrap().available_samples(), 2);
     }
 }

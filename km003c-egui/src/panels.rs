@@ -200,106 +200,6 @@ impl PowerMonitorApp {
         }
     }
 
-    pub(crate) fn pd_status_section(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::group(ui.style()).show(ui, |ui| {
-            if let Some(pd) = &self.pd_status {
-                ui.horizontal_wrapped(|ui| {
-                    ui.strong(match self.pd.sink_attached() {
-                        Some(true) => "Type-C sink attached",
-                        Some(false) => "No Type-C sink",
-                        None => "Detecting Type-C sink…",
-                    });
-                    ui.small(format!(
-                        "CC1 {:.3} V   CC2 {:.3} V",
-                        pd.cc1.get::<volt>(),
-                        pd.cc2.get::<volt>()
-                    ));
-                });
-                contract_label(ui, &format!("Contract: {}", self.pd.contract()));
-            } else {
-                ui.label("Connect a meter to inspect its USB PD negotiation.");
-            }
-        });
-    }
-
-    pub(crate) fn pd_timeline_filter(&self) -> TimelineFilter {
-        TimelineFilter {
-            protocol: self.pd_protocol_visible,
-            good_crc: !self.pd_hide_good_crc,
-            diagnostics: self.pd_show_diagnostics,
-            trace: self.pd_trace_enabled,
-        }
-    }
-
-    pub(crate) fn pd_timeline_controls_section(&mut self, ui: &mut egui::Ui, compact: bool) -> bool {
-        let filter = self.pd_timeline_filter();
-        let has_text = !self
-            .pd_timeline
-            .document(ui, &self.pd_log, &self.pd_trace_log, filter)
-            .text
-            .is_empty();
-        let copy_all = ui
-            .horizontal_wrapped(|ui| {
-                let paused = self.pd_timeline.is_paused();
-                if ui
-                    .add_enabled(
-                        paused || has_text,
-                        egui::Button::new(if paused { "Resume" } else { "Pause" }),
-                    )
-                    .on_hover_text(if paused {
-                        "Show the current USB PD log"
-                    } else {
-                        "Freeze the USB PD timeline while capture continues"
-                    })
-                    .clicked()
-                {
-                    if paused {
-                        self.pd_timeline.resume(self.pd_auto_scroll);
-                    } else {
-                        self.pd_timeline.pause(&self.pd_log, &self.pd_trace_log);
-                    }
-                }
-
-                let copy_all = ui
-                    .add_enabled(has_text, egui::Button::new("Copy all"))
-                    .on_hover_text("Copy all timeline entries shown by the current filters")
-                    .clicked();
-
-                if ui.checkbox(&mut self.pd_auto_scroll, "Follow latest").changed() && self.pd_auto_scroll && !paused {
-                    self.pd_timeline.scroll_to_latest();
-                }
-
-                ui.menu_button(if compact { "Connection & filters" } else { "Filters" }, |ui| {
-                    if compact {
-                        ui.set_max_width((ui.ctx().content_rect().width() - 16.0).clamp(120.0, 360.0));
-                        self.pd_status_section(ui);
-                    }
-                    ui.checkbox(&mut self.pd_protocol_visible, "Protocol messages");
-                    ui.add_enabled(
-                        self.pd_protocol_visible,
-                        egui::Checkbox::new(&mut self.pd_hide_good_crc, "Hide GoodCRC"),
-                    );
-                    ui.checkbox(&mut self.pd_show_diagnostics, "Device diagnostics");
-                    if ui.checkbox(&mut self.pd_trace_enabled, "Firmware trace").changed()
-                        && self.device_state.is_some()
-                    {
-                        let _ = self.session.set_pd_trace_enabled(self.pd_trace_enabled);
-                    }
-                });
-                if ui.button("Clear").clicked() {
-                    self.clear_pd_log();
-                }
-                let (protocol, trace) = self.pd_timeline.counts(&self.pd_log, &self.pd_trace_log);
-                ui.small(format!("{protocol} protocol · {trace} trace"));
-                copy_all
-            })
-            .inner;
-        if filter != self.pd_timeline_filter() {
-            self.pd_timeline.filters_changed();
-        }
-        copy_all
-    }
-
     pub(crate) fn recording_busy(&self) -> bool {
         self.recorder.is_some()
     }
@@ -341,7 +241,7 @@ impl PowerMonitorApp {
                             self.start_recording();
                         }
                         if ui
-                            .add_enabled(!self.data_points.is_empty(), egui::Button::new("Export Buffer"))
+                            .add_enabled(!self.live.samples().is_empty(), egui::Button::new("Export Buffer"))
                             .clicked()
                         {
                             self.export_buffer();
@@ -439,23 +339,5 @@ impl PowerMonitorApp {
             .await;
             let _ = tx.send(result);
         });
-    }
-
-    pub(crate) fn pd_timeline_panel(&mut self, ui: &mut egui::Ui, copy_all: bool) {
-        ui.strong("USB PD timeline");
-        if self.pd_trace_enabled {
-            ui.small("[FW] timestamps have one-second resolution; same-second ordering relative to [WIRE] events is approximate.");
-        }
-        ui.separator();
-
-        let filter = self.pd_timeline_filter();
-        self.pd_timeline.show(
-            ui,
-            &self.pd_log,
-            &self.pd_trace_log,
-            filter,
-            self.pd_auto_scroll,
-            copy_all,
-        );
     }
 }

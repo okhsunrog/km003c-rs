@@ -101,7 +101,7 @@ impl PowerMonitorApp {
         } else {
             let [first, last] = self.series().time_range();
             self.time_view.history = Some(self.time_view.range(first, last, self.time_window.seconds()));
-            self.paused_view = Some((self.data_points.clone(), self.total_samples));
+            self.paused_view = Some(Arc::clone(&self.live));
         }
     }
 
@@ -155,7 +155,7 @@ impl PowerMonitorApp {
         ui.separator();
         if ui
             .add_enabled(
-                self.plot_source == PlotSource::Live && !self.data_points.is_empty(),
+                self.plot_source == PlotSource::Live && !self.live.samples().is_empty(),
                 egui::Button::new(if self.paused_view.is_some() {
                     "Resume view"
                 } else {
@@ -251,18 +251,16 @@ impl PowerMonitorApp {
 
     fn series(&self) -> Series<'_> {
         match self.plot_source {
-            PlotSource::Live => {
-                let (samples, total) = self
-                    .paused_view
-                    .as_ref()
-                    .map_or((&self.data_points, self.total_samples), |(samples, total)| {
-                        (samples, *total)
-                    });
-                Series::Live { samples, total }
-            }
+            PlotSource::Live => Series::Timeline {
+                timeline: self.paused_view.as_ref().unwrap_or(&self.live),
+                capture: None,
+            },
             PlotSource::Offline => Series::Offline(self.offline_view.as_ref()),
             PlotSource::Capture => match &self.capture_view {
-                Some(document) => Series::Capture(document),
+                Some(document) => Series::Timeline {
+                    timeline: &document.timeline,
+                    capture: Some(document),
+                },
                 None => Series::Offline(None),
             },
         }
@@ -463,21 +461,25 @@ impl PowerMonitorApp {
         }
         let [first, last] = self.series().time_range();
         let time_range = self.navigate_charts(ui, first, last);
-        // The capture's messages sit below its charts.
-        let capture = (self.plot_source == PlotSource::Capture)
-            .then(|| self.capture_view.clone())
-            .flatten();
-        let hovered_entry = capture.as_ref().and_then(|document| {
+        // The PD messages sit below the charts, live or from a capture.
+        let timeline = self.shown_timeline();
+        let filter = self.entry_filter();
+        let hovered_entry = timeline.as_ref().and_then(|timeline| {
             self.shared_cursor
-                .and_then(|cursor| Self::capture_entry_at(document, cursor, time_range))
+                .and_then(|cursor| Self::entry_at(timeline, filter, cursor, time_range))
         });
-        if capture.is_some() {
-            let available = ui.available_height();
-            egui::Panel::bottom("capture_messages")
-                .resizable(true)
-                .default_size((available * 0.4).max(120.0))
-                .size_range(80.0..=(available * 0.7).max(120.0))
-                .show(ui, |ui| self.capture_messages_panel(ui, time_range, hovered_entry));
+        if let Some(timeline) = &timeline {
+            if timeline.pd_entries().is_empty() && timeline.trace_entries().is_empty() {
+                // Nothing to list yet: one row of options instead of a panel.
+                egui::Panel::bottom("pd_messages_empty").show(ui, |ui| self.messages_options(ui));
+            } else {
+                let available = ui.available_height();
+                egui::Panel::bottom("pd_messages_panel")
+                    .resizable(true)
+                    .default_size((available * 0.35).max(120.0))
+                    .size_range(80.0..=(available * 0.7).max(120.0))
+                    .show(ui, |ui| self.messages_panel(ui, timeline, time_range, hovered_entry));
+            }
         }
         let indices: Vec<usize> = self.focused_chart.map_or_else(|| vec![0, 1, 2], |i| vec![i]);
         let plot_height =
@@ -562,8 +564,8 @@ impl PowerMonitorApp {
                             if let Some(gpu_plots) = gpu_plots {
                                 plot_ui.add(GpuPlotItem::new(&gpu_plots[index], series, metric, None, 0.0));
                             }
-                            if let Some(document) = &capture {
-                                self.draw_capture_markers(plot_ui, document, time_range, hovered_entry, ui_dark);
+                            if let Some(timeline) = &timeline {
+                                self.draw_markers(plot_ui, timeline, time_range, hovered_entry, ui_dark);
                             }
                             if let Some(time) = self.shared_cursor {
                                 plot_ui.vline(egui_plot::VLine::new("Time cursor", time).color(egui::Color32::GRAY));
@@ -578,7 +580,7 @@ impl PowerMonitorApp {
                             }
                         });
                     let frame = *response.transform.frame();
-                    if capture.is_some() && response.response.clicked() {
+                    if timeline.is_some() && response.response.clicked() {
                         chart_clicked = true;
                     }
                     if let Some(sample) = nearest {
@@ -597,7 +599,7 @@ impl PowerMonitorApp {
             });
         self.charts_scrollable = scroll.content_size.y > scroll.inner_rect.height() + 1.0;
         if chart_clicked {
-            self.capture_chart_clicked(time_range);
+            self.chart_clicked(time_range);
         }
     }
 }

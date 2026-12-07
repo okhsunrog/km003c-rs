@@ -22,6 +22,7 @@ use crate::pd::{PdEvent, PdStatus};
 use crate::pd_contract::PdContract;
 use crate::pd_log::PdLogEntry;
 use crate::pd_monitor::PdMonitor;
+use crate::pd_trace::{PdTrace, PdTraceEntry};
 use crate::runtime::Instant;
 
 /// A clock step back larger than this is a restart or the wrap, not the
@@ -42,6 +43,7 @@ pub struct TimelineCapacity {
     pub samples: usize,
     pub statuses: usize,
     pub pd_entries: usize,
+    pub trace_entries: usize,
 }
 
 impl Default for TimelineCapacity {
@@ -52,22 +54,34 @@ impl Default for TimelineCapacity {
             samples: 1 << 18,
             statuses: 1 << 18,
             pd_entries: 50_000,
+            trace_entries: 10_000,
         }
     }
 }
 
-/// Measurements, PD status blocks and PD log entries on one time axis.
-#[derive(Debug, Default)]
+/// Measurements, PD status blocks, PD log entries and firmware trace
+/// entries on one time axis.
+///
+/// Entries keep their place across trimming through stable numbers: the
+/// `n`-th sample or PD entry ever added is number `n`, whatever has dropped
+/// off the front since.
+#[derive(Debug, Clone, Default)]
 pub struct Timeline {
     capacity: Option<TimelineCapacity>,
     samples: VecDeque<Timed<MeasurementSample>>,
     statuses: VecDeque<Timed<PdStatus>>,
     pd_entries: VecDeque<Timed<PdLogEntry>>,
+    trace_entries: VecDeque<Timed<PdTraceEntry>>,
     accumulator: MeasurementAccumulator,
     monitor: PdMonitor,
     sample_clock: AxisClock,
     status_clock: AxisClock,
     pd_clock: AxisClock,
+    trace_clock: AxisClock,
+    /// The first time added, shown as zero.
+    origin_ms: Option<u64>,
+    samples_added: u64,
+    pd_entries_added: u64,
     version: u64,
 }
 
@@ -103,19 +117,50 @@ impl Timeline {
     }
 
     /// Add AdcQueue samples; repeats are dropped and gaps counted, as
-    /// [`MeasurementAccumulator`] does.
-    pub fn push_samples(&mut self, samples: &[AdcQueueSample], rate: SampleRate) {
+    /// [`MeasurementAccumulator`] does. Returns the measurements added, the
+    /// newest last.
+    pub fn push_samples(&mut self, samples: &[AdcQueueSample], rate: SampleRate) -> Vec<MeasurementSample> {
+        let mut added = Vec::with_capacity(samples.len());
         for &sample in samples {
             if let Some(measurement) = self.accumulator.push(sample, rate) {
                 let time_ms = self.sample_clock.extend(measurement.timestamp);
+                self.note_time(time_ms);
                 self.samples.push_back(Timed {
                     time_ms,
                     value: measurement,
                 });
+                added.push(measurement);
             }
         }
+        self.samples_added += added.len() as u64;
         if let Some(capacity) = self.capacity {
             trim(&mut self.samples, capacity.samples);
+        }
+        self.version += 1;
+        added
+    }
+
+    /// The origin is the earliest time added: within one poll the samples
+    /// are older than the status block that comes with them.
+    fn note_time(&mut self, time_ms: u64) {
+        self.origin_ms = Some(self.origin_ms.map_or(time_ms, |origin| origin.min(time_ms)));
+    }
+
+    /// Start a new continuity run, as after a rate change: the gap before
+    /// the next sample is neither counted nor integrated.
+    pub fn reset_continuity(&mut self) {
+        self.accumulator.reset_continuity();
+    }
+
+    /// Add the entries of a firmware trace read.
+    pub fn push_trace(&mut self, trace: &PdTrace) {
+        for entry in trace.entries() {
+            let time_ms = self.trace_clock.extend(entry.timestamp);
+            self.note_time(time_ms);
+            self.trace_entries.push_back(Timed { time_ms, value: entry });
+        }
+        if let Some(capacity) = self.capacity {
+            trim(&mut self.trace_entries, capacity.trace_entries);
         }
         self.version += 1;
     }
@@ -124,6 +169,7 @@ impl Timeline {
     pub fn push_status(&mut self, status: PdStatus, now: Instant) {
         self.monitor.observe_status(&status, now);
         let time_ms = self.status_clock.extend(status.timestamp);
+        self.note_time(time_ms);
         self.statuses.push_back(Timed { time_ms, value: status });
         if let Some(capacity) = self.capacity {
             trim(&mut self.statuses, capacity.statuses);
@@ -137,8 +183,10 @@ impl Timeline {
         for event in events {
             let entry = self.monitor.observe_event(event, now);
             let time_ms = self.pd_clock.extend(entry.timestamp);
+            self.note_time(time_ms);
             self.pd_entries.push_back(Timed { time_ms, value: entry });
         }
+        self.pd_entries_added += events.len() as u64;
         if let Some(capacity) = self.capacity {
             trim(&mut self.pd_entries, capacity.pd_entries);
         }
@@ -184,6 +232,61 @@ impl Timeline {
 
     pub fn pd_entries(&self) -> &VecDeque<Timed<PdLogEntry>> {
         &self.pd_entries
+    }
+
+    pub fn trace_entries(&self) -> &VecDeque<Timed<PdTraceEntry>> {
+        &self.trace_entries
+    }
+
+    /// The latest PD status block.
+    pub fn last_status(&self) -> Option<&PdStatus> {
+        self.statuses.back().map(|status| &status.value)
+    }
+
+    /// Number of the first sample still held; see the type's docs.
+    pub fn first_sample_number(&self) -> u64 {
+        self.samples_added - self.samples.len() as u64
+    }
+
+    /// Samples ever added, including those trimmed since.
+    pub const fn samples_added(&self) -> u64 {
+        self.samples_added
+    }
+
+    /// Number of the first PD entry still held.
+    pub fn first_pd_number(&self) -> u64 {
+        self.pd_entries_added - self.pd_entries.len() as u64
+    }
+
+    /// The index of PD entry `number`, if it is still held.
+    pub fn pd_index(&self, number: u64) -> Option<usize> {
+        let index = usize::try_from(number.checked_sub(self.first_pd_number())?).ok()?;
+        (index < self.pd_entries.len()).then_some(index)
+    }
+
+    /// Charge, energy and gap totals of the measurements so far.
+    pub const fn accumulator(&self) -> &MeasurementAccumulator {
+        &self.accumulator
+    }
+
+    /// The time shown as zero: the earliest time ever added.
+    pub fn origin_ms(&self) -> u64 {
+        self.origin_ms.unwrap_or(0)
+    }
+
+    /// Seconds since the origin for a time on the axis.
+    pub fn seconds(&self, time_ms: u64) -> f64 {
+        time_ms as f64 / 1000.0 - self.origin_ms() as f64 / 1000.0
+    }
+
+    /// The time on the axis for seconds since the origin.
+    pub fn time_ms_at(&self, seconds: f64) -> u64 {
+        let millis = (seconds * 1000.0).round();
+        if millis <= 0.0 {
+            self.origin_ms().saturating_sub((-millis) as u64)
+        } else {
+            self.origin_ms() + millis as u64
+        }
     }
 
     pub const fn contract(&self) -> &PdContract {
@@ -357,13 +460,28 @@ mod tests {
         let mut timeline = Timeline::live(TimelineCapacity {
             samples: 50,
             statuses: 10,
-            pd_entries: 10,
+            pd_entries: 2,
+            trace_entries: 10,
         });
         let before = timeline.version();
         timeline.push_samples(&(0..200).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
         assert_eq!(timeline.samples().len(), 50);
         assert_eq!(timeline.samples().front().unwrap().time_ms, 150);
+        assert_eq!(timeline.first_sample_number(), 150);
+        assert_eq!(timeline.samples_added(), 200);
         assert_ne!(timeline.version(), before);
+        // The origin stays at the first time even after it is trimmed.
+        assert_eq!(timeline.origin_ms(), 0);
+        assert_eq!(timeline.seconds(1_500), 1.5);
+        assert_eq!(timeline.time_ms_at(1.5), 1_500);
+
+        // PD entries keep their numbers as older ones drop off.
+        let now = Instant::now();
+        timeline.push_pd_events(&[message(10, "a305"), message(20, "a607"), message(30, "4102")], now);
+        assert_eq!(timeline.first_pd_number(), 1);
+        assert_eq!(timeline.pd_index(0), None);
+        assert_eq!(timeline.pd_index(2), Some(1));
+        assert!(timeline.pd_entries()[timeline.pd_index(2).unwrap()].value.is_good_crc());
 
         timeline.clear();
         assert!(timeline.samples().is_empty());

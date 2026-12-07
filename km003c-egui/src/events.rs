@@ -32,7 +32,6 @@ impl PowerMonitorApp {
                 }
                 SessionEvent::Connected(state) => {
                     self.accept_measurement_source(&state);
-                    self.pd_wire_messages = 0;
                     self.connection_attempt_in_flight = false;
                     self.reconnect_at = None;
                     self.status = format!("Connected: {}", state.model());
@@ -41,7 +40,7 @@ impl PowerMonitorApp {
                     self.offline_selected = None;
                     self.offline_status = "Catalog not loaded".to_string();
                     // Keeps the contract; messages sent in between were missed.
-                    self.pd.device_connected();
+                    Arc::make_mut(&mut self.live).device_connected();
                     if self.pd_trace_enabled {
                         let _ = self.session.set_pd_trace_enabled(true);
                     }
@@ -64,30 +63,17 @@ impl PowerMonitorApp {
                     }
                 }
                 SessionEvent::Samples(samples) => {
-                    let rate = self.current_rate;
-                    let measurements = samples
-                        .into_iter()
-                        .filter_map(|sample| self.measurement_accumulator.push(sample, rate))
-                        .collect::<Vec<_>>();
-                    self.discarded_repeats = self.measurement_accumulator.cumulative_discarded_repeats();
-
-                    for measurement in &measurements {
-                        self.data_points.push_back(*measurement);
+                    let live = Arc::make_mut(&mut self.live);
+                    let measurements = live.push_samples(&samples, self.current_rate);
+                    self.discarded_repeats = live.accumulator().cumulative_discarded_repeats();
+                    if let Some(measurement) = measurements.last() {
                         self.dropped_samples = measurement.cumulative_missing_samples;
-
                         self.last_sample_at = Some(Instant::now());
-                        // Update current readings
                         self.current_voltage = measurement.vbus_uv as f64 / 1_000_000.0;
                         self.current_current = measurement.ibus_ua as f64 / 1_000_000.0;
                         self.current_power = measurement.power_uw as f64 / 1_000_000.0;
-
-                        self.total_samples += 1;
-
-                        // Limit data points
-                        while self.data_points.len() > self.max_points {
-                            self.data_points.pop_front();
-                        }
                     }
+                    self.total_samples += measurements.len() as u64;
 
                     if let Some(recorder) = &mut self.recorder
                         && let Err(error) = recorder.push(&measurements)
@@ -107,33 +93,16 @@ impl PowerMonitorApp {
                     self.status = format!("Streaming at {}", self.current_rate.label());
                     // A rate change starts a new continuity segment without
                     // inventing an interval across StopGraph/StartGraph.
-                    self.measurement_accumulator.reset_continuity();
+                    Arc::make_mut(&mut self.live).reset_continuity();
                 }
                 SessionEvent::PdEvents(events) => {
-                    self.pd_timeline.invalidate_live();
-                    let now = Instant::now();
-                    for event in &events {
-                        let entry = self.pd.observe_event(event, now);
-                        if matches!(entry.kind, PdLogKind::Message(_) | PdLogKind::Chunk(_)) {
-                            self.pd_wire_messages += 1;
-                        }
-                        pd_timeline::push(&mut self.pd_log, entry, self.max_pd_entries);
-                    }
+                    Arc::make_mut(&mut self.live).push_pd_events(&events, Instant::now());
                 }
                 SessionEvent::PdStatusUpdate(status) => {
-                    self.pd.observe_status(&status, Instant::now());
-                    self.pd_status = Some(status);
+                    Arc::make_mut(&mut self.live).push_status(status, Instant::now());
                 }
                 SessionEvent::Frame { frame, rate } => self.record_frame(&frame, rate),
-                SessionEvent::PdTrace(trace) => {
-                    self.pd_timeline.invalidate_live();
-                    for entry in trace.entries() {
-                        self.pd_trace_log.push_back(entry);
-                        while self.pd_trace_log.len() > self.max_pd_trace_entries {
-                            self.pd_trace_log.pop_front();
-                        }
-                    }
-                }
+                SessionEvent::PdTrace(trace) => Arc::make_mut(&mut self.live).push_trace(&trace),
                 SessionEvent::OfflineCatalog(catalog) => {
                     self.offline_busy = false;
                     self.offline_status = if catalog.is_empty() {
@@ -185,8 +154,7 @@ impl PowerMonitorApp {
                     };
                     self.streaming = false;
                     self.device_state = None;
-                    self.pd_status = None;
-                    self.pd.device_disconnected();
+                    Arc::make_mut(&mut self.live).device_disconnected();
                     self.offline_busy = false;
                     self.stop_recording();
                 }
@@ -195,7 +163,7 @@ impl PowerMonitorApp {
         }
 
         self.retry_connection_if_due(Instant::now());
-        self.pd.update(Instant::now());
+        Arc::make_mut(&mut self.live).update(Instant::now());
         self.poll_save_dialog();
         self.poll_capture_open();
         self.poll_recording();

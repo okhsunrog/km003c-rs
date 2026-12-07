@@ -83,7 +83,7 @@ impl MeasurementSample {
 }
 
 /// Builds a [`MeasurementSample`] stream from AdcQueue samples.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct MeasurementAccumulator {
     elapsed_us: u64,
     sample_index: u64,
