@@ -199,6 +199,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   readback, draws slowly. `?renderer=webgpu` or `?renderer=webgl` overrides
   the choice, `?capture=name.km003c` opens a capture served next to the page,
   and an unknown value is reported instead of falling back silently.
+- The web pages of both apps show the KM003C logo as their favicon.
 - The egui app shares its device-time charts and collapsible PD log between
   live data and opened captures. The chart layout, metrics, Y scales and PD
   filters are in View. Device contains the firmware trace switch. The sink,

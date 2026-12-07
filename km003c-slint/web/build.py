@@ -21,5 +21,6 @@ for renderer in ("compute", "webgl"):
         check=True,
     )
 copyfile(project / "web/index.html", site / "index.html")
+copyfile(project.parent / "assets/km003c-logo.svg", site / "km003c-logo.svg")
 copyfile(project.parent / "km003c-egui/tests/fixtures/negotiation.km003c", site / "negotiation.km003c")
 print(site)
