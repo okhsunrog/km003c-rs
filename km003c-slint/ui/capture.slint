@@ -21,6 +21,7 @@ export global CaptureView {
     in property <float> current-max: 2;
     in-out property <bool> voltage: true;
     in-out property <bool> current: true;
+    in-out property <bool> show-packet-guides: false;
     callback open();
     callback close();
     callback resize(float, float);
@@ -99,10 +100,17 @@ export component CapturePage inherits Rectangle {
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
-        HorizontalLayout {
+        FlexboxLayout {
             spacing: 6px;
+            alignment: stretch;
+            vertical-stretch: 0;
             FilterChip { text: "VBUS · V"; checked <=> CaptureView.voltage; }
             FilterChip { text: "|IBUS| · A"; checked <=> CaptureView.current; }
+            FilterChip {
+                text: "Show all packet guides";
+                tooltip: "Keep a time guide visible for every packet label on the plot";
+                checked <=> CaptureView.show-packet-guides;
+            }
             Rectangle { horizontal-stretch: 1; }
             TextButton { text: "Fit"; clicked => { CaptureView.fit(); } }
         }
@@ -159,6 +167,12 @@ export component CapturePage inherits Rectangle {
                             y: 3px + m.row * 22px;
                             width: max(0px, (m.right - m.left) * 1px);
                             height: 20px;
+                            if CaptureView.show-packet-guides || input.has-hover: Rectangle {
+                                x: chip.x; y: chip.y + chip.height;
+                                width: 1px;
+                                height: max(0px, plot.height - parent.y - self.y);
+                                background: input.has-hover ? chip.accent : chip.accent.transparentize(0.60);
+                            }
                             if m.last-x > m.left + 1: Rectangle {
                                 x: 0px; y: 1px;
                                 width: (m.last-x - m.left) * 1px;
