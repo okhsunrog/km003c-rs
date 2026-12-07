@@ -168,6 +168,11 @@ It cannot update the meter's firmware yet. See
   <img alt="km003c-slint on Android, charts in the dark theme" src="assets/km003c-slint-android-dark.png" width="30%">
 </p>
 
+### `km003c-share`
+A web service that stores uploaded `.km003c` captures and serves them by
+unguessable link, with a link preview and a summary of the PD traffic. See
+[`km003c-share/README.md`](km003c-share/README.md).
+
 ### Python Bindings
 
 Python bindings expose the parser using numeric properties with explicit unit

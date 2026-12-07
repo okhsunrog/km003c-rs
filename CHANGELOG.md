@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `km003c-share`, a web service that stores uploaded `.km003c` captures and
+  serves them by unguessable link: upload with size, duration, free-space
+  and per-address limits; the file, cacheable forever and readable from other
+  origins; a JSON summary of the PD traffic (message counts, revisions,
+  Discover Identity, source capabilities) that never includes the meter's
+  serial number or UUID; deletion with a per-upload token; and `/c/{id}`
+  link pages with Open Graph previews that send browsers on to the viewer.
+  Postgres keeps the rows, a local directory the files, stored once per
+  content. `km003c-share admin` lists, searches, deletes and re-analyzes
+  captures.
 - `Sop` names the start-of-packet ordered set of a PD message (SOP, SOP',
   SOP'', and the two debug sets) instead of a bare index; logs print `SOP'`
   where they printed `SOP1`. Python keeps the index.
