@@ -39,6 +39,8 @@ export struct PacketMark {
     last-x: float, origin: PacketOrigin, selected: bool,
 }
 export struct Packet { time: string, sop: string, label: string, detail: string, origin: PacketOrigin }
+// A time on the X axis, as a fraction of the plot's width, and its label.
+export struct Tick { position: float, label: string }
 // The labels of one Y axis, top to bottom, in the colour of its first series.
 export struct Axis { labels: [string], color: color }
 
@@ -60,7 +62,7 @@ export global Viewer {
     in property <bool> grouped;
     in-out property <bool> panel-open;
     in property <float> cursor: -1;
-    in property <[string]> ticks;
+    in property <[Tick]> ticks;
     // The first axis is on the left, the others on the right.
     in property <[Axis]> axes;
     in property <[bool]> shown;
@@ -320,8 +322,8 @@ export component ViewerPage inherits FocusScope {
                         y: i * (parent.height - 1px) / 4; height: 1px;
                         background: MaterialPalette.outline_variant;
                     }
-                    for i in 5: Rectangle {
-                        x: i * (parent.width - 1px) / 4; width: 1px;
+                    for tick in Viewer.ticks: Rectangle {
+                        x: tick.position * (parent.width - 1px); width: 1px;
                         background: MaterialPalette.outline_variant;
                     }
                     if Viewer.selection-text != "": Rectangle {
@@ -426,10 +428,10 @@ export component ViewerPage inherits FocusScope {
                         overflow: elide;
                     }
                 }
-                for i in 5: Text {
-                    x: plot.x + i * plot.width / 4 - self.width / 2;
+                for tick in Viewer.ticks: Text {
+                    x: plot.x + tick.position * plot.width - self.width / 2;
                     y: plot.y + plot.height + 3px;
-                    text: Viewer.ticks[i];
+                    text: tick.label;
                     color: MaterialPalette.on_surface_variant; font-size: 11px;
                 }
             }

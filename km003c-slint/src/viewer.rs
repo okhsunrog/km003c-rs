@@ -20,7 +20,7 @@ use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, Sa
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, Axis, CAPACITY, DataColors, Packet, PacketMark, PacketOrigin, Viewer};
+use crate::{App, Axis, CAPACITY, DataColors, Packet, PacketMark, PacketOrigin, Tick, Viewer};
 
 /// The series the chart can show, in the order of its chips.
 pub const SERIES: [Metric; 7] = [
@@ -602,6 +602,45 @@ fn axis_labels(unit: &str, [lo, hi]: [f32; 2]) -> Vec<SharedString> {
         .collect()
 }
 
+/// Times at round steps across `range`, about one per 110 pixels of
+/// `width`, with their labels: seconds for short spans, a clock for long ones.
+fn time_ticks(range: [f64; 2], width: f32) -> Vec<(f64, String)> {
+    let span = range[1] - range[0];
+    let wanted = span / f64::from((width / 110.).clamp(2., 10.));
+    let mut steps = (-4..3).flat_map(|exp| [1., 2., 5.].map(|m| m * 10_f64.powi(exp)));
+    let clock = [
+        15., 30., 60., 120., 300., 600., 900., 1800., 3600., 7200., 10_800., 21_600., 43_200., 86_400.,
+    ];
+    let step = steps
+        .find(|&step| step >= wanted && step < 10.)
+        .or_else(|| clock.into_iter().find(|&step| step >= wanted))
+        .unwrap_or(86_400.);
+    let decimals = (-step.log10().floor()).max(0.) as usize;
+    let label = |time: f64| {
+        if step < 15. {
+            return format!("{time:.decimals$} s");
+        }
+        let sign = if time < 0. { "-" } else { "" };
+        let total = time.abs().round() as u64;
+        let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
+        if hours > 0 {
+            format!("{sign}{hours}:{minutes:02}:{seconds:02}")
+        } else {
+            format!("{sign}{minutes}:{seconds:02}")
+        }
+    };
+    let first = (range[0] / step).ceil() as i64;
+    let last = (range[1] / step).floor() as i64;
+    (first..=last.min(first + 20))
+        .map(|i| {
+            let time = i as f64 * step;
+            // Rounding leaves -0 just below zero.
+            let time = if time == 0. { 0. } else { time };
+            (time, label(time))
+        })
+        .collect()
+}
+
 fn packet_detail(timeline: &Timeline, index: usize, request: Option<usize>) -> String {
     let packet = &timeline.pd_entries()[index];
     let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
@@ -800,15 +839,6 @@ impl State {
         let doc = doc.borrow();
         let range = self.range(&doc, f64::from(ui.get_time_window()));
         let span = range[1] - range[0];
-        let digits = if span < 0.01 {
-            4
-        } else if span < 0.1 {
-            3
-        } else if span < 100. {
-            2
-        } else {
-            0
-        };
         let (left, right, text) = match self.selection {
             Some([a, b]) => (
                 ((a - range[0]) / span) as f32,
@@ -820,8 +850,12 @@ impl State {
         ui.set_selection_left(left);
         ui.set_selection_right(right);
         ui.set_selection_text(text.into());
-        let ticks: Vec<SharedString> = (0..=4)
-            .map(|i| format!("{:.digits$} s", range[0] + f64::from(i) * span / 4.).into())
+        let ticks: Vec<Tick> = time_ticks(range, self.size[0])
+            .into_iter()
+            .map(|(time, label)| Tick {
+                position: ((time - range[0]) / span) as f32,
+                label: label.into(),
+            })
             .collect();
         ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
 
@@ -1684,6 +1718,28 @@ mod tests {
         shown[0] = true;
         let volts = doc.axes(shown).into_iter().find(|a| a.unit == "V").unwrap();
         assert!(volts.range[1] >= 5.);
+    }
+
+    #[test]
+    fn time_ticks_sit_at_round_times() {
+        let labels = |range, width| time_ticks(range, width).into_iter().map(|(_, l)| l).collect::<Vec<_>>();
+        assert_eq!(
+            labels([-13.46, 16.54], 900.),
+            ["-10 s", "-5 s", "0 s", "5 s", "10 s", "15 s"]
+        );
+        assert_eq!(
+            labels([0.012, 0.0182], 880.),
+            [
+                "0.012 s", "0.013 s", "0.014 s", "0.015 s", "0.016 s", "0.017 s", "0.018 s"
+            ]
+        );
+        assert_eq!(labels([0., 1020.], 880.), ["0:00", "5:00", "10:00", "15:00"]);
+        assert_eq!(labels([-7_300., 30.], 440.), ["-2:00:00", "-1:00:00", "0:00"]);
+        assert!(
+            time_ticks([7971.37, 8001.37], 880.)
+                .iter()
+                .all(|(t, _)| t.fract() == 0.)
+        );
     }
 
     #[test]

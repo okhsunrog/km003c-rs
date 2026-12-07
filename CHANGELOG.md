@@ -221,6 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Slint app opens the recordings stored on the meter in its chart, next
   to exporting them, and leaves the meter's serial number and UUID out of
   captures unless View says otherwise (`Preferences::identify_in_captures`).
+- The Slint chart's time axis labels round times, in seconds or as a clock
+  (`12:30`, `1:02:00`) for long spans, and its grid follows them.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).
