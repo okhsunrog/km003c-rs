@@ -23,12 +23,12 @@ pub(crate) struct PlotParams {
     _pad: [u32; 2], // align to 16 bytes for GPU
 }
 
-// Matches the `Colors` struct in shader.wgsl.
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct ColorsUniform {
-    data: [[f32; 4]; MAX_CHANNELS],
-}
+#[cfg(feature = "compute")]
+#[path = "compute.rs"]
+mod backend;
+#[cfg(not(feature = "compute"))]
+#[path = "portable.rs"]
+mod backend;
 
 /// Construction-time configuration for a [`PlotRenderer`].
 pub struct PlotConfig {
@@ -72,24 +72,15 @@ pub struct RenderOutput {
 
 /// GPU renderer for one chart, created on the frontend's device and queue.
 pub struct PlotRenderer {
-    params_buffer: wgpu::Buffer,
-    times_buffer: wgpu::Buffer,
+    backend: backend::Pipelines,
     times_scratch: Vec<[f32; 2]>,
     texture_format: wgpu::TextureFormat,
     last_x_range: Option<[f64; 2]>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    pipeline: wgpu::RenderPipeline,
-    line_pipeline: wgpu::RenderPipeline,
-    peak_pipeline: wgpu::ComputePipeline,
-    peak_bind_group: wgpu::BindGroup,
-    peak_width_capacity: u32,
     snapshot: crate::buffer::Snapshot,
     texture: wgpu::Texture,
-    samples_buffer: wgpu::Buffer,
-    colors_buffer: wgpu::Buffer,
     colors_dirty: bool,
-    bind_group: wgpu::BindGroup,
     /// Reused scratch space for the CPU→GPU copy; allocated once.
     scratch: Vec<f32>,
     config: PlotConfig,
@@ -165,273 +156,21 @@ impl PlotRenderer {
             "channel_colors length must equal num_channels"
         );
 
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("plot_shader"),
-            source: wgpu::ShaderSource::Wgsl(std::borrow::Cow::Borrowed(include_str!("shader.wgsl"))),
-        });
-
-        let samples_size = (config.capacity * config.num_channels * size_of::<f32>()) as u64;
-        let samples_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("plot_samples"),
-            size: samples_size,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        let times_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("plot_times"),
-            size: (config.capacity * size_of::<[f32; 2]>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("plot_params"),
-            size: size_of::<PlotParams>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let mut colors_data = ColorsUniform {
-            data: [[0.0; 4]; MAX_CHANNELS],
-        };
-        for (i, c) in config.channel_colors.iter().enumerate() {
-            colors_data.data[i] = *c;
-        }
-        let colors_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("plot_colors"),
-            size: size_of::<ColorsUniform>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&colors_buffer, 0, bytemuck::bytes_of(&colors_data));
-
-        // Slint requests the adapter's full texture resolution, which can be
-        // larger than our storage binding limit (e.g. 65536 columns on Mali).
-        let peak_width_capacity = device
-            .limits()
-            .max_texture_dimension_2d
-            .min((device.limits().max_storage_buffer_binding_size / (config.num_channels as u64 * 16)) as u32);
-        let peaks_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("plot_peaks"),
-            size: u64::from(peak_width_capacity) * config.num_channels as u64 * 16,
-            usage: wgpu::BufferUsages::STORAGE,
-            mapped_at_creation: false,
-        });
-        let mut entries = vec![
-            wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 1,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 2,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ];
-        entries.extend([
-            wgpu::BindGroupLayoutEntry {
-                binding: 3,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-            wgpu::BindGroupLayoutEntry {
-                binding: 4,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT | wgpu::ShaderStages::COMPUTE,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            },
-        ]);
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("plot_bgl"),
-            entries: &entries,
-        });
-        entries[2].visibility = wgpu::ShaderStages::COMPUTE;
-        entries[2].ty = wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only: false },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        };
-        let peak_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("plot_peak_bgl"),
-            entries: &entries,
-        });
-        let peak_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("plot_peak_bg"),
-            layout: &peak_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: times_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: params_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: samples_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: colors_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: peaks_buffer.as_entire_binding(),
-                },
-            ],
-        });
-        let peak_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("plot_peak_layout"),
-            bind_group_layouts: &[Some(&peak_bgl)],
-            immediate_size: 0,
-        });
-        let peak_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("plot_reduce"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("reduce.wgsl").into()),
-        });
-        let peak_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("plot_reduce"),
-            layout: Some(&peak_layout),
-            module: &peak_shader,
-            entry_point: Some("reduce"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("plot_bg"),
-            layout: &bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: times_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: params_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: peaks_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: samples_buffer.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: colors_buffer.as_entire_binding(),
-                },
-            ],
-        });
-
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("plot_pipeline_layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("plot_pipeline"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: Default::default(),
-                targets: &[Some(texture_format.into())],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let line_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("plot_lines"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_line"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_line"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: texture_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
+        let backend = backend::Pipelines::new(device, queue, &config, texture_format);
         let texture = Self::make_texture(device, 1, 1, texture_format);
         let y_min = config.y_min;
         let y_max = config.y_max;
 
         Self {
-            params_buffer,
-            times_buffer,
+            backend,
             times_scratch: Vec::with_capacity(config.capacity),
             texture_format,
             last_x_range: None,
             device: device.clone(),
             queue: queue.clone(),
-            pipeline,
-            line_pipeline,
-            peak_pipeline,
-            peak_bind_group,
-            peak_width_capacity,
             snapshot: Default::default(),
             texture,
-            samples_buffer,
-            colors_buffer,
             colors_dirty: false,
-            bind_group,
             scratch: Vec::with_capacity(config.capacity * config.num_channels),
             config,
             last_generation: u64::MAX, // force first render
@@ -561,28 +300,21 @@ impl PlotRenderer {
         if let Some([lo, hi]) = y_range {
             assert!(lo.is_finite() && hi.is_finite() && hi > lo);
         }
-        let width = width.clamp(1, self.peak_width_capacity);
+        let width = width.clamp(1, self.backend.peak_width_capacity);
         let height = height.clamp(1, self.device.limits().max_texture_dimension_2d);
         let scale_factor = if scale_factor > 0.0 { scale_factor } else { 1.0 };
         let vis = visible_samples.clamp(2, buffer.capacity as u32);
         assert_eq!(buffer.capacity, self.config.capacity);
         assert_eq!(buffer.num_channels, self.config.num_channels);
         let uploads = buffer.sync_to(&mut self.scratch, &mut self.times_scratch, &mut self.snapshot);
-        for range in &uploads {
-            self.queue.write_buffer(
-                &self.samples_buffer,
-                (range.start * size_of::<f32>()) as u64,
-                bytemuck::cast_slice(&self.scratch[range.clone()]),
-            );
-        }
-        for range in &uploads {
-            let frames = range.start / buffer.num_channels..range.end / buffer.num_channels;
-            self.queue.write_buffer(
-                &self.times_buffer,
-                (frames.start * size_of::<[f32; 2]>()) as u64,
-                bytemuck::cast_slice(&self.times_scratch[frames]),
-            );
-        }
+        #[cfg(feature = "compute")]
+        self.backend.upload(
+            &self.queue,
+            &self.scratch,
+            &self.times_scratch,
+            buffer.num_channels,
+            &uploads,
+        );
         let generation = self.snapshot.generation;
         if !uploads.is_empty() {
             self.last_generation = u64::MAX;
@@ -595,6 +327,7 @@ impl PlotRenderer {
         let needs_resize = width != self.last_width || height != self.last_height;
         let scale_changed = scale_factor != self.last_scale;
 
+        #[cfg(feature = "compute")]
         let reduce_peaks = (vis as f32 / width as f32) * scale_factor > 8.0
             && (generation != self.last_generation
                 || vis != self.last_visible
@@ -690,21 +423,21 @@ impl PlotRenderer {
             _pad: [0; 2],
         };
 
-        self.queue
-            .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&params));
         let view = self.texture.create_view(&wgpu::TextureViewDescriptor::default());
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("plot_encoder"),
         });
-        if reduce_peaks {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("plot_reduce"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&self.peak_pipeline);
-            pass.set_bind_group(0, &self.peak_bind_group, &[]);
-            pass.dispatch_workgroups((width * params.num_channels).div_ceil(64), 1, 1);
-        }
+        #[cfg(feature = "compute")]
+        self.backend.prepare(&self.queue, &mut encoder, &params, reduce_peaks);
+        #[cfg(not(feature = "compute"))]
+        self.backend.prepare(
+            &self.device,
+            &self.queue,
+            &params,
+            &self.scratch,
+            &self.times_scratch,
+            &self.config.channel_colors,
+        );
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("plot_pass"),
@@ -727,14 +460,7 @@ impl PlotRenderer {
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
-            let use_lines = vis as f32 / width as f32 * scale_factor <= 8.0;
-            rpass.set_pipeline(if use_lines { &self.line_pipeline } else { &self.pipeline });
-            rpass.set_bind_group(0, &self.bind_group, &[]);
-            if use_lines {
-                rpass.draw(0..6, 0..((vis - 1) * params.num_channels));
-            } else {
-                rpass.draw(0..3, 0..1);
-            }
+            self.backend.draw(&mut rpass, &params);
         }
         self.queue.submit(Some(encoder.finish()));
         RenderOutput {
@@ -752,12 +478,8 @@ impl PlotRenderer {
         if colors == self.config.channel_colors {
             return;
         }
-        let mut uniform = ColorsUniform {
-            data: [[0.0; 4]; MAX_CHANNELS],
-        };
-        uniform.data[..colors.len()].copy_from_slice(colors);
-        self.queue
-            .write_buffer(&self.colors_buffer, 0, bytemuck::bytes_of(&uniform));
+        #[cfg(feature = "compute")]
+        self.backend.set_colors(&self.queue, colors);
         self.config.channel_colors.clone_from_slice(colors);
         self.colors_dirty = true;
     }

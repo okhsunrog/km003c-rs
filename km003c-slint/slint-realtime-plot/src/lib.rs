@@ -30,6 +30,10 @@ use slint::wgpu_31::WGPUSettings;
 /// Configure Slint's device for the shared WebGPU-compatible plot renderer.
 pub fn required_wgpu_settings(max_capacity: usize, max_channels: usize) -> WGPUSettings {
     let mut settings = WGPUSettings::default();
+    #[cfg(all(target_arch = "wasm32", feature = "webgl", not(feature = "compute")))]
+    {
+        settings.backends = realtime_plot::wgpu::Backends::GL;
+    }
     settings.device_required_limits = realtime_plot::required_wgpu_limits(max_capacity, max_channels);
     settings
 }

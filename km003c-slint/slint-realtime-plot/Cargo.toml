@@ -8,4 +8,9 @@ license = "MIT"
 
 [dependencies]
 slint = { workspace = true }
-realtime-plot = { path = "../../realtime-plot", features = ["png"] }
+realtime-plot = { path = "../../realtime-plot", default-features = false, features = ["png"] }
+
+[features]
+default = ["compute"]
+compute = ["realtime-plot/compute"]
+webgl = ["realtime-plot/webgl"]

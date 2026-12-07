@@ -13,6 +13,9 @@ wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "w
 png = { version = "0.18.1", optional = true }
 
 [features]
+default = ["compute"]
+compute = []
+webgl = ["wgpu/webgl"]
 png = ["dep:png"]
 
 [dev-dependencies]

@@ -1,7 +1,8 @@
 //! UI-independent real-time plotting into a GPU texture.
 //!
-//! Both frontends share the ring buffer, incremental uploads, compute min/max
-//! reduction and anti-aliased line shaders. Only core WebGPU features are used.
+//! The default `compute` feature reduces dense traces on the GPU. Without it,
+//! the CPU computes per-column extrema and uploads segments as vertex data.
+//! Both paths draw anti-aliased lines into the same kind of output texture.
 
 mod buffer;
 mod renderer;
@@ -18,6 +19,7 @@ pub const MAX_CHANNELS: usize = 8;
 
 /// Device limits needed for the largest chart used by a frontend.
 /// No optional GPU features (including immediates) are required.
+#[cfg(feature = "compute")]
 pub fn required_wgpu_limits(max_capacity: usize, max_channels: usize) -> wgpu::Limits {
     assert!((1..=MAX_CHANNELS).contains(&max_channels));
     let storage_size = (max_capacity as u64 * max_channels as u64 * 4)
@@ -33,4 +35,11 @@ pub fn required_wgpu_limits(max_capacity: usize, max_channels: usize) -> wgpu::L
         max_buffer_size: storage_size.max(wgpu::Limits::default().max_buffer_size),
         ..Default::default()
     }
+}
+
+/// WebGL 2 accepts vertex buffers and uniforms without compute or storage bindings.
+#[cfg(not(feature = "compute"))]
+pub fn required_wgpu_limits(_max_capacity: usize, max_channels: usize) -> wgpu::Limits {
+    assert!((1..=MAX_CHANNELS).contains(&max_channels));
+    wgpu::Limits::downlevel_webgl2_defaults()
 }

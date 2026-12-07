@@ -134,6 +134,13 @@ retire egui also depends on validating the Slint experience in the browser.
 
 The Slint monitor runs on desktop and on Android phones with a USB-connected meter.
 
+The plot uses GPU compute by default. To run its WebGL 2-compatible drawing
+path on desktop, use `cargo run --manifest-path km003c-slint/Cargo.toml
+--no-default-features --features desktop,plot-webgl`. In this mode the CPU
+finds the minimum and maximum in each visible pixel column of dense traces.
+The GPU draws the lines in both modes. A browser frontend using the Slint plot
+adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`.
+
 - Live voltage, current and power charts rendered on the GPU, at up to 1000 SPS
 - Pinch or scroll to zoom, double tap to pause, drag to pan through history
 - On desktop, open a `.km003c` capture to inspect voltage, current and PD

@@ -85,6 +85,7 @@ jobs:
           WGPU_BACKEND: vulkan
         run: |
           cargo test -p realtime-plot -p realtime-plot-wgpu30 --locked -- --ignored
+          cargo test -p realtime-plot -p realtime-plot-wgpu30 --no-default-features --features webgl --locked -- --include-ignored
           cargo test -p km003c-egui gpu_plot::tests::gpu_cache --locked -- --ignored
 
   test-all-features:
@@ -252,6 +253,7 @@ jobs:
         with:
           tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},trunk@0.21.14
       - run: cargo check -p km003c-egui --target wasm32-unknown-unknown --locked
+      - run: cargo check -p realtime-plot --target wasm32-unknown-unknown --no-default-features --features webgl --locked
       - name: Test browser recording and navigation protection
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
