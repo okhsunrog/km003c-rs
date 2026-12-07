@@ -315,8 +315,9 @@ impl Group {
     }
 }
 
-/// Row assignments for an immutable recording. Known exchanges get their own
-/// staircase. Unmatched traffic uses a short idle gap as a visual separator.
+/// Row assignments for an immutable recording. A cable exchange immediately
+/// followed by a power offer shares its staircase with the negotiation.
+/// Unmatched traffic uses a short idle gap as a visual separator.
 /// Within a staircase, ties retain capture order and filtered packets take no space.
 pub struct PacketStairs {
     timeline: Timeline,
@@ -338,7 +339,7 @@ impl PacketStairs {
                 .filter(|item| item.last > item.first)
                 .peekable();
             let mut previous = None;
-            let mut exchange_end = None;
+            let mut exchange_end: Option<usize> = None;
             let mut run = Vec::new();
             for (i, entry) in entries.iter().enumerate().filter(|(_, e)| filter.keeps(&e.value)) {
                 let starts = exchanges.next_if(|item| item.first == i);
@@ -346,12 +347,18 @@ impl PacketStairs {
                 let idle = previous.is_some_and(|ms| entry.time_ms.saturating_sub(ms) > IDLE_GAP_MS);
                 // Interleaved SOP and cable exchanges share the chronological stack.
                 // Keep a trailing GoodCRC with the message it acknowledges.
-                if !inside && (starts.is_some() || idle || (exchange_end.is_some() && !entry.value.is_good_crc())) {
+                let follows_cable = !idle
+                    && exchange_end.is_some_and(|end| entries[end].value.sop.is_some_and(|s| !s.is_port()))
+                    && step(&entry.value) == Step::Offer;
+                if !inside
+                    && !follows_cable
+                    && (starts.is_some() || idle || (exchange_end.is_some() && !entry.value.is_good_crc()))
+                {
                     Self::finish(&mut positions, &mut run);
                     exchange_end = None;
                 }
-                if let Some(item) = starts {
-                    exchange_end = Some(exchange_end.map_or(item.last, |end| end.max(item.last)));
+                if let Some(last) = starts.map(|item| item.last).or(follows_cable.then_some(i)) {
+                    exchange_end = Some(exchange_end.map_or(last, |end| end.max(last)));
                 }
                 run.push(i);
                 previous = Some(entry.time_ms);
@@ -383,7 +390,7 @@ impl PacketStairs {
             range,
             width,
             row_count,
-            Display::PacketOverlay,
+            Display::AnchoredPackets,
             self.filter,
             |i| {
                 let (ordinal, len) = self.positions[i];
@@ -391,7 +398,7 @@ impl PacketStairs {
                 if len <= row_count {
                     ordinal
                 } else {
-                    ordinal * row_count / len
+                    row_count - 1 - (len - 1 - ordinal) * row_count / len
                 }
             },
         );
@@ -403,6 +410,7 @@ impl PacketStairs {
 enum Display {
     Exchanges,
     PacketOverlay,
+    AnchoredPackets,
     SenderLanes,
 }
 
@@ -477,8 +485,12 @@ fn group_tracks(
                     return false;
                 }
                 // Anchor to a real member, even for a pair with empty time between it.
-                let middle = chip.items[(chip.items.len() - 1) / 2].first;
-                chip.anchor_time = t.seconds(entries[middle].time_ms);
+                let anchor = if display == Display::AnchoredPackets {
+                    first
+                } else {
+                    chip.items[(chip.items.len() - 1) / 2].first
+                };
+                chip.anchor_time = t.seconds(entries[anchor].time_ms);
                 let in_view = range[0]..=range[1];
                 if !in_view.contains(&chip.anchor_time) {
                     // A group can straddle the viewport edge. Focus a visible member there.
@@ -533,6 +545,51 @@ mod tests {
     use crate::{DeviceTime, PdEvent, PdEventData, runtime::Instant};
 
     #[test]
+    fn cable_discovery_and_adjacent_power_offer_share_a_staircase() {
+        let events = [
+            (128, Sop::SopPrime, "8f1001a000ff"),
+            (130, Sop::SopPrime, "8f5141a000ff3e16001800010000b602e90c41480800"),
+            (132, Sop::Sop, "a1612c9101082cd102002cc103002cb10400454106003c21dcc0"),
+            (140, Sop::Sop, "8210dc700323"),
+            (142, Sop::Sop, "a305"),
+            (423, Sop::Sop, "a607"),
+        ]
+        .map(|(ms, sop, wire)| PdEvent {
+            timestamp: DeviceTime::from_millis(ms),
+            sent_by_meter: false,
+            data: PdEventData::PdMessage {
+                sop,
+                wire_data: hex::decode(wire).unwrap().into(),
+            },
+        });
+        let mut t = Timeline::default();
+        t.push_pd_events(&events, Instant::now());
+        let stairs = PacketStairs::new(
+            t,
+            EntryFilter {
+                good_crc: false,
+                diagnostics: false,
+            },
+        );
+        for range in [[0., 1.], [0., 0.02], [0.003, 0.02]] {
+            for (index, row) in stairs.rows(range, 1000., 6).iter().enumerate() {
+                let time = stairs
+                    .timeline()
+                    .seconds(u64::from(events[index].timestamp.as_millis()));
+                if (range[0]..=range[1]).contains(&time) {
+                    assert_eq!(row.len(), 1);
+                    assert_eq!(row[0].items[0].first, index);
+                    assert_eq!(row[0].anchor_time, time);
+                }
+            }
+        }
+        // At overview scale and reduced height, a group begins at its first packet.
+        let rows = stairs.rows([0., 10.], 200., 2);
+        assert_eq!(rows[0][0].items.len(), 3);
+        assert_eq!(rows[0][0].anchor_time, rows[0][0].span[0]);
+    }
+
+    #[test]
     fn recorded_exchanges_descend_in_wire_order_at_every_zoom() {
         const HIDDEN: usize = usize::MAX;
         // The next request follows immediately. Tied timestamps retain wire order,
@@ -559,8 +616,8 @@ mod tests {
         for (good_crc, row_count, expected) in [
             (false, 5, [0, HIDDEN, 1, 2, 0, 1, 2]),
             (true, 5, [0, 1, 2, 3, 0, 1, 2]),
-            (true, 3, [0, 0, 1, 2, 0, 1, 2]),
-            (false, 2, [0, HIDDEN, 0, 1, 0, 0, 1]),
+            (true, 3, [0, 1, 2, 2, 0, 1, 2]),
+            (false, 2, [0, HIDDEN, 1, 1, 0, 1, 1]),
         ] {
             let stairs = PacketStairs::new(
                 timeline.clone(),

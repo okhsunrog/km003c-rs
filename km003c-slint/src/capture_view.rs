@@ -8,7 +8,7 @@ use std::time::Instant;
 
 use km003c_lib::capture::Capture;
 use km003c_lib::pd_log::format_hex;
-use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, overlay_rows, short_label};
+use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
 use km003c_lib::{Metric, Timeline};
 use slint::{ComponentHandle, ModelRc, VecModel};
@@ -174,20 +174,20 @@ impl Viewer {
         let x = |time| (((time - range[0]) / (range[1] - range[0])) as f32 * width).clamp(0., width);
         let mut marks = Vec::new();
         self.marks.clear();
-        let rows = doc.stairs.rows(range, width, overlay_rows(height));
+        // Each row occupies 22 logical pixels. Reserve at least half the plot for the curves.
+        let row_count = ((height / 44.) as usize).clamp(2, 6);
+        let rows = doc.stairs.rows(range, width, row_count);
         for (row_index, row) in rows.into_iter().enumerate() {
-            let mut left = 0.;
             let mut row = row.into_iter().peekable();
             while let Some(group) = row.next() {
-                let anchor = x(group.anchor_time);
-                let right = row.peek().map_or(width, |next| (anchor + x(next.anchor_time)) * 0.5);
+                // Keep the final instant visible in the plot's last pixel column.
+                let left = x(group.anchor_time).min((width - 1.).max(0.));
+                let right = row.peek().map_or(width, |next| x(next.anchor_time));
                 marks.push(PacketMark {
                     caption: group.caption.as_str().into(),
                     row: row_index as i32,
-                    anchor,
                     left,
                     right,
-                    first_x: x(group.span[0]),
                     last_x: x(group.span[1]),
                     selected: self
                         .selected
@@ -198,7 +198,6 @@ impl Viewer {
                         _ => 0,
                     },
                 });
-                left = right;
                 self.marks.push(group);
             }
         }

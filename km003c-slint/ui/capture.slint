@@ -2,8 +2,8 @@ import { Palette, ListView, ScrollView } from "std-widgets.slint";
 import { FilterChip, TextButton, MaterialPalette } from "@material";
 
 export struct PacketMark {
-    caption: string, row: int, anchor: float, left: float, right: float,
-    first-x: float, last-x: float, sender: int, selected: bool,
+    caption: string, row: int, left: float, right: float,
+    last-x: float, sender: int, selected: bool,
 }
 export struct PacketChoice { label: string, index: int }
 
@@ -159,28 +159,37 @@ export component CapturePage inherits Rectangle {
                             y: 3px + m.row * 22px;
                             width: max(0px, (m.right - m.left) * 1px);
                             height: 20px;
-                            Rectangle {
-                                x: (m.first-x - m.left) * 1px; y: 0px;
-                                width: max(0px, (m.last-x - m.first-x) * 1px);
+                            if m.last-x > m.left + 1: Rectangle {
+                                x: 0px; y: 1px;
+                                width: (m.last-x - m.left) * 1px;
                                 height: 1px;
                                 background: MaterialPalette.on_surface_variant;
                             }
                             chip := Rectangle {
-                                property <length> gap: min(3px, parent.width * 0.2);
-                                width: max(0px, min(320px, natural.preferred-width + 10px, parent.width - self.gap));
-                                x: clamp((m.anchor - m.left) * 1px - self.width / 2, self.gap / 2, parent.width - self.width);
+                                property <length> gap: clamp(parent.width - 2px, 0px, 3px);
+                                property <color> accent: m.sender == 1 ? (root.dark ? #75b9ef : #2875ab)
+                                    : m.sender == 2 ? (root.dark ? #eda766 : #a25a23)
+                                    : (root.dark ? #b6aacf : #77658f);
+                                property <color> fill: m.sender == 1 ? (root.dark ? #273c50 : #d3e5f1)
+                                    : m.sender == 2 ? (root.dark ? #49382b : #f3e1d2) : MaterialPalette.surface_container_high;
+                                width: max(0px, min(natural.preferred-width + 12px, parent.width - self.gap));
+                                x: 0px;
                                 y: 2px; height: 18px;
-                                border-radius: 4px;
+                                border-top-right-radius: 4px;
+                                border-bottom-right-radius: 4px;
                                 border-width: m.selected || input.has-hover ? 1px : 0px;
                                 border-color: MaterialPalette.primary;
-                                background: m.sender == 1 ? (root.dark ? #273c50 : #d3e5f1)
-                                    : m.sender == 2 ? (root.dark ? #49382b : #f3e1d2) : MaterialPalette.surface_container_high;
+                                background: @linear-gradient(90deg, self.fill.mix(self.accent, 0.72) 0%, self.fill 78%);
                                 accessible-role: button;
                                 accessible-label: m.caption;
                                 accessible-action-default => { CaptureView.pick(index); }
+                                Rectangle {
+                                    x: 0; y: 0; width: min(2px, parent.width); height: parent.height;
+                                    background: chip.accent;
+                                }
                                 natural := Text {
-                                    x: min(5px, parent.width * 0.1);
-                                    width: max(0px, parent.width - 2 * self.x);
+                                    x: min(7px, parent.width);
+                                    width: max(0px, parent.width - self.x - 2px);
                                     text: m.caption;
                                     color: MaterialPalette.on_surface;
                                     font-size: 12px;
@@ -191,11 +200,6 @@ export component CapturePage inherits Rectangle {
                                     origin-x: (m.left * 1px) + chip.x; origin-y: (5 + m.row * 22) * 1px;
                                     plot-width: plot.width; mark: index; pinching: pinch.pinching;
                                 }
-                            }
-                            Rectangle {
-                                x: (m.anchor - m.left) * 1px - 1.5px; y: -1px;
-                                width: 3px; height: 3px; border-radius: 2px;
-                                background: MaterialPalette.on_surface_variant;
                             }
                         }
                     }
