@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<link rel="icon" href="data:,">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>KM003C · Capture viewer</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #15171b; color: #eee; font: 14px system-ui }
+  #canvas { position: fixed; inset: 0; display: block; width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; touch-action: none }
+  #sample { position: absolute; z-index: 1; right: 158px; top: 11px; cursor: pointer; background: #25282d; color: #e0e1e5; border: 1px solid #51545d; border-radius: 6px; padding: 7px }
+  #status:not(:empty) { position: fixed; left: 10px; bottom: 10px; padding: 7px; background: #25282d }
+  @media (max-width: 520px) { #sample { display: none } }
+</style>
+<canvas id="canvas"></canvas>
+<input hidden id="file" type="file" accept=".km003c">
+<button hidden id="sample">Read meter once</button>
+<output id="status">Loading…</output>
+<script type="module">
+  const file = document.querySelector('#file');
+  const status = document.querySelector('#status');
+  const sample = document.querySelector('#sample');
+  try {
+    const forceGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
+    const adapter = !forceGL && await navigator.gpu?.requestAdapter().catch(() => null);
+    const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
+    const { default: init, load_capture, sample_meter } =
+      await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
+    try {
+      await init();
+    } catch (error) {
+      // Winit transfers control to the browser event loop using this exception.
+      if (!String(error).includes('Using exceptions for control flow')) throw error;
+    }
+    const example = await fetch('./negotiation.km003c');
+    if (!example.ok) throw new Error('Could not load the example capture');
+    load_capture('negotiation.km003c', new Uint8Array(await example.arrayBuffer()));
+    status.textContent = '';
+    let opened = 0;
+    async function openFile(selected) {
+      if (!selected) return;
+      const ticket = ++opened;
+      try {
+        const bytes = new Uint8Array(await selected.arrayBuffer());
+        if (ticket !== opened) return;
+        load_capture(selected.name, bytes);
+        status.textContent = '';
+      } catch (error) {
+        if (ticket === opened) status.textContent = String(error);
+      }
+    }
+    file.onchange = () => { openFile(file.files[0]); file.value = ''; };
+    window.addEventListener('keydown', event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'o') {
+        event.preventDefault();
+        file.click();
+      }
+    });
+    window.addEventListener('dragover', event => event.preventDefault());
+    window.addEventListener('drop', event => {
+      event.preventDefault();
+      openFile(event.dataTransfer.files[0]);
+    });
+    sample.hidden = !navigator.usb;
+    sample.onclick = async () => {
+      try { status.textContent = await sample_meter(); }
+      catch (error) { status.textContent = String(error); }
+    };
+  } catch (error) {
+    status.textContent = String(error);
+    console.error(error);
+  }
+</script>
+</html>

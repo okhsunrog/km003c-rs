@@ -1,11 +1,12 @@
 //! Offline recording viewer. The file clock drives both the waveform and the packet overlay.
 
+use km003c_lib::runtime::Instant;
 use std::cell::RefCell;
 use std::collections::HashSet;
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
 
 use km003c_lib::capture::Capture;
 use km003c_lib::pd_log::format_hex;
@@ -60,9 +61,8 @@ struct Document {
 }
 
 impl Document {
-    fn decode(path: &std::path::Path, filter: EntryFilter) -> Result<(Self, bool), String> {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        let capture = Capture::read(&bytes).map_err(|e| e.to_string())?;
+    fn decode(bytes: &[u8], filter: EntryFilter) -> Result<(Self, bool), String> {
+        let capture = Capture::read(bytes).map_err(|e| e.to_string())?;
         let timeline = Timeline::from_capture(&capture).map_err(|e| e.to_string())?;
         let mut frames = Vec::with_capacity(timeline.samples().len());
         let mut maxima = [0.0_f32; 2];
@@ -420,6 +420,43 @@ impl Viewer {
     }
 }
 
+fn show(app: &App, viewer: &Shared, name: &str, doc: Document, truncated: bool) {
+    let ui = app.global::<CaptureView>();
+    let mut v = viewer.borrow_mut();
+    *v = Viewer {
+        size: v.size,
+        ..Default::default()
+    };
+    ui.set_panel_open(false);
+    ui.set_selected_row(-1);
+    ui.set_grouped(false);
+    ui.set_voltage_max(doc.maxima[0]);
+    ui.set_current_max(doc.maxima[1]);
+    ui.set_waveform(Default::default());
+    ui.set_status(if truncated {
+        "Recovered through the last complete capture block".into()
+    } else {
+        "".into()
+    });
+    let list = Rc::new(PacketList::new(doc));
+    ui.set_packets(ModelRc::from(list.clone()));
+    v.list = Some(list);
+    ui.set_name(name.into());
+    v.refresh(app);
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn load(app: &App, viewer: &Shared, name: &str, bytes: &[u8]) -> Result<(), String> {
+    let filter = EntryFilter {
+        good_crc: !app.get_pd_hide_good_crc(),
+        diagnostics: false,
+    };
+    let (doc, truncated) = Document::decode(bytes, filter)?;
+    show(app, viewer, name, doc, truncated);
+    Ok(())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handle) -> Shared {
     let viewer = Shared::default();
     let ui = app.global::<CaptureView>();
@@ -452,7 +489,9 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
                 });
                 let path = path?;
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let result = Document::decode(&path, filter);
+                let result = std::fs::read(path)
+                    .map_err(|e| e.to_string())
+                    .and_then(|bytes| Document::decode(&bytes, filter));
                 Some((name, result))
             });
             slint::spawn_local(async move {
@@ -464,29 +503,7 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
                 }
                 let ui = app.global::<CaptureView>();
                 match result {
-                    Ok((doc, truncated)) => {
-                        let mut v = viewer.borrow_mut();
-                        *v = Viewer {
-                            size: v.size,
-                            ..Default::default()
-                        };
-                        ui.set_panel_open(false);
-                        ui.set_selected_row(-1);
-                        ui.set_grouped(false);
-                        ui.set_voltage_max(doc.maxima[0]);
-                        ui.set_current_max(doc.maxima[1]);
-                        ui.set_waveform(Default::default());
-                        ui.set_status(if truncated {
-                            "Recovered through the last complete capture block".into()
-                        } else {
-                            "".into()
-                        });
-                        let list = Rc::new(PacketList::new(doc));
-                        ui.set_packets(ModelRc::from(list.clone()));
-                        v.list = Some(list);
-                        ui.set_name(name.into());
-                        v.refresh(&app);
-                    }
+                    Ok((doc, truncated)) => show(&app, &viewer, &name, doc, truncated),
                     Err(error) => ui.set_status(format!("Could not open {name}: {error}").into()),
                 }
             })
@@ -498,6 +515,11 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
     }
     ui.on_open(move || open(None));
 
+    install_actions(app, viewer, move || generation.set(generation.get() + 1))
+}
+
+pub(super) fn install_actions(app: &App, viewer: Shared, invalidate: impl Fn() + 'static) -> Shared {
+    let ui = app.global::<CaptureView>();
     macro_rules! action {
         ($callback:ident, |$v:ident, $a:ident $(, $arg:ident)*| $body:block) => {{
             let state = viewer.clone();
@@ -560,7 +582,7 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
         }
     });
     action!(on_close, |v, app| {
-        generation.set(generation.get() + 1);
+        invalidate();
         *v = Viewer::default();
         let ui = app.global::<CaptureView>();
         ui.set_name("".into());
@@ -688,7 +710,7 @@ mod tests {
         let path =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../km003c-egui/tests/fixtures/negotiation.km003c");
         let (doc, _) = Document::decode(
-            &path,
+            &std::fs::read(path).unwrap(),
             EntryFilter {
                 good_crc: false,
                 diagnostics: false,

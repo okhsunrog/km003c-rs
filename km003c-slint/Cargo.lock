@@ -1083,6 +1083,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "console_error_panic_hook"
+version = "0.1.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a06aeb73f470f66dcdbf7223caeebb85984942f22f1adb2a088cf9668146bbbc"
+dependencies = [
+ "cfg-if",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "const-field-offset"
 version = "0.2.1"
 source = "git+https://github.com/slint-ui/slint?rev=5be8ace9d017fca5527bf98d444715538b254fc6#5be8ace9d017fca5527bf98d444715538b254fc6"
@@ -2469,6 +2479,7 @@ dependencies = [
  "glutin",
  "i-slint-common",
  "i-slint-core",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "input",
@@ -3303,9 +3314,11 @@ dependencies = [
 name = "km003c-slint"
 version = "0.1.0"
 dependencies = [
+ "console_error_panic_hook",
  "dirs",
  "jni 0.22.4",
  "km003c-lib",
+ "nusb",
  "paranoid-android",
  "rfd",
  "slint",
@@ -3314,6 +3327,8 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -3721,7 +3736,7 @@ dependencies = [
  "objc2-ui-kit 0.3.2",
  "png",
  "thiserror 2.0.21",
- "windows-sys 0.60.2",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6564,6 +6579,7 @@ dependencies = [
  "i-slint-common",
  "i-slint-core",
  "i-slint-core-macros",
+ "i-slint-renderer-femtovg",
  "i-slint-renderer-skia",
  "i-slint-renderer-software",
  "once_cell",

@@ -31,6 +31,7 @@ export global CaptureView {
     in property <string> name;
     in property <string> status;
     in property <bool> desktop;
+    in property <bool> browser;
     in property <image> waveform;
     in property <[PacketMark]> marks;
     in property <[CapturePacket]> packets;
@@ -172,7 +173,8 @@ export component CapturePage inherits FocusScope {
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
             }
-            TextButton { text: "Live charts"; clicked => { CaptureView.close(); } }
+            if CaptureView.browser: TextButton { text: "Open capture…"; clicked => { CaptureView.open(); } }
+            if !CaptureView.browser: TextButton { text: "Live charts"; clicked => { CaptureView.close(); } }
         }
         if CaptureView.status != "": Text {
             text: CaptureView.status;

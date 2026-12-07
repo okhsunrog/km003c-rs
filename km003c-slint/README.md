@@ -136,6 +136,24 @@ Slint workspace and headless MCP interactions. Slint renders plots with wgpu 31.
 The egui frontend builds the same renderer and shaders against wgpu 30, the
 version used by its texture API.
 
+## Browser capture viewer
+
+From the repository root, build and serve the standalone Slint viewer with
+the WebAssembly Rust target and the wasm-bindgen CLI version in this workspace's lockfile.
+
+```sh
+rustup target add wasm32-unknown-unknown
+cargo install wasm-bindgen-cli --version 0.2.128 --locked
+uv run --no-project python km003c-slint/web/build.py
+uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory km003c-slint/target/web
+```
+
+Open [the viewer](http://127.0.0.1:8080/) to inspect the bundled negotiation
+capture. Use **Open capture…**, Ctrl/Cmd+O or drag a local `.km003c` file onto
+the page. The viewer picks WebGPU when a hardware adapter is available and falls back
+to WebGL 2 otherwise. Open [the WebGL 2 view](http://127.0.0.1:8080/?renderer=webgl)
+to force that renderer. Browsers with WebUSB also offer a single meter reading.
+
 ## Android
 
 nusb 0.2 has no device enumeration, hotplug or permission requests on
