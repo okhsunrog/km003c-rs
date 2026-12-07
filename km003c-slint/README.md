@@ -143,16 +143,22 @@ the WebAssembly Rust target and the wasm-bindgen CLI version in this workspace's
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo install wasm-bindgen-cli --version 0.2.128 --locked
+cargo install wasm-bindgen-cli --version 0.2.129 --locked
 uv run --no-project python km003c-slint/web/build.py
 uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory target/web
 ```
 
 Open [the viewer](http://127.0.0.1:8080/) to inspect the bundled negotiation
 capture. Use **Open capture…**, Ctrl/Cmd+O or drag a local `.km003c` file onto
-the page. The viewer picks WebGPU when a hardware adapter is available and falls back
-to WebGL 2 otherwise. Open [the WebGL 2 view](http://127.0.0.1:8080/?renderer=webgl)
-to force that renderer. Browsers with WebUSB also offer a single meter reading.
+the page. Browsers with WebUSB also offer a single meter reading.
+
+Chromium browsers draw with WebGPU when a hardware adapter is available; all
+other browsers, and Chromium without one, use WebGL 2. Firefox's WebGPU presents
+half-drawn frames unless `dom.webgpu.allow-present-without-readback` is off,
+and with it off every frame is read back and drawing is slow. Add
+`?renderer=webgpu` or `?renderer=webgl` to override the choice, and
+`?capture=name.km003c` to open another capture served next to the page, for
+example [a capture in WebGL 2](http://127.0.0.1:8080/?capture=negotiation.km003c&renderer=webgl).
 
 ## Android
 

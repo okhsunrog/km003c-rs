@@ -20,8 +20,15 @@
   const status = document.querySelector('#status');
   const sample = document.querySelector('#sample');
   try {
-    const forceGL = new URLSearchParams(location.search).get('renderer') === 'webgl';
-    const adapter = !forceGL && await navigator.gpu?.requestAdapter().catch(() => null);
+    const params = new URLSearchParams(location.search);
+    // WebGPU by default only in Chromium browsers. Firefox presents
+    // half-drawn frames unless it reads every frame back, which is slow,
+    // and Safari is untested. `?renderer=webgpu` or `?renderer=webgl`
+    // overrides the choice.
+    const chromium = navigator.userAgentData?.brands.some(b => b.brand === 'Chromium') ?? false;
+    const renderer = params.get('renderer') ?? (chromium ? 'webgpu' : 'webgl');
+    if (renderer !== 'webgpu' && renderer !== 'webgl') throw new Error('Unknown renderer: ' + renderer);
+    const adapter = renderer === 'webgpu' && await navigator.gpu?.requestAdapter().catch(() => null);
     const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
     const { default: init, load_capture, sample_meter } =
       await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
@@ -31,9 +38,12 @@
       // Winit transfers control to the browser event loop using this exception.
       if (!String(error).includes('Using exceptions for control flow')) throw error;
     }
-    const example = await fetch('./negotiation.km003c');
-    if (!example.ok) throw new Error('Could not load the example capture');
-    load_capture('negotiation.km003c', new Uint8Array(await example.arrayBuffer()));
+    // `?capture=name.km003c` opens a capture served next to the page.
+    const name = params.get('capture') ?? 'negotiation.km003c';
+    if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
+    const example = await fetch('./' + name);
+    if (!example.ok) throw new Error('Could not load ' + name);
+    load_capture(name, new Uint8Array(await example.arrayBuffer()));
     status.textContent = '';
     let opened = 0;
     async function openFile(selected) {
