@@ -24,6 +24,8 @@ pub(crate) struct CaptureDocument {
     pub(crate) name: String,
     pub(crate) metadata: CaptureMetadata,
     pub(crate) timeline: Arc<Timeline>,
+    /// The capture as read, for saving a selected range.
+    pub(crate) capture: Capture,
     pub(crate) truncated: bool,
 }
 
@@ -33,9 +35,10 @@ impl CaptureDocument {
         let timeline = Timeline::from_capture(&capture).map_err(|error| error.to_string())?;
         Ok(Self {
             name,
-            metadata: capture.metadata,
+            metadata: capture.metadata.clone(),
             timeline: Arc::new(timeline),
             truncated: capture.truncated,
+            capture,
         })
     }
 
@@ -107,6 +110,10 @@ pub(crate) fn heading(seconds: f64, entry: &PdLogEntry) -> String {
     format!("{seconds:.3} s · {sop}{}{header}", entry.title)
 }
 
+/// How far the live capture may run ahead of the live timeline's samples
+/// before it is trimmed to them.
+const LIVE_CAPTURE_SLACK_MS: u64 = 10_000;
+
 /// One row of the message list.
 #[derive(Debug, Clone, Copy)]
 enum Row {
@@ -116,15 +123,24 @@ enum Row {
 
 /// The rows of a timeline in time order: the kept PD entries, and the
 /// firmware trace when `trace` is on.
-fn rows(timeline: &Timeline, filter: EntryFilter, trace: bool) -> Vec<Row> {
+fn rows(timeline: &Timeline, filter: EntryFilter, trace: bool, within: Option<[f64; 2]>) -> Vec<Row> {
     let pd = timeline.pd_entries();
     let traces = timeline.trace_entries();
-    let mut rows: Vec<Row> = (0..pd.len())
+    let (pd_range, trace_range) = match within {
+        Some([from, to]) => {
+            let times = timeline.time_ms_at(from)..=timeline.time_ms_at(to);
+            let traces_in = traces.partition_point(|entry| entry.time_ms < *times.start())
+                ..traces.partition_point(|entry| entry.time_ms <= *times.end());
+            (timeline.pd_entries_in(&times), traces_in)
+        }
+        None => (0..pd.len(), 0..traces.len()),
+    };
+    let mut rows: Vec<Row> = pd_range
         .filter(|&index| filter.keeps(&pd[index].value))
         .map(Row::Pd)
         .collect();
-    if trace && !traces.is_empty() {
-        rows.extend((0..traces.len()).map(Row::Trace));
+    if trace && !trace_range.is_empty() {
+        rows.extend(trace_range.map(Row::Trace));
         let time = |row: &Row| match *row {
             Row::Pd(index) => pd[index].time_ms,
             Row::Trace(index) => traces[index].time_ms,
@@ -187,6 +203,19 @@ impl PowerMonitorApp {
         hovered: Option<usize>,
         dark: bool,
     ) {
+        if let Some([from, to]) = self.range_selection {
+            let fill = if dark {
+                Color32::from_rgba_unmultiplied(100, 149, 237, 40)
+            } else {
+                Color32::from_rgba_unmultiplied(70, 110, 200, 40)
+            };
+            plot_ui.span(
+                egui_plot::Span::new("", from..=to)
+                    .fill(fill)
+                    .border_color(fill.gamma_multiply(3.0))
+                    .border_width(1.0),
+            );
+        }
         let filter = self.entry_filter();
         let selected = self.selected_index(timeline);
         let entries = timeline.pd_entries();
@@ -221,7 +250,10 @@ impl PowerMonitorApp {
         let live = self.plot_source == PlotSource::Live;
         let copy = self.messages_options(ui);
         let filter = self.entry_filter();
-        let rows = rows(timeline, filter, live && self.pd_trace_enabled);
+        if self.range_selection.is_some() {
+            self.selection_bar(ui, timeline);
+        }
+        let rows = rows(timeline, filter, live && self.pd_trace_enabled, self.range_selection);
         if copy {
             ui.copy_text(Self::rows_text(timeline, &rows));
         }
@@ -329,6 +361,124 @@ impl PowerMonitorApp {
         }
     }
 
+    /// The selected range, how much of the data it holds, and what to do
+    /// with it.
+    fn selection_bar(&mut self, ui: &mut egui::Ui, timeline: &Timeline) {
+        let Some([from, to]) = self.range_selection else {
+            return;
+        };
+        let times = timeline.time_ms_at(from)..=timeline.time_ms_at(to);
+        let samples = timeline.samples_in(&times).len();
+        let filter = self.entry_filter();
+        let messages = timeline
+            .pd_entries_in(&times)
+            .filter(|&index| filter.keeps(&timeline.pd_entries()[index].value))
+            .count();
+        ui.horizontal_wrapped(|ui| {
+            ui.strong(format!("Selection {from:.3}–{to:.3} s ({:.3} s)", to - from));
+            ui.label(format!("{samples} samples · {messages} PD messages"));
+            if ui.button("Zoom to selection").clicked() {
+                let margin = (to - from) * 0.05;
+                self.time_view.history = Some([from - margin, to + margin]);
+            }
+            if ui
+                .add_enabled(self.shown_capture().is_some(), egui::Button::new("Save as capture…"))
+                .on_hover_text("Save the selected range as a .km003c file")
+                .clicked()
+            {
+                self.request_save_path(SaveTarget::Selection, "km003c-selection", "Save the selected range");
+            }
+            if ui.button("Clear").clicked() {
+                self.range_selection = None;
+            }
+        });
+        ui.separator();
+    }
+
+    /// The raw responses behind the shown timeline.
+    pub(crate) fn shown_capture(&self) -> Option<&Capture> {
+        match self.plot_source {
+            PlotSource::Live => Some(&self.live_capture),
+            PlotSource::Capture => self.capture_view.as_ref().map(|document| &document.capture),
+            PlotSource::Offline => None,
+        }
+    }
+
+    /// Keep a live response for saving a selected range, dropping what the
+    /// live timeline no longer holds.
+    pub(crate) fn keep_live_frame(&mut self, frame: &km003c_lib::bytes::Bytes, rate: SampleRate) {
+        self.live_capture.push_frame(frame, rate, false);
+        let Some(first_sample) = self
+            .live
+            .samples()
+            .front()
+            .map(|sample| sample.value.timestamp.as_millis())
+        else {
+            return;
+        };
+        let first_kept = self
+            .live_capture
+            .pd_statuses
+            .first()
+            .map(|status| status.timestamp.as_millis());
+        if first_kept.is_some_and(|first| u64::from(first) + LIVE_CAPTURE_SLACK_MS < u64::from(first_sample)) {
+            self.live_capture.trim_before(u64::from(first_sample));
+        }
+    }
+
+    /// The selected range of the shown data, as a capture.
+    pub(crate) fn selected_capture(&self) -> Option<Capture> {
+        let [from, to] = self.range_selection?;
+        let timeline = self.shown_timeline()?;
+        let mut slice = self
+            .shown_capture()?
+            .slice(&(timeline.time_ms_at(from)..=timeline.time_ms_at(to)));
+        slice.metadata.note = Some(format!("Selected {from:.3}–{to:.3} s"));
+        Some(slice)
+    }
+
+    pub(crate) fn save_selection_to(&mut self, path: &std::path::Path) {
+        let Some(slice) = self.selected_capture() else {
+            self.capture_status = "Select a range on the charts first (Shift-drag)".to_string();
+            return;
+        };
+        let result = (|| -> Result<(), String> {
+            #[cfg(not(target_arch = "wasm32"))]
+            let sink = std::io::BufWriter::new(std::fs::File::create(path).map_err(|error| error.to_string())?);
+            #[cfg(target_arch = "wasm32")]
+            let sink = std::io::Cursor::new(Vec::new());
+            let mut writer = km003c_lib::capture::CaptureWriter::new(sink, &slice.metadata, false)
+                .map_err(|error| error.to_string())?;
+            writer.write_capture(&slice).map_err(|error| error.to_string())?;
+            let sink = writer.finish().map_err(|error| error.to_string())?;
+            #[cfg(not(target_arch = "wasm32"))]
+            sink.into_inner()
+                .map_err(|error| error.into_error().to_string())?
+                .sync_all()
+                .map_err(|error| error.to_string())?;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let bytes = sink.into_inner();
+                let name = path.to_string_lossy().into_owned();
+                wasm_bindgen_futures::spawn_local(async move {
+                    if let Err(error) = km003c_lib::runtime::download(&name, &bytes).await {
+                        tracing::warn!("selection download failed: {error}");
+                    }
+                });
+            }
+            Ok(())
+        })();
+        self.capture_status = match result {
+            Ok(()) => format!(
+                "Saved {} samples and {} PD packets to {}",
+                slice.adc_sample_count(),
+                slice.pd_packets.len(),
+                path.display()
+            ),
+            Err(error) => format!("Saving {} failed: {error}", path.display()),
+        };
+    }
+
     /// The list's options; returns whether Copy was clicked.
     pub(crate) fn messages_options(&mut self, ui: &mut egui::Ui) -> bool {
         let live = self.plot_source == PlotSource::Live;
@@ -360,6 +510,9 @@ impl PowerMonitorApp {
                     .button("Copy")
                     .on_hover_text("Copy the listed messages as text")
                     .clicked();
+            }
+            if self.range_selection.is_none() {
+                ui.weak("Shift-drag on the charts to select a range");
             }
         });
         copy
@@ -592,7 +745,7 @@ mod tests {
         let timeline = &document.timeline;
         assert_eq!(timeline.samples().len(), 30_000);
         assert!((document.duration() - 30.0).abs() < 0.01);
-        let rows: Vec<_> = rows(timeline, SHOWN, false)
+        let rows: Vec<_> = rows(timeline, SHOWN, false, None)
             .into_iter()
             .map(|row| match row {
                 Row::Pd(index) => {
@@ -615,7 +768,8 @@ mod tests {
                     good_crc: true,
                     diagnostics: false
                 },
-                false
+                false,
+                None
             )
             .len(),
             11
@@ -637,5 +791,30 @@ mod tests {
             Some(reject)
         );
         assert_eq!(PowerMonitorApp::entry_at(timeline, SHOWN, 4.0, [0.0, 30.0]), None);
+    }
+
+    #[test]
+    fn a_selected_range_filters_the_list_and_saves_as_a_capture() {
+        let (mut app, _tx) = crate::tests::test_app();
+        app.show_capture(CaptureDocument::read("negotiation.km003c".into(), SYNTHETIC).unwrap());
+        let timeline = app.shown_timeline().unwrap();
+        app.range_selection = Some([19.9, 20.1]);
+        let listed = rows(&timeline, SHOWN, false, app.range_selection);
+        assert_eq!(listed.len(), 2, "the Request and the Reject");
+
+        let slice = app.selected_capture().unwrap();
+        assert_eq!(slice.adc_sample_count(), 201);
+        assert_eq!(slice.metadata.model, "KM003C");
+        let path = std::env::temp_dir().join(format!("km003c-selection-{}.km003c", std::process::id()));
+        app.save_selection_to(&path);
+        let saved = Capture::read(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(saved.adc_sample_count(), 201);
+        assert_eq!(saved.pd_events().unwrap().len(), 2);
+        assert!(saved.metadata.note.as_deref().unwrap().starts_with("Selected 19.900"));
+
+        // Changing the source clears the selection.
+        app.close_capture();
+        assert!(app.range_selection.is_none());
     }
 }

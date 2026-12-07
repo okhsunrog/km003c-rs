@@ -31,6 +31,7 @@ impl PowerMonitorApp {
                     self.status = "Waiting for POWER-Z KM003C...".to_string();
                 }
                 SessionEvent::Connected(state) => {
+                    let state_for_capture = Arc::clone(&state);
                     self.accept_measurement_source(&state);
                     self.connection_attempt_in_flight = false;
                     self.reconnect_at = None;
@@ -44,10 +45,11 @@ impl PowerMonitorApp {
                     if self.pd_trace_enabled {
                         let _ = self.session.set_pd_trace_enabled(true);
                     }
-                    // A new connection starts without forwarding frames.
-                    if self.capture.is_some() {
-                        let _ = self.session.set_frame_forwarding(true);
-                    }
+                    // Responses are kept as a capture, so a selected range can be
+                    // saved; a new connection starts without forwarding them.
+                    let _ = self.session.set_frame_forwarding(true);
+                    self.live_capture.metadata =
+                        km003c_lib::capture::CaptureMetadata::from_device(&state_for_capture, false);
                 }
                 SessionEvent::ConnectionFailed {
                     error,
@@ -101,7 +103,10 @@ impl PowerMonitorApp {
                 SessionEvent::PdStatusUpdate(status) => {
                     Arc::make_mut(&mut self.live).push_status(status, Instant::now());
                 }
-                SessionEvent::Frame { frame, rate } => self.record_frame(&frame, rate),
+                SessionEvent::Frame { frame, rate } => {
+                    self.record_frame(&frame, rate);
+                    self.keep_live_frame(&frame, rate);
+                }
                 SessionEvent::PdTrace(trace) => Arc::make_mut(&mut self.live).push_trace(&trace),
                 SessionEvent::OfflineCatalog(catalog) => {
                     self.offline_busy = false;
