@@ -188,6 +188,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `km003c-slint` is a member of the main workspace instead of an experiment
+  with its own: it shares the lock file, takes its version from the
+  workspace, and the workspace pins the Slint snapshot and patches `nusb`
+  (the Android branch, which leaves the desktop backends unchanged).
+  `cargo run -p km003c-slint` starts it; CI tests, lints and documents the
+  Slint crates in their own job.
 - The egui app shares its device-time charts and collapsible PD log between
   live data and opened captures. The chart layout, metrics, Y scales and PD
   filters are in View. Device contains the firmware trace switch. The sink,

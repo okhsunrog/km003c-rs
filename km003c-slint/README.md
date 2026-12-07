@@ -1,6 +1,6 @@
 # km003c-slint
 
-Experimental [Slint](https://slint.dev) monitor for the ChargerLAB POWER-Z
+[Slint](https://slint.dev) monitor for the ChargerLAB POWER-Z
 KM003C. It runs on desktop and on Android phones with USB host support, with
 the meter plugged into the phone.
 
@@ -63,8 +63,7 @@ meter, and metric selection per chart.
 ## Desktop
 
 ```bash
-cd km003c-slint
-cargo run --release
+cargo run --release -p km003c-slint
 ```
 
 Requires Rust 1.99.1 or newer, matching the main workspace.
@@ -127,12 +126,13 @@ disables automatic USB discovery. To retain its screenshots and log, run:
 
 ```bash
 uv run --no-project python km003c-slint/scripts/mcp_smoke.py \
-  --binary km003c-slint/target/debug/km003c-slint --output-dir /path/to/results
+  --binary target/debug/km003c-slint --output-dir /path/to/results
 ```
 
-The crate is its own Cargo workspace, so Slint and the patched `nusb` below
-stay out of the main workspace and its lock file. A separate CI job checks the
-Slint workspace and headless MCP interactions. Slint renders plots with wgpu 31.
+The crate is a member of the main workspace and shares its lock file; the
+workspace pins the Slint snapshot and patches `nusb` (see Android below). A
+dedicated CI job tests, lints and documents the Slint crates and runs the
+headless MCP checks. Slint renders plots with wgpu 31.
 The egui frontend builds the same renderer and shaders against wgpu 30, the
 version used by its texture API.
 
@@ -145,7 +145,7 @@ the WebAssembly Rust target and the wasm-bindgen CLI version in this workspace's
 rustup target add wasm32-unknown-unknown
 cargo install wasm-bindgen-cli --version 0.2.128 --locked
 uv run --no-project python km003c-slint/web/build.py
-uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory km003c-slint/target/web
+uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory target/web
 ```
 
 Open [the viewer](http://127.0.0.1:8080/) to inspect the bundled negotiation
@@ -158,8 +158,9 @@ to force that renderer. Browsers with WebUSB also offer a single meter reading.
 
 nusb 0.2 has no device enumeration, hotplug or permission requests on
 Android. [kevinmehall/nusb#150](https://github.com/kevinmehall/nusb/pull/150)
-adds them through JNI; until it is merged, this workspace patches `nusb` to
-that branch at a fixed revision. The rest of the stack is unchanged: the
+adds them through JNI; until it is merged, the workspace patches `nusb` to
+that branch at a fixed revision. Outside Android the branch only widens a few
+items' visibility, so the desktop crates behave as with nusb 0.2.7. The rest of the stack is unchanged: the
 session finds the device, opens it and reconnects as on desktop, without a
 USB reset, which would need a fresh permission grant.
 
@@ -184,11 +185,11 @@ CARGO_RAPK_RELEASE_KEYSTORE=$HOME/.android/debug.keystore \
 CARGO_RAPK_RELEASE_KEYSTORE_PASSWORD=android \
 cargo rapk build --release --lib --no-default-features --features android
 
-adb install -r target/release/apk/km003c-slint.apk
+adb install -r ../target/release/apk/km003c-slint.apk
 ```
 
 If `~/.cargo/config.toml` sets `build.build-dir`, prefix the build with
-`CARGO_BUILD_BUILD_DIR=$PWD/target`; otherwise packaging fails with a bare
+`CARGO_BUILD_BUILD_DIR=$PWD/../target`; otherwise packaging fails with a bare
 `No such file or directory`.
 
 On Android 14 and later the Material palette follows the system's dynamic

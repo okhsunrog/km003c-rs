@@ -4,6 +4,8 @@ members = [
     "km003c-lib",
     "km003c-cli",
     "km003c-egui",
+    "km003c-slint",
+    "km003c-slint/slint-realtime-plot",
     "realtime-plot",
     "realtime-plot/wgpu30"
 ]
@@ -25,6 +27,9 @@ tracing-subscriber = "0.3.23"
 uom = { package = "uom-ng", version = "0.40.0" }
 # Discover Identity decoding lives on this branch of the fork until it is released.
 usbpd = { git = "https://github.com/okhsunrog/usbpd", branch = "feat/discover-identity" }
+# Pin one upstream Slint snapshot across the app, the plot adapter and the
+# build compiler (km003c-slint's build-dependency uses the same revision).
+slint = { git = "https://github.com/slint-ui/slint", rev = "5be8ace9d017fca5527bf98d444715538b254fc6", default-features = false, features = ["std", "unstable-wgpu-31", "compat-1-2"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
@@ -44,3 +49,10 @@ semicolon_if_nothing_returned = "warn"
 trivially_copy_pass_by_ref = "warn"
 uninlined_format_args = "warn"
 unused_self = "warn"
+
+# nusb 0.2 has no device enumeration, hotplug or permission requests on
+# Android. kevinmehall/nusb#150 adds them through JNI; until it is merged, the
+# workspace uses its branch. Outside Android the branch only widens a few
+# items' visibility, so the desktop crates behave as with nusb 0.2.7.
+[patch.crates-io]
+nusb = { git = "https://github.com/uglyoldbob/nusb", rev = "694ed760" }
