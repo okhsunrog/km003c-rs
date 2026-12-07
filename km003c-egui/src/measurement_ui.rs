@@ -19,7 +19,7 @@ impl PowerMonitorApp {
         ];
         let compact = ui.available_width() < 330.0;
         let draw = |ui: &mut egui::Ui, (label, value, metric): (&str, f64, Metric)| {
-            let color = if fresh {
+            let color = if age.is_some() {
                 metric.color(ui.visuals().dark_mode)
             } else {
                 ui.visuals().weak_text_color()
@@ -56,11 +56,16 @@ impl PowerMonitorApp {
         });
     }
 
-    fn start_acquisition(&mut self) {
+    pub(super) fn start_acquisition(&mut self) {
         self.acquisition_requested = true;
         if self.device_state.is_some() {
             match self.session.set_streaming(true) {
-                Ok(()) => self.stream_command_pending = true,
+                Ok(()) => {
+                    self.stream_command_pending = true;
+                    if self.measurement_paused && self.plot_source == PlotSource::Live {
+                        self.time_view.live();
+                    }
+                }
                 Err(error) => self.status = error.to_string(),
             }
         } else {
@@ -71,9 +76,8 @@ impl PowerMonitorApp {
         }
     }
 
-    fn stop_acquisition(&mut self) {
+    pub(super) fn pause_acquisition(&mut self) {
         self.acquisition_requested = false;
-        self.stop_recording();
         match self.session.set_streaming(false) {
             Ok(()) => self.stream_command_pending = true,
             Err(error) => self.status = error.to_string(),
@@ -94,26 +98,6 @@ impl PowerMonitorApp {
         }
     }
 
-    fn chart_time_range(&self) -> [f64; 2] {
-        if let Some(timeline) = self.shown_timeline()
-            && let Some(range) = timeline.time_range_ms()
-        {
-            return [timeline.seconds(*range.start()), timeline.seconds(*range.end())];
-        }
-        self.series().time_range()
-    }
-
-    pub(super) fn toggle_view_pause(&mut self) {
-        if self.paused_view.is_some() {
-            self.paused_view = None;
-            self.time_view.live();
-        } else {
-            let [first, last] = self.chart_time_range();
-            self.time_view.history = Some(self.time_view.range(first, last, self.time_window.seconds()));
-            self.paused_view = Some(Arc::clone(&self.live));
-        }
-    }
-
     pub(super) fn acquisition_controls(&mut self, ui: &mut egui::Ui) {
         let separate_rate = ui.available_width() < 560.0;
         let short = ui.ctx().content_rect().height() < 360.0;
@@ -125,15 +109,22 @@ impl PowerMonitorApp {
                 .add_enabled(
                     ready,
                     egui::Button::new(if self.streaming {
-                        "Stop capture"
+                        "Pause"
+                    } else if self.measurement_paused && self.device_state.is_some() {
+                        "Resume"
                     } else {
-                        "Start capture"
+                        "Start"
                     }),
                 )
+                .on_hover_text(if self.streaming {
+                    "Pause measurements and PD capture. Resume continues in the same open file."
+                } else {
+                    "Collect measurements from the meter"
+                })
                 .clicked()
             {
                 if self.streaming {
-                    self.stop_acquisition();
+                    self.pause_acquisition();
                 } else {
                     self.start_acquisition();
                 }
@@ -163,29 +154,6 @@ impl PowerMonitorApp {
     fn capture_secondary_controls(&mut self, ui: &mut egui::Ui) {
         ui.separator();
         if ui
-            .add_enabled(
-                self.plot_source == PlotSource::Live && !self.live.samples().is_empty(),
-                egui::Button::new(if self.paused_view.is_some() {
-                    "Resume view"
-                } else {
-                    "Pause view"
-                }),
-            )
-            .on_hover_text("Freeze the displayed samples. Acquisition and recording continue.")
-            .clicked()
-        {
-            self.toggle_view_pause();
-        }
-        if ui
-            .button("Follow live")
-            .on_hover_text("Return to the latest live measurements")
-            .clicked()
-        {
-            self.plot_source = PlotSource::Live;
-            self.reset_view();
-            self.active_tab = AppTab::Charts;
-        }
-        if ui
             .add_enabled(self.capture_open.is_none(), egui::Button::new("Open capture…"))
             .on_hover_text("View a .km003c capture: measurements with its PD messages")
             .clicked()
@@ -195,7 +163,7 @@ impl PowerMonitorApp {
         ui.separator();
         if let Some(recorder) = &self.recorder {
             if ui
-                .add_enabled(!recorder.is_finishing(), egui::Button::new("Stop recording"))
+                .add_enabled(!recorder.is_finishing(), egui::Button::new("Finish file"))
                 .clicked()
             {
                 self.stop_recording();
@@ -208,6 +176,17 @@ impl PowerMonitorApp {
             .clicked()
         {
             self.start_recording();
+        }
+    }
+
+    fn chart_follow_control(&mut self, ui: &mut egui::Ui) {
+        if self.plot_source != PlotSource::Live {
+            if ui.small_button("Live charts").clicked() {
+                self.plot_source = PlotSource::Live;
+                self.reset_view();
+            }
+        } else if self.time_view.history.is_some() && ui.small_button("Show latest").clicked() {
+            self.time_view.live();
         }
     }
 
@@ -261,7 +240,7 @@ impl PowerMonitorApp {
     fn series(&self) -> Series<'_> {
         match self.plot_source {
             PlotSource::Live => Series::Timeline {
-                timeline: self.paused_view.as_ref().unwrap_or(&self.live),
+                timeline: &self.live,
                 capture: None,
             },
             PlotSource::Offline => Series::Offline(self.offline_view.as_ref()),
@@ -283,22 +262,15 @@ impl PowerMonitorApp {
             self.chart_rects
                 .iter()
                 .flatten()
-                .find(|r| r.contains(pos) && ui.rect_contains_pointer(**r))
+                .chain(self.pd_track_rect.iter())
+                .find(|r| self.chart_clip.contains(pos) && r.contains(pos) && ui.rect_contains_pointer(**r))
                 .copied()
         });
         let mut drag_started = false;
         if let Some(rect) = hovered {
             let anchor = f64::from(((pointer.unwrap().x - rect.left()) / rect.width()).clamp(0.0, 1.0));
             let (scroll, zoom, shift, pressed, double) = ui.input_mut(|i| {
-                let use_wheel = !self.charts_scrollable || i.modifiers.ctrl || i.modifiers.shift;
-                let scroll = if use_wheel {
-                    i.smooth_scroll_delta
-                } else {
-                    egui::Vec2::ZERO
-                };
-                if use_wheel {
-                    i.smooth_scroll_delta = egui::Vec2::ZERO;
-                }
+                let scroll = std::mem::take(&mut i.smooth_scroll_delta);
                 (
                     scroll,
                     i.zoom_delta(),
@@ -309,17 +281,21 @@ impl PowerMonitorApp {
             });
             if double {
                 self.time_view.live();
-            } else if shift || scroll.x.abs() > scroll.y.abs() {
-                let delta = if shift { scroll.x + scroll.y } else { scroll.x };
-                self.time_view
-                    .pan(range, f64::from(-delta) / f64::from(rect.width()), first, last);
-            } else if scroll.y != 0.0 || zoom != 1.0 {
+            } else if zoom != 1.0 {
                 self.time_view.zoom(
                     range,
                     anchor,
-                    (f64::from(scroll.y) * 0.01).exp() * f64::from(zoom),
+                    f64::from(zoom),
                     (last - first).max(self.time_window.seconds().unwrap_or(1.0)).max(60.0) * 2.0,
                 );
+            } else if scroll != egui::Vec2::ZERO {
+                let delta = if scroll.x.abs() > scroll.y.abs() {
+                    scroll.x
+                } else {
+                    scroll.y
+                };
+                self.time_view
+                    .pan(range, f64::from(-delta) / f64::from(rect.width()), first, last);
             }
             if pressed && shift {
                 // Shift-drag selects a range instead of panning.
@@ -449,26 +425,38 @@ impl PowerMonitorApp {
             "Offline recording"
         } else if self.plot_source == PlotSource::Capture {
             "Capture"
-        } else if self.paused_view.is_some() {
-            "View paused"
+        } else if self.measurement_paused {
+            "Measurements paused"
         } else if self.time_view.history.is_some() {
             "History"
+        } else if !self.streaming && self.last_sample_at.is_some() {
+            "Measurements stopped"
         } else {
             "Live measurements"
         };
-        let timeline = self.shown_timeline();
+        let timeline = ui
+            .horizontal_wrapped(|ui| {
+                ui.strong(state);
+                self.time_window_selector(ui);
+                self.chart_follow_control(ui);
+                let timeline = self.shown_timeline();
+                if timeline.as_ref().is_some_and(|t| !t.pd_entries().is_empty()) {
+                    ui.separator();
+                    ui.label("USB PD");
+                    ui.selectable_value(&mut self.pd_packets, false, "Exchanges");
+                    ui.selectable_value(&mut self.pd_packets, true, "Packets");
+                }
+                timeline
+            })
+            .inner;
         let has_pd = timeline.as_ref().is_some_and(|t| !t.pd_entries().is_empty());
-        ui.horizontal_wrapped(|ui| {
-            ui.strong(state);
-            self.time_window_selector(ui);
-            if has_pd {
-                ui.separator();
-                ui.label("USB PD");
-                ui.selectable_value(&mut self.pd_packets, false, "Exchanges");
-                ui.selectable_value(&mut self.pd_packets, true, "Packets");
-            }
-        });
-        let [first, last] = self.chart_time_range();
+        let [first, last] = timeline
+            .as_ref()
+            .and_then(|t| {
+                t.time_range_ms()
+                    .map(|range| [t.seconds(*range.start()), t.seconds(*range.end())])
+            })
+            .unwrap_or_else(|| self.series().time_range());
         let time_range = self.navigate_charts(ui, first, last);
         let filter = self.entry_filter();
         let hovered_entry = timeline.as_ref().and_then(|timeline| {
@@ -503,6 +491,7 @@ impl PowerMonitorApp {
                 / indices.len() as f32)
                 .max(80.0);
         self.chart_rects = [None; 3];
+        self.pd_track_rect = None;
         let ui_dark = ui.visuals().dark_mode;
         let mut chart_clicked = false;
         let scroll = egui::ScrollArea::vertical()
@@ -516,9 +505,11 @@ impl PowerMonitorApp {
                         metric.color(ui.visuals().dark_mode),
                         egui::RichText::new(title).strong(),
                     );
-                    let extent = self.series().extent(metric, time_range);
-                    let held = self.time_view.history.is_some()
-                        || self.paused_view.is_some()
+                    let extent = self.extents[index]
+                        .borrow_mut()
+                        .extent(self.series(), metric, time_range);
+                    let held = self.measurement_paused
+                        || self.time_view.history.is_some()
                         || self.plot_source != PlotSource::Live;
                     let y = self.vertical_scales[index].range(
                         metric,
@@ -609,7 +600,7 @@ impl PowerMonitorApp {
                 // Tick labels extend below the last plot's frame.
                 ui.add_space(ui.text_style_height(&egui::TextStyle::Body));
             });
-        self.charts_scrollable = scroll.content_size.y > scroll.inner_rect.height() + 1.0;
+        self.chart_clip = scroll.inner_rect;
         if chart_clicked {
             self.chart_clicked(time_range);
         }

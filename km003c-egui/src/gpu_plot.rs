@@ -83,31 +83,10 @@ impl Series<'_> {
         )
     }
 
-    pub fn extent(self, metric: Metric, time: [f64; 2]) -> Option<[f64; 2]> {
-        let start = self.lower_bound(time[0], metric).saturating_sub(1);
-        let end = (self.lower_bound(time[1], metric) + 1).min(self.len());
-        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
-        for i in start..end {
-            let y = self.point(i, metric).y;
-            if y.is_finite() {
-                range[0] = range[0].min(y);
-                range[1] = range[1].max(y);
-            }
-        }
-        range[0].is_finite().then_some(range)
-    }
-
     fn first_index(self) -> u64 {
         match self {
             Self::Timeline { timeline, .. } => timeline.first_sample_number(),
             Self::Offline(_) => 0,
-        }
-    }
-
-    fn version(self) -> u64 {
-        match self {
-            Self::Timeline { timeline, .. } => timeline.samples_added(),
-            Self::Offline(_) => self.len() as u64,
         }
     }
 
@@ -143,6 +122,54 @@ impl Series<'_> {
     }
 }
 
+/// Extrema for complete, immutable blocks of samples. During pan or acquisition
+/// only the two partial blocks at the viewport edges need scanning again.
+#[derive(Default)]
+pub struct ExtentCache {
+    metric: Option<Metric>,
+    blocks: std::collections::BTreeMap<u64, [f64; 2]>,
+}
+
+impl ExtentCache {
+    pub fn extent(&mut self, series: Series<'_>, metric: Metric, time: [f64; 2]) -> Option<[f64; 2]> {
+        const BLOCK: u64 = 256;
+        if self.metric != Some(metric) {
+            self.blocks.clear();
+            self.metric = Some(metric);
+        }
+        let base = series.first_index();
+        while self.blocks.first_key_value().is_some_and(|(&key, _)| key < base) {
+            self.blocks.pop_first();
+        }
+        let mut start = base + series.lower_bound(time[0], metric).saturating_sub(1) as u64;
+        let end = base + (series.lower_bound(time[1], metric) + 1).min(series.len()) as u64;
+        let mut extent = [f64::INFINITY, f64::NEG_INFINITY];
+        while start < end {
+            let next = (start / BLOCK * BLOCK + BLOCK).min(end);
+            let scan = || {
+                let mut values = [f64::INFINITY, f64::NEG_INFINITY];
+                for i in start..next {
+                    let y = series.point((i - base) as usize, metric).y;
+                    if y.is_finite() {
+                        values[0] = values[0].min(y);
+                        values[1] = values[1].max(y);
+                    }
+                }
+                values
+            };
+            let block = if next - start == BLOCK {
+                *self.blocks.entry(start).or_insert_with(scan)
+            } else {
+                scan()
+            };
+            extent[0] = extent[0].min(block[0]);
+            extent[1] = extent[1].max(block[1]);
+            start = next;
+        }
+        extent[0].is_finite().then_some(extent)
+    }
+}
+
 pub struct GpuPlot {
     state: egui_wgpu::RenderState,
     renderer: Option<PlotRenderer>,
@@ -158,8 +185,6 @@ pub struct GpuPlot {
     color: Option<egui::Color32>,
     loaded_start: u64,
     loaded_end: u64,
-    bounds_key: Option<(u64, usize, Option<f64>)>,
-    bounds: PlotBounds,
     upload_times: Vec<f64>,
     upload_values: Vec<f32>,
 }
@@ -179,8 +204,6 @@ impl GpuPlot {
             color: None,
             loaded_start: 0,
             loaded_end: 0,
-            bounds_key: None,
-            bounds: PlotBounds::NOTHING,
             upload_times: Vec::new(),
             upload_values: Vec::new(),
         }
@@ -188,7 +211,6 @@ impl GpuPlot {
 
     pub fn invalidate(&mut self) {
         self.metric = None;
-        self.bounds_key = None;
         self.loaded_start = 0;
         self.loaded_end = 0;
         if let Some(buffer) = &self.buffer {
@@ -196,7 +218,7 @@ impl GpuPlot {
         }
     }
 
-    fn sync_bounds(&mut self, series: Series<'_>, metric: Metric, min_time: Option<f64>) {
+    fn sync_source(&mut self, series: Series<'_>, metric: Metric) {
         let same_source = match series {
             Series::Timeline { capture: None, .. } => self.is_live,
             Series::Timeline {
@@ -228,19 +250,6 @@ impl GpuPlot {
                 Series::Timeline { capture, .. } => capture.cloned(),
                 Series::Offline(_) => None,
             };
-        }
-        let key = (series.version(), series.len(), min_time);
-        if self.bounds_key == Some(key) {
-            return;
-        }
-        self.bounds_key = Some(key);
-        self.bounds = PlotBounds::NOTHING;
-        let start = min_time.map_or(0, |time| series.lower_bound(time, metric));
-        for index in start..series.len() {
-            let point = series.point(index, metric);
-            if point.x.is_finite() && point.y.is_finite() {
-                self.bounds.extend_with(&point);
-            }
         }
     }
 
@@ -382,7 +391,7 @@ impl<'a> GpuPlotItem<'a> {
         min_time: Option<f64>,
         hover_radius: f32,
     ) -> Self {
-        gpu.borrow_mut().sync_bounds(series, metric, min_time);
+        gpu.borrow_mut().sync_source(series, metric);
         Self {
             gpu,
             series,
@@ -435,7 +444,8 @@ impl PlotItem for GpuPlotItem<'_> {
         PlotGeometry::None
     }
     fn bounds(&self) -> PlotBounds {
-        self.gpu.borrow().bounds
+        // The chart sets both axes explicitly from its visible time window.
+        PlotBounds::NOTHING
     }
     fn base(&self) -> &PlotItemBase {
         &self.base
@@ -546,7 +556,10 @@ mod tests {
         assert_eq!(series.nearest(0.102), Some(1));
         assert_eq!(series.nearest(0.109), Some(2));
         assert_eq!(series.nearest(-1.0), None);
-        assert_eq!(series.extent(Metric::SignedCurrent, [0.1, 0.11]), Some([-2.0, -2.0]));
+        assert_eq!(
+            ExtentCache::default().extent(series, Metric::SignedCurrent, [0.1, 0.11]),
+            Some([-2.0, -2.0])
+        );
     }
 
     #[test]
@@ -585,7 +598,7 @@ mod tests {
                 timeline,
                 capture: None,
             };
-            gpu.sync_bounds(series, metric, None);
+            gpu.sync_source(series, metric);
             gpu.render(series, metric, None, &transform(end, width), 1.0, metric.color(true))
                 .unwrap()
                 .unwrap()
@@ -614,7 +627,7 @@ mod tests {
         assert!(gpu.upload_values.iter().all(|value| *value == -2.0));
         let offline = Arc::new(OfflineRecordingView::new(crate::tests::captured_offline_log()));
         let series = Series::Offline(Some(&offline));
-        gpu.sync_bounds(series, Metric::SignedCurrent, None);
+        gpu.sync_source(series, Metric::SignedCurrent);
         let offline_transform = PlotTransform::new(
             *transform(4.499, 640.0).frame(),
             PlotBounds::from_min_max([0.0, -3.0], [20.0, 1.0]),

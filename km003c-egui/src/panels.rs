@@ -115,7 +115,7 @@ impl PowerMonitorApp {
                 ui.separator();
                 ui.menu_button("Chart navigation", |ui| {
                     ui.set_max_width(220.0);
-                    ui.label("Wheel scrolls a short window; Ctrl+wheel zooms time. Drag for history, double click to follow latest. Shift-drag selects a range.");
+                    ui.label("On a chart or PD lane, wheel or drag to pan time. Ctrl+wheel or pinch to zoom. Double-click to follow the latest data. Shift-drag selects a range. Use the scrollbar to reach lower charts.");
                 });
                 ui.separator();
                 ui.label("Interface scale");
@@ -135,7 +135,7 @@ impl PowerMonitorApp {
                 let summary = recorder.summary();
                 ui.colored_label(
                     readable_color(ui, egui::Color32::LIGHT_RED),
-                    format!("REC {:.1} s", summary.elapsed_us as f64 / 1_000_000.0),
+                    format!("{} {:.1} s", if self.measurement_paused { "File paused" } else { "REC" }, summary.elapsed_us as f64 / 1_000_000.0),
                 );
             }
         });
@@ -244,7 +244,7 @@ impl PowerMonitorApp {
                     ui.add_enabled(false, egui::Button::new("Finalizing..."));
                 }
                 Some(_) => {
-                    if ui.button("Stop Recording").clicked() {
+                    if ui.button("Finish file").clicked() {
                         self.stop_recording();
                     }
                 }
@@ -285,7 +285,7 @@ impl PowerMonitorApp {
             match &self.capture {
                 Some(capture) => {
                     let frames = capture.frames;
-                    if ui.button("Stop Capture").clicked() {
+                    if ui.button("Finish capture file").clicked() {
                         self.stop_capture();
                     }
                     ui.label(format!("Responses: {frames}"));

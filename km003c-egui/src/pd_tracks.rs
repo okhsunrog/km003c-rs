@@ -162,6 +162,101 @@ struct Chip {
     width: f32,
     row: usize,
     items: Vec<Item>,
+    marks: Vec<[f32; 2]>,
+}
+
+#[derive(PartialEq)]
+struct LayoutKey {
+    packets: bool,
+    filter: EntryFilter,
+    first_pd: u64,
+    count: usize,
+    origin: u64,
+    range: [f64; 2],
+    horizontal: [f32; 2],
+    pixels_per_point: f32,
+}
+
+pub(crate) struct TrackLayout {
+    key: LayoutKey,
+    lanes: Vec<(Lane, Vec<Chip>)>,
+}
+
+impl TrackLayout {
+    fn build(ui: &Ui, t: &Timeline, frame: Rect, key: LayoutKey) -> Self {
+        let range = key.range;
+        let x = |i: usize| {
+            let seconds = t.seconds(t.pd_entries()[i].time_ms);
+            egui::lerp(
+                frame.x_range(),
+                ((seconds - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) as f32,
+            )
+        };
+        let visible = items(t, key.range, key.packets, key.filter);
+        let lanes = if key.packets {
+            &[Lane::Source, Lane::Sink, Lane::Other][..]
+        } else {
+            &[Lane::Exchange][..]
+        };
+        let mut layout = Vec::new();
+        for &lane in lanes {
+            // Close labels stagger across two rows. If both are occupied,
+            // one menu gives access to every event sharing that space.
+            let mut chips: Vec<Chip> = Vec::new();
+            let mut tails: [Option<usize>; 2] = [None; 2];
+            for &item in &visible {
+                if key.packets && sender(&t.pd_entries()[item.first].value) != lane {
+                    continue;
+                }
+                let anchor = x(item.first);
+                if let [Some(top), Some(bottom)] = tails
+                    && [top, bottom]
+                        .iter()
+                        .all(|&i| anchor < chips[i].left + chips[i].width + 4.0)
+                {
+                    chips[bottom].items.push(item);
+                    continue;
+                }
+                let label = item.label(t, key.packets);
+                let size = ui
+                    .painter()
+                    .layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE)
+                    .size();
+                let width = (size.x + 18.0).min(frame.width()).max(1.0);
+                let left = anchor.min(frame.right() - width);
+                let row = (0..2).find(|&r| tails[r].is_none_or(|i| chips[i].left + chips[i].width + 4.0 <= left));
+                if let Some(row) = row {
+                    tails[row] = Some(chips.len());
+                    chips.push(Chip {
+                        left,
+                        width,
+                        row,
+                        items: vec![item],
+                        marks: Vec::new(),
+                    });
+                } else {
+                    chips[tails[1].unwrap()].items.push(item);
+                }
+            }
+            if lane == Lane::Other && chips.is_empty() {
+                continue;
+            }
+            for chip in &mut chips {
+                for item in &chip.items {
+                    let mark = [x(item.first), x(item.last)];
+                    if chip
+                        .marks
+                        .last()
+                        .is_none_or(|prev| mark[0] - prev[1] >= 1.0 || mark[1] > prev[1] + 1.0)
+                    {
+                        chip.marks.push(mark);
+                    }
+                }
+            }
+            layout.push((lane, chips));
+        }
+        Self { key, lanes: layout }
+    }
 }
 
 impl PowerMonitorApp {
@@ -180,63 +275,23 @@ impl PowerMonitorApp {
     }
 
     pub(crate) fn pd_track(&mut self, ui: &mut Ui, t: &Timeline, frame: Rect, range: [f64; 2]) {
-        let visible = items(t, range, self.pd_packets, self.entry_filter());
-        let lanes = if self.pd_packets {
-            &[Lane::Source, Lane::Sink, Lane::Other][..]
-        } else {
-            &[Lane::Exchange][..]
-        };
-        let x = |i: usize| {
-            let seconds = t.seconds(t.pd_entries()[i].time_ms);
-            egui::lerp(
-                frame.x_range(),
-                ((seconds - range[0]) / (range[1] - range[0])).clamp(0.0, 1.0) as f32,
-            )
+        let key = LayoutKey {
+            packets: self.pd_packets,
+            filter: self.entry_filter(),
+            first_pd: t.first_pd_number(),
+            count: t.pd_entries().len(),
+            origin: t.origin_ms(),
+            range,
+            horizontal: [frame.left(), frame.right()],
+            pixels_per_point: ui.ctx().pixels_per_point(),
         };
         let selected = self.selected_index(t);
+        if self.track_layout.as_ref().is_none_or(|layout| layout.key != key) {
+            self.track_layout = Some(TrackLayout::build(ui, t, frame, key));
+        }
         let mut clicked = None;
-        for &lane in lanes {
-            // Close labels stagger across two rows. If both are occupied,
-            // one menu gives access to every event sharing that space.
-            let mut chips: Vec<Chip> = Vec::new();
-            let mut tails: [Option<usize>; 2] = [None; 2];
-            for &item in &visible {
-                if self.pd_packets && sender(&t.pd_entries()[item.first].value) != lane {
-                    continue;
-                }
-                let anchor = x(item.first);
-                if let [Some(top), Some(bottom)] = tails
-                    && [top, bottom]
-                        .iter()
-                        .all(|&i| anchor < chips[i].left + chips[i].width + 4.0)
-                {
-                    chips[bottom].items.push(item);
-                    continue;
-                }
-                let label = item.label(t, self.pd_packets);
-                let size = ui
-                    .painter()
-                    .layout_no_wrap(label, FontId::proportional(12.0), Color32::WHITE)
-                    .size();
-                let width = (size.x + 18.0).min(frame.width()).max(1.0);
-                let left = anchor.min(frame.right() - width);
-                let row = (0..2).find(|&r| tails[r].is_none_or(|i| chips[i].left + chips[i].width + 4.0 <= left));
-                if let Some(row) = row {
-                    tails[row] = Some(chips.len());
-                    chips.push(Chip {
-                        left,
-                        width,
-                        row,
-                        items: vec![item],
-                    });
-                } else {
-                    chips[tails[1].unwrap()].items.push(item);
-                }
-            }
-            if lane == Lane::Other && chips.is_empty() {
-                continue;
-            }
-            let h = if lane == Lane::Exchange && chips.iter().any(|chip| chip.items[0].request.is_some()) {
+        for (lane, chips) in &self.track_layout.as_ref().unwrap().lanes {
+            let h = if *lane == Lane::Exchange && chips.iter().any(|chip| chip.items[0].request.is_some()) {
                 38.0
             } else {
                 23.0
@@ -244,10 +299,16 @@ impl PowerMonitorApp {
             let (bounds, _) = ui.allocate_exact_size(
                 vec2(
                     ui.available_width(),
-                    6.0 + h * if tails[1].is_some() { 2.0 } else { 1.0 },
+                    6.0 + h * if chips.iter().any(|chip| chip.row == 1) {
+                        2.0
+                    } else {
+                        1.0
+                    },
                 ),
                 egui::Sense::hover(),
             );
+            let track = Rect::from_min_max(pos2(frame.left(), bounds.top()), pos2(frame.right(), bounds.bottom()));
+            self.pd_track_rect = Some(self.pd_track_rect.map_or(track, |rect| rect.union(track)));
             ui.painter().text(
                 pos2(frame.left() - 5.0, bounds.top() + 7.0),
                 Align2::RIGHT_TOP,
@@ -260,7 +321,7 @@ impl PowerMonitorApp {
                 bounds.top() + 2.0,
                 ui.visuals().widgets.noninteractive.bg_stroke,
             );
-            if visible.is_empty() && lane == Lane::Exchange {
+            if chips.is_empty() && *lane == Lane::Exchange {
                 ui.painter().text(
                     pos2(frame.left() + 4.0, bounds.center().y),
                     Align2::LEFT_CENTER,
@@ -275,14 +336,7 @@ impl PowerMonitorApp {
                 let color = readable_color(ui, marker_color(&t.pd_entries()[item.last].value));
                 let top = bounds.top() + 6.0 + h * chip.row as f32;
                 let rect = Rect::from_min_size(pos2(chip.left, top), vec2(chip.width, h - 2.0));
-                let mut last_x = f32::NEG_INFINITY;
-                for mark in &chip.items {
-                    let from = x(mark.first);
-                    let to = x(mark.last);
-                    if from - last_x < 1.0 && to <= last_x + 1.0 {
-                        continue;
-                    }
-                    last_x = to;
+                for &[from, to] in &chip.marks {
                     ui.painter()
                         .hline(from..=to, bounds.top() + 2.0, Stroke::new(2.0, color));
                     ui.painter().circle_filled(pos2(from, bounds.top() + 2.0), 2.0, color);

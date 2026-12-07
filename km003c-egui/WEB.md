@@ -26,13 +26,14 @@ decoded fields and raw bytes. Switching the two modes manually preserves zoom
 and selection. **Show PD log** opens the chronological list at any time during
 a capture with messages.
 
-**Start/Stop** controls acquisition while retaining the USB connection.
-**Pause view** freezes a snapshot while acquisition and file recording continue;
-**Resume view** resumes following new samples. **Live** returns from history or an
-offline log to the current live measurements. **Disconnect** releases USB and stops
-recording. File recording has its own **Record to file/Stop recording** buttons.
+**Start**, **Pause** and **Resume** share one button. Pause holds the measurements
+and PD timeline while keeping the USB connection and any recording file open.
+Resume appends new data. **Finish file** closes the measurement file and starts
+its download. To inspect earlier events while acquisition continues, pan back in
+time. **Show latest** returns to the live tail.
 
-Wheel/pinch zoom changes only time, centered on the cursor; dragging pans history.
+Over any chart or PD lane, use the wheel or drag to pan time. Ctrl+wheel or pinch
+zooms around the pointer. The vertical scrollbar gives access to lower charts.
 All three charts share the same time range. Double click returns to following the
 latest samples in the displayed source. Hover anywhere in a chart for a shared time
 cursor and the nearest sample's elapsed device timestamp and signed V/A/W values.
@@ -287,9 +288,9 @@ as well as repeatable acceptance checks.
    Wheel/pinch and drag must affect time only, identically on all three plots;
    check the shared hover cursor away from the line and the timestamp/V/A/W values.
    Verify 5.1/9.1/20.1 V stay visible with stepped Y, Fit and Manual work, and signed
-   metrics retain negative values. Pause view while recording, wait for more data,
-   then Resume view; the file must include samples collected during the pause.
-   Stop must halt acquisition while USB remains connected; Start must resume.
+   metrics retain negative values. Pause while recording and inspect earlier data.
+   Verify that the timeline stays fixed. Resume, finish the file, and check that
+   it contains the samples collected before and after the pause.
    Fetch a device recording while stopped and confirm acquisition stays stopped.
    On an A-to-C cable, check no false empty-message PD errors appear and diagnostics
    remain inspectable with counts, time spans, and first/latest raw headers.

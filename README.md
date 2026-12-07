@@ -114,7 +114,7 @@ GUI application featuring:
 - Scrollable charts and an expanded single-chart view for small windows; short windows
   collect secondary commands in Capture, while stopped readings show their age
 - Shared X-only zoom/pan, timestamp cursor and stable stepped, fitted or manual Y scales
-- Adjustable time window (2s to 5min or all data), with a separate view pause
+- Adjustable time window (2s to 5min or all data), with shared time navigation on plots and PD lanes
 - Live recording and plot-buffer export to Parquet or CSV
 - Device-stored offline recording catalog, download, plotting, and Parquet/CSV export
 - Host-integrated charge and energy with explicit missing-sample quality data
@@ -123,7 +123,7 @@ GUI application featuring:
   then click a packet for the decoded fields and wire bytes. The PD log folds away;
   optional firmware trace, sink detection, CC readings and the contract
 - Device settings with auth status and browser permission reuse after reload
-- Separate acquisition Start/Stop, file recording, view pause and USB Disconnect
+- Pause and resume acquisition in the same file, with retained charts available for inspection
 - Firmware upgrades, downgrades and reinstalls from the official server, archive or a local
   `.mencrypt` package, with confirmation, verified backup and readback progress
 

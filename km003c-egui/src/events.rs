@@ -26,6 +26,20 @@ impl PowerMonitorApp {
             }
         }
         while let Ok(msg) = self.session_events.try_recv() {
+            // The worker drains PD queues even with the ADC stopped. Drop those
+            // events and their raw frames together at the acknowledged pause boundary.
+            if self.measurement_paused
+                && matches!(
+                    msg,
+                    SessionEvent::Samples(_)
+                        | SessionEvent::PdEvents(_)
+                        | SessionEvent::PdStatusUpdate(_)
+                        | SessionEvent::PdTrace(_)
+                        | SessionEvent::Frame { .. }
+                )
+            {
+                continue;
+            }
             match msg {
                 SessionEvent::WaitingForDevice => {
                     self.status = "Waiting for POWER-Z KM003C...".to_string();
@@ -89,7 +103,8 @@ impl PowerMonitorApp {
                     if !self.acquisition_requested {
                         let _ = self.session.set_streaming(false);
                     }
-                    self.streaming = true;
+                    self.streaming = self.acquisition_requested;
+                    self.measurement_paused = !self.acquisition_requested;
                     self.current_rate = rate;
                     self.selected_rate = self.current_rate;
                     self.status = format!("Streaming at {}", self.current_rate.label());
@@ -142,7 +157,13 @@ impl PowerMonitorApp {
                 SessionEvent::StreamingStopped => {
                     self.streaming = false;
                     self.stream_command_pending = false;
-                    self.status = "Connected · acquisition stopped".to_string();
+                    self.measurement_paused = !self.acquisition_requested;
+                    self.status = if self.measurement_paused {
+                        "Connected · measurements paused"
+                    } else {
+                        "Connected"
+                    }
+                    .into();
                 }
                 SessionEvent::Error(err) => {
                     self.status = format!("Error: {err}");

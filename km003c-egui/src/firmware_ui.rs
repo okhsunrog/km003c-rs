@@ -686,7 +686,7 @@ mod tests {
             let output = ctx.run_ui(input.clone(), |ui| app.render_ui(ui));
             for shape in &output.shapes {
                 if let egui::epaint::Shape::Text(text) = &shape.shape
-                    && text.galley.job.text == "Start capture"
+                    && text.galley.job.text == "Start"
                 {
                     start = Some(text.pos + text.galley.size() * 0.5);
                 }

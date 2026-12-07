@@ -155,11 +155,11 @@ impl PowerMonitorApp {
         }
     }
 
-    /// The timeline the charts show: the live one, its paused copy, or an
+    /// The timeline the charts show: the live one or an
     /// opened capture's; none for an offline recording.
     pub(crate) fn shown_timeline(&self) -> Option<Arc<Timeline>> {
         match self.plot_source {
-            PlotSource::Live => Some(Arc::clone(self.paused_view.as_ref().unwrap_or(&self.live))),
+            PlotSource::Live => Some(Arc::clone(&self.live)),
             PlotSource::Capture => self
                 .capture_view
                 .as_ref()
@@ -171,9 +171,15 @@ impl PowerMonitorApp {
     /// The kept entry nearest the chart cursor, when it is close enough to
     /// point at: within 1.5 % of the visible span.
     pub(crate) fn entry_at(timeline: &Timeline, filter: EntryFilter, seconds: f64, range: [f64; 2]) -> Option<usize> {
-        let index = timeline.pd_entry_near(timeline.time_ms_at(seconds), |entry| filter.keeps(entry))?;
+        let tolerance = (range[1] - range[0]) * 0.015;
+        let cursor = timeline.time_ms_at(seconds);
+        let entries = timeline.pd_entries();
+        let index = timeline
+            .pd_entries_in(&(timeline.time_ms_at(seconds - tolerance)..=timeline.time_ms_at(seconds + tolerance)))
+            .filter(|&i| filter.keeps(&entries[i].value))
+            .min_by_key(|&i| entries[i].time_ms.abs_diff(cursor))?;
         let distance = (timeline.seconds(timeline.pd_entries()[index].time_ms) - seconds).abs();
-        (distance <= (range[1] - range[0]) * 0.015).then_some(index)
+        (distance <= tolerance).then_some(index)
     }
 
     /// Select an entry and bring it into view.
@@ -260,7 +266,7 @@ impl PowerMonitorApp {
                 .id_salt("pd_messages")
                 .auto_shrink([false; 2])
                 .max_height(height)
-                .stick_to_bottom(live && self.pd_auto_scroll && self.paused_view.is_none());
+                .stick_to_bottom(live && self.pd_auto_scroll && self.streaming);
             let target = selected
                 .filter(|_| scroll_to)
                 .or(hovered.filter(|_| selected.is_none()))

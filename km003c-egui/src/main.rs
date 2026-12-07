@@ -177,7 +177,7 @@ const LIVE_CAPACITY: TimelineCapacity = TimelineCapacity {
 struct PowerMonitorApp {
     firmware: firmware_ui::FirmwareUi,
     /// Live measurements, PD messages, status and firmware trace on the
-    /// meter's clock; shared with a paused view until the next change
+    /// meter's clock.
     live: Arc<Timeline>,
     /// Events from the device session
     session_events: mpsc::UnboundedReceiver<SessionEvent>,
@@ -193,7 +193,9 @@ struct PowerMonitorApp {
     ui_scale: f32,
     last_sample_at: Option<Instant>,
     focused_chart: Option<usize>,
-    charts_scrollable: bool,
+    chart_clip: egui::Rect,
+    pd_track_rect: Option<egui::Rect>,
+    track_layout: Option<pd_tracks::TrackLayout>,
     /// Is streaming active
     streaming: bool,
     /// Current sample rate (synced with device)
@@ -217,9 +219,10 @@ struct PowerMonitorApp {
     gpu_plots: Option<[RefCell<GpuPlot>; 3]>,
     plot_scales: [PlotScaleSettings; 3],
     vertical_scales: [VerticalScale; 3],
+    extents: [RefCell<gpu_plot::ExtentCache>; 3],
     time_view: TimeView,
-    /// A copy of the live timeline frozen by Pause view
-    paused_view: Option<Arc<Timeline>>,
+    /// User pause acknowledged by the acquisition worker.
+    measurement_paused: bool,
     chart_rects: [Option<egui::Rect>; 3],
     dragging_plot: bool,
     shared_cursor: Option<f64>,
@@ -338,7 +341,9 @@ impl PowerMonitorApp {
             ui_scale: preferences.ui_scale.clamp(1.0, 2.0),
             last_sample_at: None,
             focused_chart: None,
-            charts_scrollable: false,
+            chart_clip: egui::Rect::NOTHING,
+            pd_track_rect: None,
+            track_layout: None,
             streaming: false,
             current_rate: rate,
             selected_rate: rate,
@@ -352,9 +357,10 @@ impl PowerMonitorApp {
             plot_metrics: preferences.plot_metrics,
             gpu_plots: None,
             plot_scales: preferences.plot_scales.map(PlotScaleSettings::sanitized),
+            extents: Default::default(),
             vertical_scales: std::array::from_fn(|_| VerticalScale::default()),
             time_view: TimeView::default(),
-            paused_view: None,
+            measurement_paused: false,
             chart_rects: [None; 3],
             dragging_plot: false,
             shared_cursor: None,
@@ -524,8 +530,11 @@ impl PowerMonitorApp {
     }
 
     fn reset_view(&mut self) {
+        self.extents = Default::default();
+        self.track_layout = None;
+        self.pd_track_rect = None;
+        self.chart_clip = egui::Rect::NOTHING;
         self.time_view.live();
-        self.paused_view = None;
         self.range_selection = None;
         self.selecting_from = None;
         self.shared_cursor = None;
@@ -796,14 +805,16 @@ mod tests {
         assert!(app.scroll_to_selected);
         assert_eq!(app.selected_index(&timeline), timeline.pd_index(selected));
 
-        // Pausing freezes a copy; the live timeline keeps growing.
-        app.toggle_view_pause();
+        app.acquisition_requested = false;
+        tx.send(SessionEvent::StreamingStopped).unwrap();
         tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
         app.process_messages();
-        assert_eq!(app.shown_timeline().unwrap().pd_entries().len(), 4);
+        assert_eq!(app.live.pd_entries().len(), 4);
+        app.acquisition_requested = true;
+        tx.send(SessionEvent::StreamingStarted(SampleRate::Sps50)).unwrap();
+        tx.send(SessionEvent::PdEvents(test_negotiation())).unwrap();
+        app.process_messages();
         assert_eq!(app.live.pd_entries().len(), 8);
-        app.toggle_view_pause();
-        assert_eq!(app.shown_timeline().unwrap().pd_entries().len(), 8);
         assert_eq!(app.selected_index(&app.live), timeline.pd_index(selected));
     }
 
@@ -858,7 +869,7 @@ mod tests {
             app.process_messages();
             assert!(app.live.samples().back().unwrap().value.energy_uwh > 0.0);
             assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::Active);
-            app.toggle_view_pause();
+            app.time_view.history = Some([0., 0.01]);
             tx.send(SessionEvent::Disconnected {
                 retry_when_present: false,
             })
@@ -867,7 +878,7 @@ mod tests {
             tx.send(SessionEvent::Connected(Arc::clone(&replacement))).unwrap();
             app.process_messages();
             assert!(app.live.samples().is_empty());
-            assert!(app.paused_view.is_none());
+            assert!(app.time_view.history.is_none());
             assert_eq!(app.total_samples, 0);
             assert_eq!(app.current_voltage, 0.0);
             assert_eq!(app.live.contract().stage(), km003c_lib::PdContractStage::None);
@@ -918,40 +929,50 @@ mod tests {
     }
 
     #[test]
-    fn paused_view_keeps_samples_while_acquisition_continues() {
-        use km003c_lib::AdcQueueSample;
-        use km003c_lib::uom::si::{
-            electric_current::ampere,
-            f64::{ElectricCurrent, ElectricPotential},
-        };
+    fn pause_retains_measurements_and_resumes_in_the_same_file() {
         let (mut app, tx) = test_app();
-        let sample = |timestamp_ms| {
-            let vbus = ElectricPotential::new::<volt>(5.1);
-            let ibus = ElectricCurrent::new::<ampere>(-0.5);
-            AdcQueueSample {
-                timestamp: km003c_lib::DeviceTime::from_millis(timestamp_ms),
-                vbus,
-                ibus,
-                power: vbus * ibus,
-                cc1: vbus,
-                cc2: vbus,
-                vdp: vbus,
-                vdm: vbus,
-            }
-        };
-        tx.send(SessionEvent::Samples(vec![sample(0), sample(20)])).unwrap();
+        let dir = std::env::temp_dir().join(format!("km003c-pause-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        tx.send(SessionEvent::Connected(test_device("A", 1, "2.0.7", "test")))
+            .unwrap();
+        tx.send(SessionEvent::StreamingStarted(SampleRate::Sps50)).unwrap();
         app.process_messages();
-        app.toggle_view_pause();
-        let frozen_range = app.time_view.history;
-        tx.send(SessionEvent::Samples(vec![sample(40), sample(60)])).unwrap();
+        let (session, mut commands) = Session::detached();
+        app.session = session;
+        let file = dir.join("readings.parquet");
+        app.start_recording_at(&file);
+        tx.send(SessionEvent::Samples(vec![test_measurement(20)])).unwrap();
+        app.pause_acquisition();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(km003c_lib::SessionCommand::SetStreaming(false))
+        ));
+        tx.send(SessionEvent::StreamingStopped).unwrap();
+        tx.send(SessionEvent::Samples(vec![test_measurement(40)])).unwrap();
         app.process_messages();
-        assert_eq!(app.total_samples, 4);
-        assert_eq!(app.paused_view.as_ref().unwrap().samples().len(), 2);
-        assert_eq!(app.time_view.history, frozen_range);
-        assert_eq!(app.current_voltage, 5.1);
-        app.toggle_view_pause();
-        assert!(app.paused_view.is_none());
-        assert!(app.time_view.history.is_none());
+        assert!(app.measurement_paused);
+        assert_eq!(app.total_samples, 1);
+        assert_eq!(app.recorder.as_ref().unwrap().summary().rows, 1);
+        app.start_acquisition();
+        assert!(matches!(
+            commands.try_recv(),
+            Ok(km003c_lib::SessionCommand::SetStreaming(true))
+        ));
+        tx.send(SessionEvent::StreamingStarted(SampleRate::Sps50)).unwrap();
+        tx.send(SessionEvent::Samples(vec![test_measurement(100)])).unwrap();
+        app.process_messages();
+        assert!(!app.measurement_paused);
+        assert_eq!(app.total_samples, 2);
+        assert_eq!(app.recorder.as_ref().unwrap().summary().rows, 2);
+        app.stop_recording();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.recorder.is_some() {
+            app.poll_recording();
+            assert!(Instant::now() < deadline, "file did not finish");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(read_recording(&file).unwrap().height(), 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -992,7 +1013,7 @@ mod tests {
                     unit: egui::MouseWheelUnit::Point,
                     phase: egui::TouchPhase::Move,
                     delta: egui::vec2(0.0, 50.0),
-                    modifiers: egui::Modifiers::NONE,
+                    modifiers: egui::Modifiers::CTRL,
                 },
             ],
             0.2,
@@ -1025,6 +1046,61 @@ mod tests {
     }
 
     #[test]
+    fn wheel_pans_and_zoom_anchors_on_pd_lanes() {
+        let (mut app, _tx) = test_app();
+        let doc =
+            timeline_view::CaptureDocument::read("test".into(), include_bytes!("../tests/fixtures/negotiation.km003c"))
+                .unwrap();
+        app.show_capture(doc);
+        app.pd_packets = true;
+        app.time_view.history = Some([9.0, 11.0]);
+        let ctx = egui::Context::default();
+        let draw = |app: &mut PowerMonitorApp, events, time| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(960., 720.))),
+                    events,
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| app.render_ui(ui),
+            )
+            .drop_without_applying_deltas();
+        };
+        draw(&mut app, vec![], 0.);
+        draw(&mut app, vec![], 0.1);
+        let lane = app.pd_track_rect.unwrap();
+        for (i, modifiers) in [egui::Modifiers::CTRL, egui::Modifiers::NONE].into_iter().enumerate() {
+            let pointer = egui::pos2(
+                lane.center().x,
+                if i == 0 { lane.top() + 5. } else { lane.bottom() - 5. },
+            );
+            let [from, to] = app.time_view.history.unwrap();
+            draw(
+                &mut app,
+                vec![
+                    egui::Event::PointerMoved(pointer),
+                    egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        phase: egui::TouchPhase::Move,
+                        delta: egui::vec2(0., 30.),
+                        modifiers,
+                    },
+                ],
+                1.0 + i as f64,
+            );
+            let [left, right] = app.time_view.history.unwrap();
+            if modifiers.ctrl {
+                assert!(right - left < to - from);
+                assert!((right + left - to - from).abs() < 1e-5, "center stays under pointer");
+            } else {
+                assert!(left < from);
+                assert!((right - left - (to - from)).abs() < 1e-5);
+            }
+        }
+    }
+
+    #[test]
     fn smallest_window_at_double_scale_keeps_a_chart_viewport() {
         let (mut app, _tx) = test_app();
         let ctx = egui::Context::default();
@@ -1042,11 +1118,11 @@ mod tests {
         }
         let plot = app.chart_rects[0].unwrap();
         assert!(plot.top() < 200.0, "the header must leave room for a chart: {plot:?}");
-        assert!(app.charts_scrollable);
+        assert!(app.chart_rects[2].unwrap().bottom() > app.chart_clip.bottom());
     }
 
     #[test]
-    fn short_windows_scroll_to_the_last_chart_without_zooming_time() {
+    fn wheel_on_a_short_chart_pans_time_without_scrolling_the_page() {
         let (mut app, _tx) = test_app();
         let ctx = egui::Context::default();
         let draw = |app: &mut PowerMonitorApp, time, events| {
@@ -1063,7 +1139,7 @@ mod tests {
         };
         draw(&mut app, 0.0, vec![]);
         draw(&mut app, 0.1, vec![]);
-        assert!(app.charts_scrollable);
+        assert!(app.chart_rects[2].unwrap().bottom() > app.chart_clip.bottom());
         let before = app.chart_rects[2].unwrap().top();
         let rect = app.chart_rects[0].unwrap();
         let pointer = egui::pos2(rect.center().x, rect.top() + 8.0);
@@ -1083,10 +1159,10 @@ mod tests {
         for i in 3..12 {
             draw(&mut app, f64::from(i) / 10.0, vec![]);
         }
-        assert!(app.chart_rects[2].unwrap().top() < before);
+        assert_eq!(app.chart_rects[2].unwrap().top(), before);
         assert!(
-            app.time_view.history.is_none(),
-            "page scrolling must not change the time range"
+            app.time_view.history.is_some(),
+            "wheel over a chart must pan time even in a short window"
         );
     }
 
