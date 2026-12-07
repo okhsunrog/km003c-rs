@@ -279,3 +279,75 @@ fn a_capture_kept_in_memory_slices_and_saves_like_a_recorded_one() {
     assert_eq!(memory.adc_sample_count(), 2);
     assert_eq!(memory.pd_packets.len(), 1);
 }
+
+/// A file with one AdcQueue block that declares `count` rows over columns of
+/// `values` equal values each.
+fn crafted(count: u32, values: usize) -> Vec<u8> {
+    let column = |value: u32| -> Bytes {
+        pco::standalone::simple_compress(&vec![value; values], &pco::ChunkConfig::default())
+            .unwrap()
+            .into()
+    };
+    let small = |value: u16| -> Bytes {
+        pco::standalone::simple_compress(&vec![value; values], &pco::ChunkConfig::default())
+            .unwrap()
+            .into()
+    };
+    let wide = |value: i32| -> Bytes {
+        pco::standalone::simple_compress(&vec![value; values], &pco::ChunkConfig::default())
+            .unwrap()
+            .into()
+    };
+    let block = super::schema::AdcQueueBlock {
+        rate_index: 3,
+        count,
+        time_ms: column(1),
+        vbus_uv: wide(5_000_000),
+        ibus_ua: wide(0),
+        cc1: small(0),
+        cc2: small(0),
+        dp: small(0),
+        dm: small(0),
+    };
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    writer.write_adc_message(&block).unwrap();
+    writer.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_small_file_cannot_expand_past_the_limit() {
+    // Four billion rows, some 80 GB decoded, declared in a file of a few
+    // kilobytes, most of them the schema text: refused before anything is
+    // allocated for them.
+    let bomb = crafted(u32::MAX, 4);
+    assert!(bomb.len() < 16 * 1024, "{} bytes", bomb.len());
+    assert!(matches!(
+        Capture::read(&bomb),
+        Err(CaptureError::TooLarge { limit }) if limit == ReadLimits::DEFAULT.max_rows
+    ));
+}
+
+#[test]
+fn a_column_holding_more_values_than_its_rows_is_corrupt() {
+    // The block claims 5 rows; its columns hold a million values, which
+    // are not decoded past the 5.
+    let file = crafted(5, 1_000_000);
+    let error = Capture::read(&file).unwrap_err();
+    assert!(
+        matches!(&error, CaptureError::Corrupt { detail, .. } if detail.contains("more values than its 5 rows")),
+        "{error}"
+    );
+    assert!(Capture::read(&crafted(5, 5)).is_ok());
+}
+
+#[test]
+fn a_stricter_limit_refuses_a_longer_capture() {
+    let file = write(&[frame(1, &[(Attribute::AdcQueue, 0, adc_payload(1_000, 40))])], false);
+    let rows = Capture::read(&file).unwrap().adc_sample_count();
+    assert!(rows > 10);
+    assert!(Capture::read_with_limits(&file, ReadLimits { max_rows: rows }).is_ok());
+    assert!(matches!(
+        Capture::read_with_limits(&file, ReadLimits { max_rows: rows - 1 }),
+        Err(CaptureError::TooLarge { .. })
+    ));
+}

@@ -71,6 +71,10 @@ pub enum CaptureError {
     UnsupportedFormat(String),
     #[error("corrupt {what}: {detail}")]
     Corrupt { what: &'static str, detail: String },
+    /// The file declares more rows than the reader allows: a capture longer
+    /// than the limit, or a small file built to expand into a huge one.
+    #[error("the capture holds more than {limit} rows")]
+    TooLarge { limit: usize },
     #[error(transparent)]
     Mcap(#[from] mcap::McapError),
     #[error(transparent)]
@@ -83,6 +87,29 @@ impl CaptureError {
             what,
             detail: detail.to_string(),
         }
+    }
+}
+
+/// How much a capture may expand into when read.
+///
+/// The columns are compressed, and a column of a billion equal values takes
+/// a few bytes, so a small file can declare far more data than it holds.
+/// The reader checks every column's row count against what is left of
+/// `max_rows` before decoding it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadLimits {
+    /// AdcQueue samples and PD status rows together.
+    pub max_rows: usize,
+}
+
+impl ReadLimits {
+    /// About 9 hours at 1000 SPS, some 700 MB once decoded.
+    pub const DEFAULT: Self = Self { max_rows: 1 << 25 };
+}
+
+impl Default for ReadLimits {
+    fn default() -> Self {
+        Self::DEFAULT
     }
 }
 

@@ -196,6 +196,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `slice` and `trim_before` build and cut a capture in memory, and
   `CaptureWriter::write_capture` saves one.
 
+- `Capture::read` refuses files that would expand past `ReadLimits` (about
+  33 million rows by default; `Capture::read_with_limits` sets others) with
+  `CaptureError::TooLarge`, checking every compressed column's row count
+  before decoding it and never decoding past it, so a small crafted file
+  cannot take gigabytes of memory. `km003c-share` reads uploads with a
+  limit of about 4 million rows.
+
 ### Changed
 
 - `km003c-slint` is a member of the main workspace instead of an experiment

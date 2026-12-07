@@ -323,6 +323,14 @@ fn compress<T: pco::data_types::Number>(values: &[T]) -> Result<Bytes, CaptureEr
 }
 
 #[cfg(test)]
+impl<W: Write + Seek> CaptureWriter<W> {
+    /// Write an AdcQueue block as given, for files no meter would produce.
+    pub(super) fn write_adc_message(&mut self, block: &schema::AdcQueueBlock) -> Result<(), CaptureError> {
+        self.write(Kind::Adc, 0, block)
+    }
+}
+
+#[cfg(test)]
 impl CaptureWriter<std::io::Cursor<Vec<u8>>> {
     /// The bytes written so far, as a program that stopped would leave them.
     pub(super) fn into_partial(self) -> Vec<u8> {

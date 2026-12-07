@@ -46,7 +46,7 @@ The checks, in order:
 | 400 | `empty` | empty body |
 | 400 | `invalid_capture` | the body is not a capture `km003c_lib::capture::Capture::read` accepts, or its PD packets do not decode |
 | 400 | `empty_capture` | the capture holds no samples, status blocks or PD events |
-| 400 | `capture_too_long` | the capture runs longer than `--max-duration-secs`, from its first to its last data point |
+| 400 | `capture_too_long` | the capture runs longer than `--max-duration-secs`, from its first to its last data point, or declares more rows than an upload may hold |
 
 On success, `201 Created`:
 
@@ -412,12 +412,13 @@ delete its cache file on the VPS or clear `/var/cache/nginx/km003c-share`.
 
 ## Limits and known gaps
 
-- Captures are parsed in memory. A small file can still decompress to far
-  more data than its size: MCAP chunks are compressed, and AdcQueue columns
-  are pco-compressed. `--max-concurrent-analyses`, the size limit and the
-  rate limit bound the damage, but km003c-lib does not yet cap the decoded
-  size, and a crafted file can make one upload use a lot of memory before
-  the duration check rejects it.
+- Captures are parsed in memory. The AdcQueue and status columns are
+  pco-compressed, so a small file can declare far more rows than its size
+  suggests; MCAP chunks are stored uncompressed, and km003c-lib reads no
+  compressed ones. Uploads are read with `READ_LIMITS` (about 4 million rows,
+  an hour at 1000 SPS): every column's row count is checked against it
+  before the column is decoded, and a file declaring more is refused as
+  `capture_too_long` without being expanded.
 - If the service stops between writing a new file and committing its row,
   the file stays in storage without a row. It is harmless, and nothing
   removes such files yet.

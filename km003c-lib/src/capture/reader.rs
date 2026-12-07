@@ -9,8 +9,8 @@ use prost::Message as _;
 
 use super::schema;
 use super::{
-    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedPayload, CapturedRawResponse, PROFILE, TOPIC_ADC,
-    TOPIC_ADC_SNAPSHOT, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedPayload, CapturedRawResponse, PROFILE,
+    ReadLimits, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueSampleRaw, SampleRate};
 use crate::device_time::DeviceTime;
@@ -23,9 +23,19 @@ impl Capture {
     /// A file without its summary, as left by a writer that never finished,
     /// is read up to its last complete chunk and marked
     /// [`truncated`](Self::truncated). Channels this version does not know
-    /// are skipped.
+    /// are skipped. A file that expands past [`ReadLimits::DEFAULT`] is
+    /// refused with [`CaptureError::TooLarge`].
     pub fn read(bytes: &[u8]) -> Result<Self, CaptureError> {
+        Self::read_with_limits(bytes, ReadLimits::DEFAULT)
+    }
+
+    /// [`Self::read`] with other limits, as for files from strangers.
+    pub fn read_with_limits(bytes: &[u8], limits: ReadLimits) -> Result<Self, CaptureError> {
         let records = ChunkFlattener::new_with_options(bytes, Options::IgnoreEndMagic.into())?;
+        let mut budget = Budget {
+            left: limits.max_rows,
+            limit: limits.max_rows,
+        };
         let mut capture = Self::default();
         let mut topics = HashMap::new();
         let mut metadata = None;
@@ -58,7 +68,7 @@ impl Capture {
                 Record::Message { header, data } => {
                     let time_ms = header.log_time / 1_000_000;
                     let topic = topics.get(&header.channel_id).map(String::as_str);
-                    capture.add_message(topic, time_ms, &data)?;
+                    capture.add_message(topic, time_ms, &data, &mut budget)?;
                 }
                 Record::DataEnd(_) => finished = true,
                 _ => {}
@@ -71,7 +81,13 @@ impl Capture {
         Ok(capture)
     }
 
-    fn add_message(&mut self, topic: Option<&str>, time_ms: u64, data: &[u8]) -> Result<(), CaptureError> {
+    fn add_message(
+        &mut self,
+        topic: Option<&str>,
+        time_ms: u64,
+        data: &[u8],
+        budget: &mut Budget,
+    ) -> Result<(), CaptureError> {
         let decode_error = |what| move |error: prost::DecodeError| CaptureError::corrupt(what, error);
         match topic {
             Some(TOPIC_PD) => {
@@ -83,11 +99,11 @@ impl Capture {
             }
             Some(TOPIC_PD_STATUS) => {
                 let message = schema::PdStatusBlock::decode(data).map_err(decode_error("PD status block"))?;
-                self.pd_statuses.extend(decode_status_block(&message)?);
+                self.pd_statuses.extend(decode_status_block(&message, budget)?);
             }
             Some(TOPIC_ADC) => {
                 let message = schema::AdcQueueBlock::decode(data).map_err(decode_error("AdcQueue block"))?;
-                self.adc_blocks.push(decode_adc_block(&message)?);
+                self.adc_blocks.push(decode_adc_block(&message, budget)?);
             }
             Some(TOPIC_PD_TRACE) => {
                 let message = schema::PdTrace::decode(data).map_err(decode_error("PD trace"))?;
@@ -118,8 +134,26 @@ impl Capture {
     }
 }
 
-fn decode_status_block(block: &schema::PdStatusBlock) -> Result<Vec<PdStatus>, CaptureError> {
-    let count = usize::try_from(block.count).unwrap_or(usize::MAX);
+/// The rows a reader may still decode.
+struct Budget {
+    left: usize,
+    limit: usize,
+}
+
+impl Budget {
+    /// Take `count` rows, before anything is allocated for them.
+    fn take(&mut self, count: u32) -> Result<usize, CaptureError> {
+        let count = usize::try_from(count)
+            .ok()
+            .filter(|&count| count <= self.left)
+            .ok_or(CaptureError::TooLarge { limit: self.limit })?;
+        self.left -= count;
+        Ok(count)
+    }
+}
+
+fn decode_status_block(block: &schema::PdStatusBlock, budget: &mut Budget) -> Result<Vec<PdStatus>, CaptureError> {
+    let count = budget.take(block.count)?;
     let what = "PD status column";
     let times: Vec<u32> = decompress(&block.time_ms, count, what)?;
     let vbus: Vec<u16> = decompress(&block.vbus_mv, count, what)?;
@@ -139,13 +173,13 @@ fn decode_status_block(block: &schema::PdStatusBlock) -> Result<Vec<PdStatus>, C
         .collect())
 }
 
-fn decode_adc_block(block: &schema::AdcQueueBlock) -> Result<CapturedAdcBlock, CaptureError> {
+fn decode_adc_block(block: &schema::AdcQueueBlock, budget: &mut Budget) -> Result<CapturedAdcBlock, CaptureError> {
     let rate = u8::try_from(block.rate_index)
         .ok()
         .filter(|&index| index < 4)
         .map(SampleRate::from_index_bits)
         .ok_or_else(|| CaptureError::corrupt("AdcQueue block", format!("rate index {}", block.rate_index)))?;
-    let count = usize::try_from(block.count).unwrap_or(usize::MAX);
+    let count = budget.take(block.count)?;
     let what = "AdcQueue column";
     let times: Vec<u32> = decompress(&block.time_ms, count, what)?;
     let vbus: Vec<i32> = decompress(&block.vbus_uv, count, what)?;
@@ -168,16 +202,25 @@ fn decode_adc_block(block: &schema::AdcQueueBlock) -> Result<CapturedAdcBlock, C
     Ok(CapturedAdcBlock { rate, samples })
 }
 
-fn decompress<T: pco::data_types::Number>(
+/// Decode a column of exactly `count` values, which the budget has allowed:
+/// pco writes into a buffer of that size and never past it, so a column that
+/// holds more values fails instead of growing.
+fn decompress<T: pco::data_types::Number + Default>(
     column: &Bytes,
     count: usize,
     what: &'static str,
 ) -> Result<Vec<T>, CaptureError> {
-    let values = pco::standalone::simple_decompress(column).map_err(|error| CaptureError::corrupt(what, error))?;
-    if values.len() != count {
+    let mut values = vec![T::default(); count];
+    let progress = pco::standalone::simple_decompress_into(column, &mut values)
+        .map_err(|error| CaptureError::corrupt(what, error))?;
+    if !progress.finished || progress.n_processed != count {
         return Err(CaptureError::corrupt(
             what,
-            format!("{} values for {count} rows", values.len()),
+            if progress.finished {
+                format!("{} values for {count} rows", progress.n_processed)
+            } else {
+                format!("more values than its {count} rows")
+            },
         ));
     }
     Ok(values)

@@ -293,6 +293,7 @@ async fn upload(
             .map_err(|error| {
                 let code = match error {
                     AnalyzeError::Empty => "empty_capture",
+                    AnalyzeError::TooLarge => "capture_too_long",
                     AnalyzeError::Invalid(_) | AnalyzeError::Pd(_) => "invalid_capture",
                 };
                 ApiError::new(StatusCode::BAD_REQUEST, code, error.to_string())

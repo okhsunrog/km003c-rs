@@ -10,7 +10,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use km003c_lib::capture::{Capture, CaptureError};
+use km003c_lib::capture::{Capture, CaptureError, ReadLimits};
 use km003c_lib::pd_log::message_type_name;
 use km003c_lib::pd_vdm::{discover_identity_from_wire, product_type_name, vendor_name};
 use km003c_lib::{PdLogEntry, PdLogKind, Timeline};
@@ -42,6 +42,8 @@ pub enum AnalyzeError {
     Pd(String),
     #[error("the capture holds no samples and no PD data")]
     Empty,
+    #[error("the capture holds more data than an upload may")]
+    TooLarge,
 }
 
 /// A summary of one capture.
@@ -121,9 +123,18 @@ pub struct CapabilitySet {
     pub pdos: Vec<String>,
 }
 
+/// How far an uploaded file may expand when read: about an hour at 1000
+/// SPS, beyond any upload the duration limit lets through, yet small enough
+/// to decode without trouble. A crafted file that declares more is refused
+/// before it is decoded.
+pub const READ_LIMITS: ReadLimits = ReadLimits { max_rows: 4 << 20 };
+
 /// Parse a capture and summarize it.
 pub fn analyze(bytes: &[u8]) -> Result<CaptureSummary, AnalyzeError> {
-    let capture = Capture::read(bytes)?;
+    let capture = Capture::read_with_limits(bytes, READ_LIMITS).map_err(|error| match error {
+        CaptureError::TooLarge { .. } => AnalyzeError::TooLarge,
+        error => AnalyzeError::Invalid(error),
+    })?;
     summarize(&capture)
 }
 
