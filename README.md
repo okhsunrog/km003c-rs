@@ -138,6 +138,8 @@ The Slint monitor runs on desktop and on Android phones with a USB-connected met
 - Pinch or scroll to zoom, double tap to pause, drag to pan through history
 - On desktop, open a `.km003c` capture to inspect voltage, current and PD
   packets on one time axis. Each exchange reads from top to bottom in wire order.
+  Choose **PD packets** to browse the recording. Selecting a packet links its
+  list row and chart marker. Expand rows to compare decoded fields and raw bytes.
 - PD tab with sink detection, CC readings, the negotiated contract, the PD
   message log and the firmware trace
 - Files tab: live recording to Parquet or CSV, and export of the recordings

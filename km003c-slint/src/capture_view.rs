@@ -1,6 +1,7 @@
 //! Offline recording viewer. The file clock drives both the waveform and the packet overlay.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -11,10 +12,10 @@ use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, short_label};
 use km003c_lib::time_view::{TimeView, ZoomFocus};
 use km003c_lib::{Metric, Timeline};
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, CAPACITY, CaptureView, PacketChoice, PacketMark};
+use crate::{App, CAPACITY, CapturePacket, CaptureView, PacketMark};
 
 #[derive(Clone, Copy)]
 struct Frame {
@@ -24,6 +25,7 @@ struct Frame {
 
 struct Document {
     stairs: PacketStairs,
+    packet_indices: Arc<[usize]>,
     full: [f64; 2],
     maxima: [f32; 2],
     // Coarser levels let arbitrarily long captures fit the GPU buffer. Zooming
@@ -79,6 +81,13 @@ impl Document {
         });
         Ok((
             Self {
+                packet_indices: timeline
+                    .pd_entries()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, entry)| filter.keeps(&entry.value))
+                    .map(|(i, _)| i)
+                    .collect(),
                 stairs: PacketStairs::new(timeline, filter),
                 full,
                 maxima,
@@ -131,9 +140,97 @@ fn reduce(frames: &[Frame]) -> Vec<Frame> {
     reduced
 }
 
+// The virtualized list formats only requested rows. Expansion follows packet identity
+// even when the panel closes or switches between a group and the complete recording.
+struct PacketList {
+    doc: Arc<Document>,
+    indices: RefCell<Arc<[usize]>>,
+    expanded: RefCell<HashSet<usize>>,
+    notify: ModelNotify,
+}
+
+impl PacketList {
+    fn new(doc: Document) -> Self {
+        Self {
+            indices: RefCell::new(doc.packet_indices.clone()),
+            doc: Arc::new(doc),
+            expanded: Default::default(),
+            notify: Default::default(),
+        }
+    }
+
+    fn set_indices(&self, indices: Arc<[usize]>) {
+        if !Arc::ptr_eq(&self.indices.borrow(), &indices) {
+            self.indices.replace(indices);
+            self.notify.reset();
+        }
+    }
+
+    fn toggle_detail(&self, index: usize) -> bool {
+        let Ok(row) = self.indices.borrow().binary_search(&index) else {
+            return false;
+        };
+        let mut expanded = self.expanded.borrow_mut();
+        let opening = expanded.insert(index);
+        if !opening {
+            expanded.remove(&index);
+        }
+        drop(expanded);
+        self.notify.row_changed(row);
+        opening
+    }
+}
+
+impl Model for PacketList {
+    type Data = CapturePacket;
+    fn row_count(&self) -> usize {
+        self.indices.borrow().len()
+    }
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let index = *self.indices.borrow().get(row)?;
+        let t = self.doc.stairs.timeline();
+        let packet = &t.pd_entries()[index];
+        Some(CapturePacket {
+            index: index as i32,
+            time: format!("{:.3} s", t.seconds(packet.time_ms)).into(),
+            sop: packet.value.sop.map(|s| s.to_string()).unwrap_or_default().into(),
+            label: short_label(&packet.value).into(),
+            detail: if self.expanded.borrow().contains(&index) {
+                packet_detail(t, index).into()
+            } else {
+                Default::default()
+            },
+        })
+    }
+}
+
+fn packet_detail(timeline: &Timeline, index: usize) -> String {
+    let packet = &timeline.pd_entries()[index];
+    let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
+    lines.extend(packet.value.details.iter().cloned());
+    if !packet.value.details.is_empty() && (!packet.value.raw.is_empty() || !timeline.samples().is_empty()) {
+        lines.push(String::new());
+    }
+    if !packet.value.raw.is_empty() {
+        lines.push(format!("Raw: {}", format_hex(&packet.value.raw)));
+    }
+    if let Some(sample) = timeline.sample_near(packet.time_ms) {
+        lines.push(format!(
+            "At {:.3} s · VBUS {:.3} V · IBUS {:+.3} A",
+            timeline.seconds(sample.time_ms),
+            Metric::Voltage.value(&sample.value),
+            Metric::SignedCurrent.value(&sample.value)
+        ));
+    }
+    lines.join("\n")
+}
+
 #[derive(Default)]
 pub struct Viewer {
-    doc: Option<Arc<Document>>,
+    list: Option<Rc<PacketList>>,
     view: TimeView,
     size: [f32; 2],
     marks: Vec<Group>,
@@ -147,7 +244,9 @@ pub type Shared = Rc<RefCell<Viewer>>;
 
 impl Viewer {
     fn refresh(&mut self, app: &App) {
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = self.list.as_ref().map(|list| &list.doc) else {
+            return;
+        };
         let range = self.view.history.unwrap_or(doc.full);
         let ui = app.global::<CaptureView>();
         let span = range[1] - range[0];
@@ -205,65 +304,66 @@ impl Viewer {
         app.window().request_redraw();
     }
 
-    fn inspect(&mut self, app: &App, index: usize) {
-        let Some(doc) = &self.doc else { return };
-        let timeline = doc.stairs.timeline();
-        let Some(packet) = timeline.pd_entries().get(index) else {
+    fn select(&mut self, app: &App, index: usize, reveal_in_list: bool) {
+        let Some(list) = &self.list else { return };
+        let Ok(row) = list.indices.borrow().binary_search(&index) else {
             return;
         };
-        let mut lines = vec![heading(timeline.seconds(packet.time_ms), &packet.value)];
-        lines.extend(packet.value.details.iter().cloned());
-        if !packet.value.raw.is_empty() {
-            lines.push(format!("Raw: {}", format_hex(&packet.value.raw)));
+        let timeline = list.doc.stairs.timeline();
+        let time = timeline.seconds(timeline.pd_entries()[index].time_ms);
+        if let Some([left, right]) = self.view.history
+            && !(left..=right).contains(&time)
+        {
+            let half = (right - left) / 2.;
+            self.view.history = Some([time - half, time + half]);
+            self.focus = None;
         }
-        if let Some(sample) = timeline.sample_near(packet.time_ms) {
-            lines.push(format!(
-                "At {:.3} s · VBUS {:.3} V · IBUS {:+.3} A",
-                timeline.seconds(sample.time_ms),
-                Metric::Voltage.value(&sample.value),
-                Metric::SignedCurrent.value(&sample.value)
-            ));
-        }
-        let ui = app.global::<CaptureView>();
-        ui.set_members(ModelRc::default());
-        ui.set_detail(lines.join("\n").into());
         self.selected = Some(index);
-        self.group = None;
+        let ui = app.global::<CaptureView>();
+        ui.set_selected_row(row as i32);
+        if reveal_in_list {
+            ui.set_panel_open(true);
+            ui.set_reveal_request(ui.get_reveal_request().wrapping_add(1));
+        }
     }
 
     fn pick(&mut self, app: &App, index: usize) {
-        let Some(group) = self.marks.get(index) else { return };
-        if group.items.len() == 1 {
-            self.inspect(app, group.items[0].first);
+        let (Some(group), Some(list)) = (self.marks.get(index), &self.list) else {
             return;
-        }
-        let timeline = self.doc.as_ref().unwrap().stairs.timeline();
-        let choices: Vec<_> = group
+        };
+        let grouped = group.items.len() > 1;
+        let timeline = list.doc.stairs.timeline();
+        let selected = group
             .items
             .iter()
-            .map(|item| {
-                let packet = &timeline.pd_entries()[item.first];
-                PacketChoice {
-                    index: item.first as i32,
-                    label: format!(
-                        "{:.3} s  {}",
-                        timeline.seconds(packet.time_ms),
-                        short_label(&packet.value)
-                    )
-                    .into(),
-                }
-            })
-            .collect();
-        self.group = Some(group.span);
-        self.selected = None;
-        app.global::<CaptureView>().set_detail("".into());
-        app.global::<CaptureView>()
-            .set_members(ModelRc::new(VecModel::from(choices)));
+            .map(|item| item.first)
+            .find(|&i| timeline.seconds(timeline.pd_entries()[i].time_ms) == group.anchor_time)
+            .unwrap_or(group.items[0].first);
+        list.set_indices(if grouped {
+            group.items.iter().map(|item| item.first).collect()
+        } else {
+            list.doc.packet_indices.clone()
+        });
+        self.group = grouped.then_some(group.span);
+        app.global::<CaptureView>().set_grouped(grouped);
+        self.select(app, selected, true);
+    }
+
+    fn all_packets(&mut self, app: &App) {
+        let Some(list) = &self.list else { return };
+        list.set_indices(list.doc.packet_indices.clone());
+        self.group = None;
+        app.global::<CaptureView>().set_grouped(false);
+        if let Some(index) = self.selected {
+            self.select(app, index, true);
+        }
     }
 
     fn zoom(&mut self, fraction: f32, y: f32, index: i32, factor: f32) {
         static ORIGIN: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
-        let Some(doc) = &self.doc else { return };
+        let Some(doc) = self.list.as_ref().map(|list| &list.doc) else {
+            return;
+        };
         let range = self.view.history.unwrap_or(doc.full);
         let span = range[1] - range[0];
         let pos = fraction * self.size[0];
@@ -280,14 +380,6 @@ impl Viewer {
             f64::from(factor),
             (doc.full[1] - doc.full[0]).max(1.) * 2.,
         );
-    }
-
-    fn dismiss(&mut self, app: &App) {
-        self.selected = None;
-        self.group = None;
-        let ui = app.global::<CaptureView>();
-        ui.set_detail("".into());
-        ui.set_members(ModelRc::default());
     }
 }
 
@@ -337,9 +429,13 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
                 match result {
                     Ok((doc, truncated)) => {
                         let mut v = viewer.borrow_mut();
-                        v.dismiss(&app);
-                        v.view.live();
-                        v.focus = None;
+                        *v = Viewer {
+                            size: v.size,
+                            ..Default::default()
+                        };
+                        ui.set_panel_open(false);
+                        ui.set_selected_row(-1);
+                        ui.set_grouped(false);
                         ui.set_voltage_max(doc.maxima[0]);
                         ui.set_current_max(doc.maxima[1]);
                         ui.set_waveform(Default::default());
@@ -348,7 +444,9 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
                         } else {
                             "".into()
                         });
-                        v.doc = Some(Arc::new(doc));
+                        let list = Rc::new(PacketList::new(doc));
+                        ui.set_packets(ModelRc::from(list.clone()));
+                        v.list = Some(list);
                         ui.set_name(name.into());
                         v.refresh(&app);
                     }
@@ -380,7 +478,7 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
         v.zoom(x, y, mark, factor);
     });
     action!(on_pan, |v, app, fraction| {
-        if let Some(doc) = &v.doc {
+        if let Some(doc) = v.list.as_ref().map(|list| &list.doc) {
             let full = doc.full;
             let range = v.view.history.unwrap_or(full);
             v.view.pan(range, f64::from(fraction), full[0], full[1]);
@@ -397,10 +495,16 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
         v.pick(&app, i as usize);
     });
     action!(on_inspect, |v, app, i| {
-        v.inspect(&app, i as usize);
+        v.select(&app, i as usize, false);
     });
-    action!(on_dismiss, |v, app| {
-        v.dismiss(&app);
+    action!(on_toggle_detail, |v, app, i| {
+        if let Some(list) = &v.list {
+            let opening = list.toggle_detail(i as usize);
+            v.select(&app, i as usize, opening);
+        }
+    });
+    action!(on_all_packets, |v, app| {
+        v.all_packets(&app);
     });
     action!(on_fit, |v, app| {
         v.view.live();
@@ -411,17 +515,20 @@ pub fn install(app: &App, path: Option<PathBuf>, runtime: &tokio::runtime::Handl
             let margin = ((b - a) * 0.2).max(0.002);
             v.view.history = Some([a - margin, b + margin]);
             v.focus = None;
-            v.dismiss(&app);
+            v.all_packets(&app);
         }
     });
     action!(on_close, |v, app| {
         generation.set(generation.get() + 1);
-        v.dismiss(&app);
         *v = Viewer::default();
         let ui = app.global::<CaptureView>();
         ui.set_name("".into());
         ui.set_status("".into());
         ui.set_marks(ModelRc::default());
+        ui.set_packets(ModelRc::default());
+        ui.set_panel_open(false);
+        ui.set_selected_row(-1);
+        ui.set_grouped(false);
         ui.set_waveform(Default::default());
         app.set_tab(0);
     });
@@ -437,7 +544,7 @@ pub struct Waveform {
 
 impl Viewer {
     pub fn render(&self, app: &App, gpu: &slint::GraphicsAPI<'_>, cache: &mut Option<Waveform>) {
-        let Some(doc) = &self.doc else {
+        let Some(doc) = self.list.as_ref().map(|list| &list.doc) else {
             *cache = None;
             return;
         };
@@ -534,6 +641,35 @@ impl Viewer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn expanded_packets_keep_their_identity_between_group_and_full_list() {
+        let path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../km003c-egui/tests/fixtures/negotiation.km003c");
+        let (doc, _) = Document::decode(
+            &path,
+            EntryFilter {
+                good_crc: false,
+                diagnostics: false,
+            },
+        )
+        .unwrap();
+        let list = PacketList::new(doc);
+        assert_eq!(list.row_count(), 7);
+        let ids = list.doc.packet_indices.clone();
+        let (first, last) = (ids[1], ids[6]);
+        list.toggle_detail(first);
+        list.toggle_detail(last);
+        list.set_indices(Arc::from([first, last]));
+        let request = list.row_data(0).unwrap();
+        assert_eq!(request.index as usize, first);
+        assert!(request.detail.contains("RDO:") && request.detail.contains("Raw:") && request.detail.contains("VBUS"));
+        assert!(!list.row_data(1).unwrap().detail.is_empty());
+        list.toggle_detail(first);
+        list.set_indices(ids);
+        assert!(list.row_data(1).unwrap().detail.is_empty());
+        assert!(!list.row_data(6).unwrap().detail.is_empty());
+    }
 
     #[test]
     fn overview_keeps_channel_extrema_at_their_original_times_and_breaks_at_a_gap() {

@@ -1,11 +1,13 @@
-import { Palette, ListView, ScrollView } from "std-widgets.slint";
-import { FilterChip, TextButton, MaterialPalette } from "@material";
+import { Palette, ListView } from "std-widgets.slint";
+import { FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
+
+import { Icons } from "../material/ui/icons/icons.slint";
 
 export struct PacketMark {
     caption: string, row: int, left: float, right: float,
     last-x: float, sender: int, selected: bool,
 }
-export struct PacketChoice { label: string, index: int }
+export struct CapturePacket { index: int, time: string, sop: string, label: string, detail: string }
 
 export global CaptureView {
     in property <string> name;
@@ -13,8 +15,11 @@ export global CaptureView {
     in property <bool> desktop;
     in property <image> waveform;
     in property <[PacketMark]> marks;
-    in property <[PacketChoice]> members;
-    in property <string> detail;
+    in property <[CapturePacket]> packets;
+    in property <int> selected-row: -1;
+    in property <int> reveal-request;
+    in property <bool> grouped;
+    in-out property <bool> panel-open;
     in property <float> cursor: -1;
     in property <[string]> ticks;
     in property <float> voltage-max: 10;
@@ -31,7 +36,8 @@ export global CaptureView {
     callback pick(int);
     callback inspect(int);
     callback fit-group();
-    callback dismiss();
+    callback toggle-detail(int);
+    callback all-packets();
 }
 
 component PlotInput inherits TouchArea {
@@ -69,6 +75,52 @@ component PlotInput inherits TouchArea {
             CaptureView.pan(-e.delta-x / max(1px, root.plot-width));
         }
         return accept;
+    }
+}
+
+component PacketRow inherits Rectangle {
+    in property <CapturePacket> data;
+    in property <bool> selected;
+    width: 100%;
+    height: 34px + (root.data.detail == "" ? 0px : detail.preferred-height + 12px);
+    background: root.selected ? MaterialPalette.secondary_container
+        : hit.has-hover ? MaterialPalette.surface_container_high : MaterialPalette.surface_container_low;
+    border-radius: 4px;
+    accessible-role: list-item;
+    accessible-label: root.data.time + " " + root.data.sop + " " + root.data.label;
+    accessible-item-selected: root.selected;
+    accessible-action-default => { CaptureView.inspect(root.data.index); }
+    if root.selected: Rectangle {
+        x: 0; y: 4px; width: 2px; height: 26px; background: MaterialPalette.primary;
+    }
+    summary := FocusScope {
+        x: 0; y: 0; width: parent.width - 32px; height: 34px;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { CaptureView.inspect(root.data.index); return accept; }
+            return reject;
+        }
+        HorizontalLayout {
+            padding-left: 8px; spacing: 6px;
+            Text { text: root.data.time; min-width: 56px; color: MaterialPalette.on_surface_variant; font-size: 12px; vertical-alignment: center; }
+            Text { text: root.data.sop; color: MaterialPalette.on_surface_variant; font-size: 11px; vertical-alignment: center; }
+            Text {
+                text: root.data.label; color: MaterialPalette.on_surface; font-size: 13px;
+                vertical-alignment: center; min-width: 0px; horizontal-stretch: 1; overflow: elide;
+            }
+        }
+        if self.has-focus: Rectangle { border-width: 1px; border-color: MaterialPalette.primary; border-radius: 4px; }
+        hit := TouchArea { clicked => { summary.focus(); CaptureView.inspect(root.data.index); } }
+    }
+    IconButton {
+        x: parent.width - self.width; y: 1px; width: 32px; height: 32px; inline: true;
+        icon: root.data.detail == "" ? Icons.chevron_forward : Icons.arrow_drop_down;
+        tooltip: root.data.detail == "" ? "Expand packet details" : "Collapse packet details";
+        clicked => { CaptureView.toggle-detail(root.data.index); }
+    }
+    detail := Text {
+        visible: root.data.detail != "";
+        x: 8px; y: 38px; width: max(1px, parent.width - 16px);
+        text: root.data.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
     }
 }
 
@@ -112,19 +164,19 @@ export component CapturePage inherits Rectangle {
                 checked <=> CaptureView.show-packet-guides;
             }
             Rectangle { horizontal-stretch: 1; }
+            FilterChip { text: "PD packets"; checked <=> CaptureView.panel-open; }
             TextButton { text: "Fit"; clicked => { CaptureView.fit(); } }
         }
         stage := Rectangle {
             vertical-stretch: 1;
             min-height: 56px;
-            private property <bool> inspecting: CaptureView.members.length > 0 || CaptureView.detail != "";
-            private property <bool> side: root.width >= 1100px && self.inspecting;
-            private property <length> dock-height: min(self.height * 0.46, 40px + (CaptureView.members.length > 0
-                ? min(112px, CaptureView.members.length * 40px) : min(96px, detail-text.preferred-height + 8px)));
+            private property <bool> side: CaptureView.panel-open && root.width >= 800px;
+            private property <length> panel-width: clamp(self.width * 0.34, 320px, 480px);
+            private property <length> dock-height: self.height * 0.45;
             graph := Rectangle {
                 x: 0; y: 0;
-                width: parent.side ? parent.width - 320px : parent.width;
-                height: parent.inspecting && !parent.side ? max(48px, parent.height - parent.dock-height - 4px) : parent.height;
+                width: parent.side ? parent.width - parent.panel-width - 8px : parent.width;
+                height: CaptureView.panel-open && !parent.side ? parent.height - parent.dock-height - 4px : parent.height;
                 plot := Rectangle {
                     x: 45px; y: 9px;
                     width: max(1px, parent.width - 90px);
@@ -239,39 +291,44 @@ export component CapturePage inherits Rectangle {
                     color: MaterialPalette.on_surface_variant; font-size: 11px;
                 }
             }
-            inspector := VerticalLayout {
-                visible: stage.inspecting;
+            if CaptureView.panel-open: Rectangle {
                 x: stage.side ? graph.width + 8px : 0px;
                 y: stage.side ? 0px : graph.height + 4px;
-                width: stage.side ? stage.width - self.x : stage.width;
+                width: stage.side ? stage.panel-width : stage.width;
                 height: stage.side ? stage.height : stage.dock-height;
-                alignment: start;
-                HorizontalLayout {
-                    height: 36px;
-                    Text {
-                        text: CaptureView.members.length > 0 ? CaptureView.members.length + " packets" : "Packet details";
-                        color: MaterialPalette.on_surface; font-weight: 600; min-width: 0px;
-                        vertical-alignment: center; horizontal-stretch: 1;
+                background: MaterialPalette.surface_container_low;
+                border-radius: 6px;
+                VerticalLayout {
+                    padding: 4px;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        height: 36px;
+                        Text {
+                            text: (CaptureView.grouped ? "Packet group" : "PD packets") + " · " + CaptureView.packets.length;
+                            color: MaterialPalette.on_surface; font-weight: 600;
+                            horizontal-stretch: 1; vertical-alignment: center;
+                        }
+                        IconButton { icon: Icons.close; tooltip: "Close packet list"; clicked => { CaptureView.panel-open = false; } }
                     }
-                    if CaptureView.members.length > 0: TextButton {
-                        text: "Zoom to group"; clicked => { CaptureView.fit-group(); }
+                    if CaptureView.grouped: HorizontalLayout {
+                        height: 34px; alignment: start;
+                        TextButton { text: "All packets"; clicked => { CaptureView.all-packets(); } }
+                        TextButton { text: "Zoom to group"; clicked => { CaptureView.fit-group(); } }
                     }
-                    TextButton { text: "Close"; clicked => { CaptureView.dismiss(); } }
-                }
-                if CaptureView.members.length > 0: ListView {
-                    height: min(parent.height - 36px, CaptureView.members.length * 40px);
-                    for member in CaptureView.members: TextButton {
-                        text: member.label; clicked => { CaptureView.inspect(member.index); }
+                    if CaptureView.packets.length == 0: Text {
+                        text: "No PD packets to display"; color: MaterialPalette.on_surface_variant;
+                        horizontal-alignment: center; vertical-alignment: center;
                     }
-                }
-                details-scroll := ScrollView {
-                    visible: CaptureView.detail != "";
-                    height: CaptureView.detail == "" ? 0px : max(1px, parent.height - 36px);
-                    content-width: self.visible-width;
-                    detail-text := Text {
-                        x: 0; y: 0; width: details-scroll.visible-width;
-                        height: self.preferred-height;
-                        text: CaptureView.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
+                    list := ListView {
+                        vertical-stretch: 1;
+                        horizontal-scrollbar-policy: always-off;
+                        private property <int> reveal-request: CaptureView.reveal-request;
+                        changed reveal-request => { self.ensure-row-visible(CaptureView.selected-row, ScrollBehavior.instant); }
+                        init => { self.ensure-row-visible(CaptureView.selected-row, ScrollBehavior.instant); }
+                        for packet[row] in CaptureView.packets: PacketRow {
+                            data: packet;
+                            selected: row == CaptureView.selected-row;
+                        }
                     }
                 }
             }
