@@ -100,7 +100,7 @@ impl PowerMonitorApp {
         let unix_seconds = km003c_lib::runtime::SystemTime::now()
             .duration_since(km003c_lib::runtime::SystemTime::UNIX_EPOCH)
             .map_or(0, |duration| duration.as_secs());
-        let (extension, label) = if target == SaveTarget::Capture {
+        let (extension, label) = if matches!(target, SaveTarget::Capture | SaveTarget::Selection) {
             capture_recording::capture_file_type()
         } else {
             (self.recording_format.extension(), self.recording_format.label())
@@ -153,6 +153,7 @@ impl PowerMonitorApp {
             SaveTarget::Buffer => self.export_buffer_to(path),
             SaveTarget::Offline => self.export_offline_log_to(path),
             SaveTarget::Capture => self.start_capture_at(path),
+            SaveTarget::Selection => self.save_selection_to(path),
         }
     }
 

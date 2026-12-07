@@ -160,6 +160,8 @@ enum SaveTarget {
     Buffer,
     Offline,
     Capture,
+    /// A range of the shown data, as a new capture
+    Selection,
 }
 
 /// What the live timeline keeps. The sample count matches the GPU plot's
@@ -242,6 +244,12 @@ struct PowerMonitorApp {
     selected_pd: Option<u64>,
     /// Scroll the message list to the selection on the next frame
     scroll_to_selected: bool,
+    /// A time range selected on the charts, in chart seconds
+    range_selection: Option<[f64; 2]>,
+    /// Where a Shift-drag selection started
+    selecting_from: Option<f64>,
+    /// The live responses as a capture, for saving a selected range
+    live_capture: km003c_lib::capture::Capture,
     /// Summary of the last completed recording
     last_recording: Option<RecordingSummary>,
     /// Device-side offline recording catalog
@@ -360,6 +368,9 @@ impl PowerMonitorApp {
             capture_open: None,
             selected_pd: None,
             scroll_to_selected: false,
+            range_selection: None,
+            selecting_from: None,
+            live_capture: km003c_lib::capture::Capture::default(),
             last_recording: None,
             offline_catalog: Vec::new(),
             offline_selected: None,
@@ -509,6 +520,8 @@ impl PowerMonitorApp {
     fn reset_view(&mut self) {
         self.time_view.live();
         self.paused_view = None;
+        self.range_selection = None;
+        self.selecting_from = None;
         self.shared_cursor = None;
         for scale in &mut self.vertical_scales {
             scale.reset();
@@ -534,6 +547,7 @@ impl PowerMonitorApp {
     fn clear_data(&mut self) {
         self.reset_view();
         Arc::make_mut(&mut self.live).clear();
+        self.live_capture = km003c_lib::capture::Capture::default();
         self.selected_pd = None;
         self.last_sample_at = None;
         if let Some(plots) = &self.gpu_plots {
@@ -576,8 +590,13 @@ impl PowerMonitorApp {
             });
         });
         egui::Panel::bottom("status").show(ui, |ui| {
+            let capture_status = if self.capture_status.is_empty() {
+                String::new()
+            } else {
+                format!(" · {}", self.capture_status)
+            };
             ui.small(format!(
-                "{} samples · {} missing · {} discarded · {}",
+                "{} samples · {} missing · {} discarded · {}{capture_status}",
                 self.total_samples, self.dropped_samples, self.discarded_repeats, self.recording_status
             ));
         });

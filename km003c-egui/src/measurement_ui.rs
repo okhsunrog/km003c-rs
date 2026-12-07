@@ -312,7 +312,10 @@ impl PowerMonitorApp {
                     (last - first).max(self.time_window.seconds().unwrap_or(1.0)).max(60.0) * 2.0,
                 );
             }
-            if pressed {
+            if pressed && shift {
+                // Shift-drag selects a range instead of panning.
+                self.selecting_from = Some(range[0] + anchor * (range[1] - range[0]));
+            } else if pressed {
                 self.dragging_plot = true;
                 drag_started = true;
             }
@@ -339,6 +342,23 @@ impl PowerMonitorApp {
         self.shared_cursor = hovered.zip(pointer).map(|(rect, pos)| {
             range[0] + f64::from(pos.x - rect.left()) / f64::from(rect.width()) * (range[1] - range[0])
         });
+        if let Some(from) = self.selecting_from {
+            // The pointer may leave the charts while selecting; keep its time.
+            let to = pointer
+                .zip(self.chart_rects.iter().flatten().next())
+                .map_or(from, |(pos, rect)| {
+                    range[0] + f64::from((pos.x - rect.left()) / rect.width()) * (range[1] - range[0])
+                })
+                .clamp(range[0], range[1]);
+            self.range_selection = Some([from.min(to), from.max(to)]);
+            if !ui.input(|i| i.pointer.primary_down()) {
+                self.selecting_from = None;
+                // A click without a drag clears the selection.
+                if (to - from).abs() < (range[1] - range[0]) * 0.002 {
+                    self.range_selection = None;
+                }
+            }
+        }
         range
     }
 

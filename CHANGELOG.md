@@ -181,6 +181,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Selecting a message highlights its marker and brings it into view;
   clicking a marker selects the message. `CaptureMetadata::new` builds
   metadata without a connected meter.
+- A range selected on the egui charts (Shift-drag) is shaded on every chart,
+  limits the message list to it, and can be zoomed to or saved as a new
+  `.km003c` capture, live or from an opened one. The app keeps the live
+  responses as a capture in memory for this. `Capture::push_frame`,
+  `slice` and `trim_before` build and cut a capture in memory, and
+  `CaptureWriter::write_capture` saves one.
 
 ### Changed
 

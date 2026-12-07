@@ -226,3 +226,56 @@ fn other_files_are_refused() {
     let bytes = other.into_inner().into_inner();
     assert!(matches!(Capture::read(&bytes), Err(CaptureError::NotACapture(_))));
 }
+
+#[test]
+fn a_capture_kept_in_memory_slices_and_saves_like_a_recorded_one() {
+    let frames = [
+        frame(
+            1,
+            &[
+                (Attribute::PdPacket, 0, pd_payload(1_000)),
+                (Attribute::AdcQueue, 3, adc_payload(998, 3)),
+            ],
+        ),
+        frame(
+            2,
+            &[
+                (Attribute::PdPacket, 0, pd_payload(1_004)[..12].to_vec()),
+                (Attribute::AdcQueue, 3, adc_payload(1_001, 3)),
+            ],
+        ),
+        frame(3, &[(Attribute::PdPacket, 0, pd_payload(1_010))]),
+        Bytes::from_static(&[0x41, 0x01]),
+    ];
+    let mut memory = Capture {
+        metadata: metadata(),
+        ..Capture::default()
+    };
+    for frame in &frames {
+        memory.push_frame(frame, SampleRate::Sps1000, false);
+    }
+    // Recorded through the writer, the same frames read back the same.
+    let recorded = Capture::read(&write(&frames, false)).unwrap();
+    assert_eq!(memory.pd_packets, recorded.pd_packets);
+    assert_eq!(memory.pd_statuses, recorded.pd_statuses);
+    assert_eq!(memory.adc_blocks, recorded.adc_blocks);
+    assert_eq!(memory.raw_responses.len(), 1);
+
+    let slice = memory.slice(&(1_000..=1_004));
+    assert_eq!(slice.pd_packets.len(), 1);
+    assert_eq!(slice.pd_statuses.len(), 2);
+    assert_eq!(slice.adc_sample_count(), 4);
+
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &slice.metadata, false).unwrap();
+    writer.write_capture(&slice).unwrap();
+    let saved = Capture::read(&writer.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(saved.metadata, metadata());
+    assert_eq!(saved.pd_packets, slice.pd_packets);
+    assert_eq!(saved.pd_statuses, slice.pd_statuses);
+    assert_eq!(saved.adc_blocks, slice.adc_blocks);
+
+    memory.trim_before(1_002);
+    assert_eq!(memory.pd_statuses.len(), 2);
+    assert_eq!(memory.adc_sample_count(), 2);
+    assert_eq!(memory.pd_packets.len(), 1);
+}

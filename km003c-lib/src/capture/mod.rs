@@ -34,13 +34,17 @@ use std::collections::BTreeMap;
 
 use bytes::Bytes;
 
-use crate::adcqueue::{AdcQueueSample, AdcQueueSampleRaw, SampleRate};
+use crate::adcqueue::{AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
+use crate::constants::PD_STATUS_SIZE;
 use crate::device::DeviceState;
 use crate::device_time::DeviceTime;
 use crate::error::KMError;
 use crate::firmware_version::{FirmwareVersion, ParseContext};
 use crate::measurement::{MeasurementAccumulator, MeasurementSample};
-use crate::pd::{PdEvent, PdEventStream, PdStatus};
+use crate::packet::{Attribute, RawPacket};
+use crate::pd::{PdEvent, PdEventStream, PdStatus, PdStatusRaw};
+use std::ops::RangeInclusive;
+use zerocopy::FromBytes;
 
 pub use writer::CaptureWriter;
 
@@ -303,6 +307,138 @@ impl Capture {
             None => Some((time, time)),
             Some((first, last)) => Some((first.min(time), last.max(time))),
         })
+    }
+}
+
+impl Capture {
+    /// Add a response frame the way a [`CaptureWriter`] stores it, for a
+    /// capture kept in memory, such as the last minutes of a live session.
+    /// Times are the meter's 32-bit clock, not extended.
+    pub fn push_frame(&mut self, frame: &Bytes, rate: SampleRate, keep_raw: bool) {
+        let packet = match RawPacket::try_from(frame.clone()) {
+            Ok(packet) => packet,
+            Err(error) => return self.push_raw(frame, Some(error.to_string())),
+        };
+        let mut problems = Vec::new();
+        if let RawPacket::Data { logical_packets, .. } = packet {
+            for logical in logical_packets {
+                if let Err(problem) = self.push_payload(logical.attribute, logical.payload, rate) {
+                    problems.push(problem);
+                }
+            }
+        }
+        if !problems.is_empty() {
+            self.push_raw(frame, Some(problems.join("; ")));
+        } else if keep_raw {
+            self.push_raw(frame, None);
+        }
+    }
+
+    fn push_payload(&mut self, attribute: Attribute, payload: Bytes, rate: SampleRate) -> Result<(), String> {
+        match attribute {
+            Attribute::PdPacket => {
+                let status = payload
+                    .get(..PD_STATUS_SIZE)
+                    .and_then(|block| PdStatusRaw::read_from_bytes(block).ok())
+                    .ok_or("PdPacket payload is shorter than its status block")?;
+                let time_ms = u64::from(status.timestamp_ms.get());
+                self.pd_statuses.push(PdStatus::from(status));
+                if payload.len() > PD_STATUS_SIZE {
+                    self.pd_packets.push(CapturedPayload { time_ms, payload });
+                }
+            }
+            Attribute::AdcQueue => {
+                let samples = AdcQueueRawData::from_bytes(&payload).map_err(|error| error.to_string())?;
+                match self.adc_blocks.last_mut() {
+                    Some(block) if block.rate == rate => block.samples.extend(samples.samples),
+                    _ => self.adc_blocks.push(CapturedAdcBlock {
+                        rate,
+                        samples: samples.samples,
+                    }),
+                }
+            }
+            Attribute::PdTrace if payload[..] == [0, 0] => {}
+            Attribute::PdTrace => {
+                let time_ms = self.latest_time_ms();
+                self.pd_traces.push(CapturedPayload { time_ms, payload });
+            }
+            Attribute::Adc => {
+                let time_ms = self.latest_time_ms();
+                self.adc_snapshots.push(CapturedPayload { time_ms, payload });
+            }
+            other => return Err(format!("{other:?} is not recorded")),
+        }
+        Ok(())
+    }
+
+    fn push_raw(&mut self, frame: &Bytes, reason: Option<String>) {
+        let time_ms = self.latest_time_ms();
+        self.raw_responses.push(CapturedRawResponse {
+            time_ms,
+            frame: frame.clone(),
+            reason,
+        });
+    }
+
+    /// The latest status or sample time, or zero.
+    fn latest_time_ms(&self) -> u64 {
+        let status = self.pd_statuses.last().map(|status| status.timestamp.as_millis());
+        let sample = self
+            .adc_blocks
+            .last()
+            .and_then(|block| block.samples.last())
+            .map(|sample| sample.timestamp.as_millis());
+        u64::from(status.max(sample).unwrap_or(0))
+    }
+
+    /// The part of the capture between two meter times, inclusive, with the
+    /// same metadata. Status blocks and samples are compared on the meter's
+    /// 32-bit clock, so a range spanning its wrap is not supported.
+    pub fn slice(&self, range: &RangeInclusive<u64>) -> Self {
+        let inside = |time_ms: u64| range.contains(&time_ms);
+        let payloads = |items: &[CapturedPayload]| items.iter().filter(|item| inside(item.time_ms)).cloned().collect();
+        Self {
+            metadata: self.metadata.clone(),
+            pd_packets: payloads(&self.pd_packets),
+            pd_statuses: self
+                .pd_statuses
+                .iter()
+                .filter(|status| inside(u64::from(status.timestamp.as_millis())))
+                .copied()
+                .collect(),
+            adc_blocks: self
+                .adc_blocks
+                .iter()
+                .map(|block| CapturedAdcBlock {
+                    rate: block.rate,
+                    samples: block
+                        .samples
+                        .iter()
+                        .filter(|sample| inside(u64::from(sample.timestamp.as_millis())))
+                        .copied()
+                        .collect(),
+                })
+                .filter(|block| !block.samples.is_empty())
+                .collect(),
+            pd_traces: payloads(&self.pd_traces),
+            adc_snapshots: payloads(&self.adc_snapshots),
+            raw_responses: self
+                .raw_responses
+                .iter()
+                .filter(|raw| inside(raw.time_ms))
+                .cloned()
+                .collect(),
+            truncated: false,
+        }
+    }
+
+    /// Drop everything before `time_ms`, to bound a capture kept in memory.
+    pub fn trim_before(&mut self, time_ms: u64) {
+        if let Some(end) = self.time_range_ms().map(|(_, last)| last)
+            && end >= time_ms
+        {
+            *self = self.slice(&(time_ms..=end));
+        }
     }
 }
 

@@ -9,8 +9,8 @@ use zerocopy::FromBytes;
 
 use super::schema::{self, PROTO};
 use super::{
-    CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_PD, TOPIC_PD_STATUS,
-    TOPIC_PD_TRACE, TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_PD,
+    TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueRawData, AdcQueueSampleRaw, SampleRate};
 use crate::constants::PD_STATUS_SIZE;
@@ -117,6 +117,37 @@ impl<W: Write + Seek> CaptureWriter<W> {
         } else {
             Ok(())
         }
+    }
+
+    /// Write the contents of `capture` (not its metadata), as when saving a
+    /// slice of one.
+    pub fn write_capture(&mut self, capture: &Capture) -> Result<(), CaptureError> {
+        for status in &capture.pd_statuses {
+            self.push_status(PdStatusRaw::from(*status))?;
+        }
+        for packet in &capture.pd_packets {
+            let payload = packet.payload.clone();
+            self.write(Kind::Pd, packet.time_ms, &schema::PdPacket { payload })?;
+        }
+        for block in &capture.adc_blocks {
+            self.push_adc(block.samples.clone(), block.rate)?;
+        }
+        for trace in &capture.pd_traces {
+            let payload = trace.payload.clone();
+            self.write(Kind::PdTrace, trace.time_ms, &schema::PdTrace { payload })?;
+        }
+        for snapshot in &capture.adc_snapshots {
+            let payload = snapshot.payload.clone();
+            self.write(Kind::AdcSnapshot, snapshot.time_ms, &schema::AdcSnapshot { payload })?;
+        }
+        for raw in &capture.raw_responses {
+            let message = schema::RawResponse {
+                frame: raw.frame.clone(),
+                reason: raw.reason.clone().unwrap_or_default(),
+            };
+            self.write(Kind::Raw, raw.time_ms, &message)?;
+        }
+        Ok(())
     }
 
     /// Store one payload; `Ok(Some(reason))` when it could not be stored.

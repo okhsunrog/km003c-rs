@@ -80,7 +80,6 @@ impl PowerMonitorApp {
         let Some(capture) = self.capture.take() else {
             return;
         };
-        let _ = self.session.set_frame_forwarding(false);
         let path = capture.path;
         let frames = capture.frames;
         match capture.writer.finish() {
