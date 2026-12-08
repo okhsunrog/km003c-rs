@@ -21,6 +21,9 @@ pub struct Document {
     pub(super) timeline: Timeline,
     /// The responses behind the timeline, for saving a part of it.
     pub(super) capture: Capture,
+    /// The timeline's epoch the kept responses belong to: after a restart
+    /// of the meter's clock their times would overlap the new ones.
+    pub(super) capture_epoch: u64,
     pub(super) filter: EntryFilter,
     pub(super) stairs: PacketStairs,
     /// The exchanges the PD packets belong to.
@@ -45,6 +48,7 @@ impl Document {
         let mut doc = Self {
             timeline,
             capture: Capture::default(),
+            capture_epoch: 0,
             filter,
             stairs: PacketStairs::default(),
             links: PdLinks::default(),
@@ -85,8 +89,23 @@ impl Document {
     /// Keep a response of the meter, dropping those the timeline no longer
     /// holds samples for.
     pub fn keep_frame(&mut self, frame: &Bytes, rate: SampleRate) {
+        // After the meter's clock restarted, start the responses over: their
+        // times would overlap those from before.
+        if self.timeline.epoch() != self.capture_epoch {
+            let metadata = std::mem::take(&mut self.capture.metadata);
+            self.capture = Capture::default();
+            self.capture.metadata = metadata;
+            self.capture_epoch = self.timeline.epoch();
+        }
         self.capture.push_frame(frame, rate, false);
-        let Some(first_sample) = self.timeline.samples().front().map(|s| s.value.timestamp.as_millis()) else {
+        // The oldest sample shown, in the meter's time; samples from an
+        // earlier epoch leave nothing to trim.
+        let Some(first_sample) = self
+            .timeline
+            .samples()
+            .front()
+            .and_then(|s| self.timeline.device_ms(s.time_ms))
+        else {
             return;
         };
         let first_kept = self
@@ -94,8 +113,8 @@ impl Document {
             .pd_statuses
             .first()
             .map(|status| status.timestamp.as_millis());
-        if first_kept.is_some_and(|first| u64::from(first) + LIVE_CAPTURE_SLACK_MS < u64::from(first_sample)) {
-            self.capture.trim_before(u64::from(first_sample));
+        if first_kept.is_some_and(|first| u64::from(first) + LIVE_CAPTURE_SLACK_MS < first_sample) {
+            self.capture.trim_before(first_sample);
         }
     }
 
@@ -107,7 +126,18 @@ impl Document {
     /// The responses between two times in seconds, as a capture of their own.
     pub(super) fn part(&self, [from, to]: [f64; 2]) -> Capture {
         let t = &self.timeline;
-        let mut part = self.capture.slice(&(t.time_ms_at(from)..=t.time_ms_at(to)));
+        // The responses kept carry the meter's own times, of the current
+        // epoch; a range reaching back before it starts where the epoch does.
+        let start = t.device_ms(t.time_ms_at(from)).unwrap_or(0);
+        let mut part = match t.device_ms(t.time_ms_at(to)) {
+            Some(end) => self.capture.slice(&(start..=end)),
+            // All of it before the current epoch: nothing kept.
+            None => {
+                let mut empty = Capture::default();
+                empty.metadata = self.capture.metadata.clone();
+                empty
+            }
+        };
         part.metadata.note = Some(format!("{from:.3}–{to:.3} s of the original"));
         part
     }

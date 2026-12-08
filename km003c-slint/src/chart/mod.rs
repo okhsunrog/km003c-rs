@@ -62,7 +62,7 @@ const SERIES_LABELS: [&str; N] = ["VBUS", "|IBUS|", "Power", "CC1", "CC2", "D+",
 pub const LIVE_SAMPLES: usize = CAPACITY - CAPACITY / 8;
 
 /// The longest span the view follows the meter with, in seconds.
-const MAX_WINDOW: f64 = 3600.0;
+const MAX_WINDOW: f64 = km003c_lib::Preferences::MAX_TIME_WINDOW_SECONDS;
 
 /// How far the meter's responses kept in memory may reach before its oldest
 /// sample, so trimming them runs now and then rather than on every response.

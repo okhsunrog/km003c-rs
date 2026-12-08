@@ -55,8 +55,29 @@ impl TimeView {
 
     pub fn pan(&mut self, range: [f64; 2], fraction: f64, first: f64, last: f64) {
         let span = range[1] - range[0];
+        // A reversed or non-finite view, as from a bad time window, has no
+        // place to pan to.
+        if !(span.is_finite() && span > 0.0 && fraction.is_finite() && first.is_finite() && last.is_finite()) {
+            return;
+        }
         // Allow a viewport of margin at either end, while keeping history reachable.
         let end = (range[1] + fraction * span).clamp(first, last.max(first) + span);
         self.history = Some([end - span, end]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panning_a_reversed_or_broken_view_does_nothing() {
+        let mut view = TimeView::default();
+        view.pan([10.0, 0.0], 0.5, 0.0, 100.0);
+        view.pan([f64::NAN, 1.0], 0.5, 0.0, 100.0);
+        view.pan([0.0, f64::INFINITY], 0.5, 0.0, 100.0);
+        assert!(view.history.is_none());
+        view.pan([0.0, 10.0], 0.5, 0.0, 100.0);
+        assert_eq!(view.history, Some([5.0, 15.0]));
     }
 }

@@ -78,8 +78,18 @@ pub struct Timeline {
     status_clock: AxisClock,
     pd_clock: AxisClock,
     trace_clock: AxisClock,
-    /// The earliest time added.
+    /// The earliest and the latest time added.
     earliest_ms: Option<u64>,
+    latest_ms: Option<u64>,
+    /// The meter connected again and no event has told yet whether its
+    /// clock restarted while it was away.
+    reconnected: bool,
+    /// What the axis adds to the meter's clock in the current epoch, and
+    /// how many epochs began: one more at every restart of the clock.
+    offset_ms: u64,
+    epoch: u64,
+    /// Where the current epoch begins on the axis.
+    epoch_start_ms: u64,
     /// The time of the first measurement, shown as zero.
     first_sample_ms: Option<u64>,
     samples_added: u64,
@@ -126,7 +136,7 @@ impl Timeline {
         let mut added = Vec::with_capacity(samples.len());
         for &sample in samples {
             if let Some(measurement) = self.accumulator.push(sample, rate) {
-                let time_ms = self.sample_clock.extend(measurement.timestamp);
+                let time_ms = self.extend(Stream::Samples, measurement.timestamp);
                 self.note_time(time_ms);
                 self.first_sample_ms.get_or_insert(time_ms);
                 self.samples.push_back(Timed {
@@ -146,6 +156,73 @@ impl Timeline {
 
     fn note_time(&mut self, time_ms: u64) {
         self.earliest_ms = Some(self.earliest_ms.map_or(time_ms, |earliest| earliest.min(time_ms)));
+        self.latest_ms = Some(self.latest_ms.map_or(time_ms, |latest| latest.max(time_ms)));
+    }
+
+    fn clock(&mut self, stream: Stream) -> &mut AxisClock {
+        match stream {
+            Stream::Samples => &mut self.sample_clock,
+            Stream::Statuses => &mut self.status_clock,
+            Stream::PdEvents => &mut self.pd_clock,
+            Stream::Trace => &mut self.trace_clock,
+        }
+    }
+
+    /// A meter time on the axis, which never runs backwards: the lookups
+    /// by time need every stream sorted. All streams share one offset, so
+    /// a restart seen in one stream moves them all to a new epoch.
+    fn extend(&mut self, stream: Stream, time: DeviceTime) -> u64 {
+        let raw = time.as_millis();
+        // The accumulator has dropped repeated samples already, so any step
+        // back left in their clock is a restart; between the other streams
+        // a smaller step back is jitter.
+        let restart_after = if stream == Stream::Samples {
+            0
+        } else {
+            RESTART_STEP_BACK_MS
+        };
+        let restarted = self.clock(stream).last_raw.is_some_and(|last| {
+            // The first event since the meter connected again tells whether
+            // its clock restarted meanwhile, which a restart within a minute
+            // would not show as a large step back.
+            raw < last && (self.reconnected || last - raw > restart_after)
+        });
+        if self.clock(stream).last_raw.is_some() {
+            self.reconnected = false;
+        }
+        if restarted {
+            // A new epoch, just after the latest time held.
+            let start = self.latest_ms.map_or(0, |latest| latest + 1);
+            self.offset_ms = start.saturating_sub(u64::from(raw));
+            self.epoch += 1;
+            self.epoch_start_ms = start;
+            for clock in [
+                &mut self.sample_clock,
+                &mut self.status_clock,
+                &mut self.pd_clock,
+                &mut self.trace_clock,
+            ] {
+                clock.last_raw = None;
+            }
+        }
+        self.clock(stream).last_raw = Some(raw);
+        self.offset_ms + u64::from(raw)
+    }
+
+    /// How many times the meter's clock restarted, as far as the timeline
+    /// saw; data from before the latest restart has meter times that overlap
+    /// the current ones.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// The meter's own time of a time on the axis, in the current epoch;
+    /// `None` before it began.
+    pub fn device_ms(&self, time_ms: u64) -> Option<u64> {
+        if time_ms < self.epoch_start_ms {
+            return None;
+        }
+        time_ms.checked_sub(self.offset_ms)
     }
 
     /// Start a new continuity run, as after a rate change: the gap before
@@ -157,7 +234,7 @@ impl Timeline {
     /// Add the entries of a firmware trace read.
     pub fn push_trace(&mut self, trace: &PdTrace) {
         for entry in trace.entries() {
-            let time_ms = self.trace_clock.extend(entry.timestamp);
+            let time_ms = self.extend(Stream::Trace, entry.timestamp);
             self.note_time(time_ms);
             self.trace_entries.push_back(Timed { time_ms, value: entry });
             self.trace_entries_added += 1;
@@ -171,7 +248,7 @@ impl Timeline {
     /// Add a PD status block; `now` drives the sink detection.
     pub fn push_status(&mut self, status: PdStatus, now: Instant) {
         self.monitor.observe_status(&status, now);
-        let time_ms = self.status_clock.extend(status.timestamp);
+        let time_ms = self.extend(Stream::Statuses, status.timestamp);
         self.note_time(time_ms);
         self.statuses.push_back(Timed { time_ms, value: status });
         if let Some(capacity) = self.capacity {
@@ -185,7 +262,7 @@ impl Timeline {
     pub fn push_pd_events(&mut self, events: &[PdEvent], now: Instant) -> usize {
         for event in events {
             let entry = self.monitor.observe_event(event, now);
-            let time_ms = self.pd_clock.extend(entry.timestamp);
+            let time_ms = self.extend(Stream::PdEvents, entry.timestamp);
             self.note_time(time_ms);
             self.pd_entries.push_back(Timed { time_ms, value: entry });
         }
@@ -207,6 +284,7 @@ impl Timeline {
     pub fn device_connected(&mut self) {
         self.monitor.device_connected();
         self.accumulator.reset_continuity();
+        self.reconnected = true;
     }
 
     /// The meter went away; the data stays.
@@ -354,26 +432,19 @@ impl Timeline {
     }
 }
 
-/// Extends one stream's 32-bit meter clock into an increasing axis.
+/// The streams of a timeline, each with its own clock.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stream {
+    Samples,
+    Statuses,
+    PdEvents,
+    Trace,
+}
+
+/// The last meter time one stream saw, in the current epoch.
 #[derive(Debug, Clone, Copy, Default)]
 struct AxisClock {
     last_raw: Option<u32>,
-    offset: u64,
-}
-
-impl AxisClock {
-    fn extend(&mut self, time: DeviceTime) -> u64 {
-        let raw = time.as_millis();
-        if let Some(last) = self.last_raw
-            && raw < last
-            && last - raw > RESTART_STEP_BACK_MS
-        {
-            // A restart or the wrap: continue just after the last time.
-            self.offset += u64::from(last - raw) + 1;
-        }
-        self.last_raw = Some(raw);
-        self.offset + u64::from(raw)
-    }
 }
 
 fn trim<T>(items: &mut VecDeque<T>, capacity: usize) {
@@ -465,10 +536,65 @@ mod tests {
 
         let times: Vec<_> = timeline.samples().iter().map(|sample| sample.time_ms).collect();
         assert!(times.windows(2).all(|pair| pair[0] < pair[1]), "{times:?}");
-        // A small step back is a repeat, not a restart.
-        let mut clock = AxisClock::default();
-        assert_eq!(clock.extend(DeviceTime::from_millis(1_000)), 1_000);
-        assert_eq!(clock.extend(DeviceTime::from_millis(990)), 990);
+        // Between the other streams a small step back is jitter, not a restart.
+        let mut timeline = Timeline::default();
+        let now = Instant::now();
+        timeline.push_pd_events(&[message(1_000, "a305"), message(990, "a607")], now);
+        assert_eq!(timeline.pd_entries()[1].time_ms, 990);
+        assert_eq!(timeline.epoch(), 0);
+    }
+
+    fn sorted<T>(items: &VecDeque<Timed<T>>) -> bool {
+        items
+            .iter()
+            .zip(items.iter().skip(1))
+            .all(|(a, b)| a.time_ms <= b.time_ms)
+    }
+
+    #[test]
+    fn a_restart_within_a_minute_starts_a_new_epoch_for_every_stream() {
+        let mut timeline = Timeline::default();
+        let now = Instant::now();
+        timeline.push_samples(&(40_000..40_200).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        timeline.push_pd_events(&[message(40_100, "a305")], now);
+        // The meter restarted and came back after a few seconds.
+        timeline.device_connected();
+        timeline.push_samples(&(3_000..3_200).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        timeline.push_pd_events(&[message(3_050, "a607")], now);
+
+        assert!(sorted(timeline.samples()) && sorted(timeline.pd_entries()));
+        assert_eq!(
+            timeline.samples_in(&(40_000..=40_199)).len(),
+            200,
+            "the first run is still found"
+        );
+        // Both streams continue on the same new epoch, just after 40 199.
+        let restart = timeline.samples()[200].time_ms;
+        assert_eq!(restart, 40_200);
+        assert_eq!(timeline.pd_entries()[1].time_ms, restart + 50);
+        assert_eq!(timeline.epoch(), 1);
+        assert_eq!(timeline.device_ms(restart + 50), Some(3_050));
+        assert_eq!(timeline.device_ms(39_000), None, "before the current epoch");
+    }
+
+    #[test]
+    fn a_reconnect_without_a_restart_keeps_the_axis() {
+        let mut timeline = Timeline::default();
+        timeline.push_samples(&(40_000..40_010).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        timeline.device_connected();
+        timeline.push_samples(&(45_000..45_010).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        assert_eq!(timeline.samples()[10].time_ms, 45_000);
+    }
+
+    #[test]
+    fn samples_never_run_backwards() {
+        // A clock step back the accumulator takes as a restart, without a
+        // reconnect: the axis continues rather than going back.
+        let mut timeline = Timeline::default();
+        timeline.push_samples(&(10_000..10_100).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        timeline.push_samples(&(5_000..5_100).map(sample).collect::<Vec<_>>(), SampleRate::Sps1000);
+        assert!(sorted(timeline.samples()));
+        assert_eq!(timeline.samples_in(&(10_000..=10_099)).len(), 100);
     }
 
     #[test]

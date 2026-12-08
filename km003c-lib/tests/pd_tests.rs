@@ -456,3 +456,30 @@ fn pd_records_share_the_packet_buffer() {
     };
     assert!(range.contains(&raw.as_ptr()), "the record is sliced, not copied");
 }
+
+/// Firmware 2.0.7 logs frames with a bad CRC as ordinary PD records, so a
+/// noisy bus can deliver any bytes. These two once panicked the decoder:
+/// an extended message ending before its extended header, and an EPR_Mode
+/// with an undefined action.
+#[cfg(feature = "usbpd")]
+#[test]
+fn corrupted_pd_frames_are_logged_without_panicking() {
+    use km003c_lib::{DeviceTime, Sop, Timeline};
+    let events: Vec<PdEvent> = [(10, "46e2"), (20, "aa18d6355169"), (30, ""), (40, "46")]
+        .into_iter()
+        .map(|(ms, wire)| PdEvent {
+            timestamp: DeviceTime::from_millis(ms),
+            sent_by_meter: false,
+            data: PdEventData::PdMessage {
+                sop: Sop::Sop,
+                wire_data: hex::decode(wire).unwrap().into(),
+            },
+        })
+        .collect();
+    let mut timeline = Timeline::default();
+    timeline.push_pd_events(&events, km003c_lib::runtime::Instant::now());
+    assert_eq!(timeline.pd_entries().len(), events.len());
+    for entry in timeline.pd_entries() {
+        let _ = entry.value.summary();
+    }
+}

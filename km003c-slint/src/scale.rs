@@ -16,10 +16,6 @@ use slint::platform::WindowEvent;
 
 use crate::{App, AppSettings};
 
-/// The zooms the Settings slider offers, as fractions.
-pub const MIN: f32 = 0.8;
-pub const MAX: f32 = 1.5;
-
 /// How often the window's factor is compared with ours.
 const CHECK: Duration = Duration::from_millis(250);
 
@@ -87,7 +83,12 @@ fn apply(app: &App, scale: &Scale) {
 }
 
 fn clamp(zoom: f32) -> f32 {
-    if zoom.is_finite() { zoom.clamp(MIN, MAX) } else { 1. }
+    let range = km003c_lib::Preferences::UI_SCALE;
+    if zoom.is_finite() {
+        zoom.clamp(*range.start(), *range.end())
+    } else {
+        1.
+    }
 }
 
 fn percent(zoom: f32) -> f32 {

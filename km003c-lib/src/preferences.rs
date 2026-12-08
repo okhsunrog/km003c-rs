@@ -126,10 +126,15 @@ impl Preferences {
     pub fn from_json(json: &[u8]) -> Result<Self, PreferencesError> {
         let stored: serde_json::Value = serde_json::from_slice(json)?;
         let serde_json::Value::Object(fields) = stored else {
-            return Ok(serde_json::from_value(stored)?);
+            return Ok(serde_json::from_value::<Self>(stored)?.sanitized());
         };
         let mut merged = serde_json::to_value(Self::default())?;
         for (key, value) in fields {
+            // Fields this version does not know are left out, rather than
+            // carried into every attempt below.
+            if merged.get(key.as_str()).is_none() {
+                continue;
+            }
             let mut candidate = merged.clone();
             candidate[key.as_str()] = value;
             if serde_json::from_value::<Self>(candidate.clone()).is_ok() {
@@ -138,7 +143,35 @@ impl Preferences {
                 warn!("Ignoring unreadable preference {key:?}");
             }
         }
-        Ok(serde_json::from_value(merged)?)
+        Ok(serde_json::from_value::<Self>(merged)?.sanitized())
+    }
+
+    /// The zoom of the UI the app offers, as a fraction of the system's.
+    pub const UI_SCALE: std::ops::RangeInclusive<f32> = 0.8..=1.5;
+    /// The longest time window the chart follows the meter with, in seconds.
+    pub const MAX_TIME_WINDOW_SECONDS: f64 = 3600.0;
+
+    /// The preferences with every value in its range: a hand-edited or
+    /// corrupted file must not reach the UI as a negative time window or an
+    /// infinite zoom. Values out of range take their defaults or the nearest
+    /// allowed value.
+    pub fn sanitized(mut self) -> Self {
+        let defaults = Self::default();
+        self.time_window_seconds = match self.time_window_seconds {
+            Some(seconds) if seconds.is_finite() && seconds > 0.0 => {
+                Some(seconds.clamp(0.01, Self::MAX_TIME_WINDOW_SECONDS))
+            }
+            Some(_) => defaults.time_window_seconds,
+            None => None,
+        };
+        self.ui_scale = if self.ui_scale.is_finite() {
+            self.ui_scale.clamp(*Self::UI_SCALE.start(), *Self::UI_SCALE.end())
+        } else {
+            defaults.ui_scale
+        };
+        self.y_ranges
+            .retain(|_, [low, high]| low.is_finite() && high.is_finite() && low < high);
+        self
     }
 
     /// The preferences as JSON, as [`Self::save`] writes them.
@@ -222,6 +255,22 @@ mod tests {
             "the older name is still read"
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn values_out_of_range_are_sanitized() {
+        let preferences = Preferences::from_json(
+            br#"{"time_window_seconds": -5, "ui_scale": 40, "y_ranges": {"V": [5, 1], "A": [0, 3]}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            preferences.time_window_seconds,
+            Preferences::default().time_window_seconds
+        );
+        assert_eq!(preferences.ui_scale, 1.5);
+        assert_eq!(preferences.y_ranges.len(), 1, "the reversed range is dropped");
+        let huge = Preferences::from_json(br#"{"time_window_seconds": 1e300}"#).unwrap();
+        assert_eq!(huge.time_window_seconds, Some(Preferences::MAX_TIME_WINDOW_SECONDS));
     }
 
     #[test]

@@ -493,6 +493,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A corrupted PD frame no longer crashes the decoder. Firmware 2.0.7 logs
+  frames with bad CRCs as ordinary records, and an extended message cut
+  before its extended header, or an EPR_Mode with an undefined action,
+  panicked inside usbpd — live, and when opening a capture. Fixed in the
+  usbpd fork: truncated frames are errors, undefined values `Reserved`.
+- The timeline's axis no longer runs backwards when the meter restarts
+  within a minute: the first event after a reconnect that steps back
+  starts a new epoch for every stream, the sample clock treats any step
+  back as a restart, and all streams share one offset. `Timeline::epoch`
+  and `device_ms` give the meter's own time in the current epoch; the app
+  starts its kept responses over at a new epoch, so saving or sharing a
+  live range after a restart no longer mixes the two clocks.
+- `Preferences` keeps every value in its range (`sanitized`): a negative
+  or huge time window, an infinite zoom or a reversed manual axis from a
+  hand-edited file take their defaults or the nearest allowed value, and
+  `TimeView::pan` ignores a reversed or non-finite view instead of
+  panicking. Unknown keys no longer make loading quadratic.
 - The web app drew the chart's lines much darker than the palette: FemtoVG
   shows a texture's bytes without the sRGB decode Skia applies, so the
   linear colours written for Skia came out dark. Under FemtoVG the chart
