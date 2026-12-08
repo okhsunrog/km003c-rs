@@ -57,9 +57,16 @@ export component SettingsPage inherits ScrollView {
                     FilterChip { text: "Hide GoodCRC"; checked <=> AppSettings.pd-hide-good-crc; }
                     FilterChip {
                         text: "Firmware trace";
-                        tooltip: "Also read the Type-C and protocol-engine trace of the KM003C firmware";
                         checked <=> AppSettings.pd-trace-enabled;
                     }
+                }
+                // Said in the open rather than in tooltips, which a touch
+                // screen never shows.
+                MaterialText {
+                    text: "The firmware trace adds the meter's own Type-C and protocol-engine events to the packet list.";
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
                 }
             }
         }
@@ -73,9 +80,14 @@ export component SettingsPage inherits ScrollView {
                     alignment: start;
                     FilterChip {
                         text: "Include the meter's serial";
-                        tooltip: "Store the meter's serial number and UUID in the captures recorded and saved from now on";
                         checked <=> AppSettings.identify-in-captures;
                     }
+                }
+                MaterialText {
+                    text: "Captures recorded and saved from now on store the meter's serial number and UUID. Leave it off for captures you share.";
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
                 }
             }
         }

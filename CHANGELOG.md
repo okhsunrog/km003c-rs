@@ -19,6 +19,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `serial`, `installed_label`, `change_label`, `backup_file_name` and
   `same_meter`, `FirmwareInstallStage` a `Display`, and `FirmwareRelease`
   and `FirmwareMetadata` `notes` (and the release a `label`).
+- A phone layout for the Slint app: a navigation rail on a phone on its
+  side, with the readings on one line; held upright, chips on one scrolling
+  line, the packet list in the chart's place, the sample rate and Reconnect
+  behind ⋮, settings labels above their controls and larger packet rows.
+  Android's back gesture (and Escape on the desktop) steps back through
+  dialogs, the selection, the packet list and an opened capture before
+  leaving the app, and never leaves it during a firmware installation.
+  Dialogs cover the whole window and stay above an on-screen keyboard.
 - The Slint chart's cursor, showing the time and the value of every shown
   series under the pointer; value axes that are stable, fitted to the data
   in view or set by hand by scrolling and dragging them

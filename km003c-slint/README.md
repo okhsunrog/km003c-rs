@@ -10,11 +10,30 @@ in the browser over WebUSB.
   <img alt="The app with a capture open, light theme" src="../assets/km003c-slint-light.png" width="49%">
 </p>
 
-Four tabs: **Chart**, **Files**, **Settings** and **Firmware**. A rail on the
-left holds them in wide windows, a bar at the bottom in narrow ones and a
-row of text tabs in short ones. The header shows the connection, the meter
-and the controls that work from any tab: open a capture, **View**, pause and
-resume, record and reconnect.
+Four tabs: **Chart**, **Files**, **Settings** and **Firmware**. The header
+shows the connection, the meter and the controls that work from any tab:
+open a capture, **View**, pause and resume, record and reconnect.
+
+The layout follows the window, so a phone gets the same app as a desktop:
+
+- Wide windows and phones on their side have a navigation rail on the left;
+  narrower ones a bar at the bottom.
+- Held upright (narrower than 600 px), the chart's chips stay on one line
+  that scrolls sideways, the packet list takes the chart's place instead of
+  sharing it, the sample rate and Reconnect move into the menu behind ⋮,
+  and setting labels go above their controls.
+- On its side (lower than 520 px), the readings shrink to one line, so the
+  chart keeps the height.
+- Android's back gesture closes a dialog, then clears the selection, closes
+  the packet list or an opened capture, then returns to the Chart tab, and
+  only then leaves the app; during a firmware installation it never does.
+  Escape does the same on the desktop, short of changing tabs.
+- Dialogs cover the whole window and move above an on-screen keyboard.
+
+<p align="center">
+  <img alt="The app at phone size, held upright, with a capture open and the cursor" src="../assets/km003c-slint-phone.png" width="30%">
+  <img alt="The app at phone size, on its side, with the navigation rail" src="../assets/km003c-slint-landscape.png" width="64%">
+</p>
 
 ## Chart
 
@@ -118,8 +137,8 @@ While the tab uses the meter, the session does not connect to it. See
 - Keeping the preferences in the browser.
 - Selecting and exporting a part of the data, with formats shared with the
   CLI (to be designed).
-- A phone layout: back gesture handling, a compact chart toolbar, a
-  landscape mode, PD packets in their own pane.
+- Phone layout, still to do: the Android share sheet and the system file
+  picker, and checking the layout on more phones than the Pixel 8 Pro.
 - Low priority: charge and energy on the chart.
 
 ## Desktop

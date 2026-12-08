@@ -128,17 +128,15 @@ export component FilesPage inherits ScrollView {
             }
         }
 
-        ListView {
-            min-height: 120px;
-            vertical-stretch: 1;
-            for row[index] in FilesTab.offline-rows: OfflineRowView {
+        // Rows in the page's own scrolling, as the captures above: a list
+        // scrolling inside it would fight it for the finger.
+        for row[index] in FilesTab.offline-rows: OfflineRowView {
                 entry: row;
                 enabled: !FilesTab.offline-busy && !FilesTab.recording;
                 action: "Open";
                 other-action: "Export";
                 act => { FilesTab.offline-open(index); }
                 other => { FilesTab.offline-export(index); }
-            }
         }
     }
 }

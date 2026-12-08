@@ -127,7 +127,7 @@ pub(super) fn time_ticks(range: [f64; 2], width: f32) -> Vec<(f64, String)> {
         .unwrap_or(86_400.);
     let decimals = (-step.log10().floor()).max(0.) as usize;
     let label = |time: f64| {
-        if step < 15. {
+        if step < 60. {
             return format!("{time:.decimals$} s");
         }
         let sign = if time < 0. { "-" } else { "" };

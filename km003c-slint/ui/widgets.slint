@@ -8,6 +8,15 @@ import {
     TextButton,
 } from "@material";
 
+// The window's size class, set by the App, for pages that lay out
+// differently on a phone.
+export global Layout {
+    // Narrower than a phone in landscape: a phone held upright.
+    in-out property <bool> compact;
+    // Lower than a phone held upright: a phone on its side.
+    in-out property <bool> short;
+}
+
 // Icons the Material library does not ship; see icons/README.md.
 export global AppIcons {
     out property <image> chart: @image-url("icons/show_chart.svg");
@@ -19,6 +28,7 @@ export global AppIcons {
     out property <image> folder: @image-url("icons/folder.svg");
     out property <image> settings: @image-url("icons/settings.svg");
     out property <image> firmware: @image-url("icons/system_update_alt.svg");
+    out property <image> more: @image-url("icons/more_vert.svg");
 }
 
 // Dims its content and swallows its input while disabled, for components such
@@ -81,7 +91,9 @@ export component Readout inherits Surface {
         Text {
             text: root.value;
             font-family: "monospace";
-            font-size: clamp((root.width - 16px) / 5, 14px, 32px);
+            // As large as the box fits, in a monospace font of about 0.6 em
+            // a character.
+            font-size: clamp((root.width - 16px) / (max(5, root.value.character-count) * 0.62), 14px, 34px);
             font-weight: 600;
             color: root.live ? root.accent : MaterialPalette.on_surface_variant;
             overflow: clip;
@@ -96,19 +108,28 @@ export struct InfoRow {
     value: string,
 }
 
-// A setting's name beside its control.
-export component SettingRow inherits HorizontalLayout {
+// A setting's name beside its control, or above it on a phone.
+export component SettingRow inherits VerticalLayout {
     in property <string> label;
-    spacing: 12px;
-    MaterialText {
+    spacing: 4px;
+    if Layout.compact: MaterialText {
         text: root.label;
         style: MaterialTypography.body_medium;
         color: MaterialPalette.on_surface_variant;
-        width: 40%;
-        vertical-alignment: center;
         wrap: word-wrap;
     }
-    @children
+    HorizontalLayout {
+        spacing: 12px;
+        if !Layout.compact: MaterialText {
+            text: root.label;
+            style: MaterialTypography.body_medium;
+            color: MaterialPalette.on_surface_variant;
+            width: 200px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+        @children
+    }
 }
 
 export component InfoRowView inherits HorizontalLayout {
@@ -192,14 +213,18 @@ export component OfflineRowView inherits Rectangle {
     }
 }
 
-// A dialog over the page: a scrim and a card.
+// A dialog over the window: a scrim and a card, kept above an on-screen
+// keyboard.
 export component Dialog inherits Rectangle {
     in property <string> title;
+    // Where an on-screen keyboard starts, from the dialog's top.
+    in property <length> keyboard-top: self.height;
     background: #00000066;
     TouchArea { }
     Rectangle {
         width: min(parent.width - 32px, 520px);
         height: card.preferred-height;
+        y: max(8px, min((parent.height - self.height) / 2, root.keyboard-top - self.height - 8px));
         background: MaterialPalette.surface_container_high;
         border-radius: 16px;
         card := VerticalLayout {

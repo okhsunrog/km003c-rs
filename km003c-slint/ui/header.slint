@@ -1,5 +1,5 @@
 import { Chart, DataColors } from "chart.slint";
-import { AppIcons, Disableable, InfoRowView, OfflineRowView, Readout, SettingRow, Surface } from "widgets.slint";
+import { AppIcons, Disableable, InfoRowView, Layout, OfflineRowView, Readout, SettingRow, Surface } from "widgets.slint";
 import { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
 import { ListView } from "std-widgets.slint";
 import {
@@ -29,14 +29,18 @@ export component MeterHeader inherits HorizontalLayout {
         alignment: center;
         horizontal-stretch: 1;
         MaterialText {
-            text: Meter.status;
+            // On a phone the recording's time leads the status, for room.
+            text: Layout.compact && FilesTab.recording ? "REC " + FilesTab.recording-seconds + " s · " + Meter.status : Meter.status;
             style: MaterialTypography.title_medium;
+            color: Layout.compact && FilesTab.recording ? MaterialPalette.error : MaterialPalette.on_surface;
+            overflow: elide;
         }
 
         MaterialText {
             text: Meter.device;
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
+            overflow: elide;
         }
     }
 
@@ -44,12 +48,12 @@ export component MeterHeader inherits HorizontalLayout {
         icon: AppIcons.folder; tooltip: "Open capture…";
         clicked => { Chart.open(); }
     }
-    TextButton {
+    if !Layout.compact: TextButton {
         text: "View";
         clicked => { root.view-requested(self.absolute-position.x, self.absolute-position.y + self.height); }
     }
 
-    if FilesTab.recording: MaterialText {
+    if FilesTab.recording && !Layout.compact: MaterialText {
         text: "REC " + FilesTab.recording-seconds + " s";
         style: MaterialTypography.label_medium;
         color: MaterialPalette.error;
@@ -80,12 +84,18 @@ export component MeterHeader inherits HorizontalLayout {
         text: "Connect…";
         clicked => { Meter.reconnect(); }
     }
-    IconButton {
+    // On a phone Reconnect and the rest of View are behind one button.
+    if !Layout.compact: IconButton {
         icon: AppIcons.refresh;
         tooltip: Chart.browser ? "Choose a KM003C" : "Reconnect";
         clicked => {
             Meter.reconnect();
         }
+    }
+    if Layout.compact: IconButton {
+        icon: AppIcons.more;
+        tooltip: "View";
+        clicked => { root.view-requested(self.absolute-position.x, self.absolute-position.y + self.height); }
     }
 }
 
@@ -97,7 +107,33 @@ export component MeterReadouts inherits VerticalLayout {
     padding-right: 16px;
     spacing: 6px;
 
-    HorizontalLayout {
+    // A phone on its side keeps the height for the chart: the readings
+    // on one line.
+    if Layout.short: HorizontalLayout {
+        spacing: 16px;
+        for reading in [
+            { text: Meter.voltage-text + " V", color: DataColors.voltage },
+            { text: Meter.current-text + " A", color: DataColors.current },
+            { text: Meter.power-text + " W", color: DataColors.power },
+        ]: Text {
+            text: reading.text;
+            font-family: "monospace";
+            font-size: 20px;
+            font-weight: 600;
+            color: Meter.measurement-live ? reading.color : MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+        }
+        MaterialText {
+            horizontal-stretch: 1;
+            text: Meter.measurement-live ? Meter.pd-summary : (Meter.has-reading ? "Last reading · " + Meter.reading-age : "");
+            style: MaterialTypography.label_medium;
+            color: MaterialPalette.on_surface_variant;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    if !Layout.short: HorizontalLayout {
         spacing: 8px;
         Readout {
             label: "Voltage";
@@ -124,8 +160,8 @@ export component MeterReadouts inherits VerticalLayout {
         }
     }
 
-    // A recording keeps one rate from start to end.
-    if root.tall: Disableable {
+    // A recording keeps one rate from start to end. On a phone it is in View.
+    if root.tall && !Layout.compact: Disableable {
         enabled: !FilesTab.recording;
         SegmentedButton {
             items: [{ text: "2 SPS" }, { text: "10 SPS" }, { text: "50 SPS" }, { text: "1k SPS" }];
@@ -136,7 +172,7 @@ export component MeterReadouts inherits VerticalLayout {
         }
     }
 
-    MaterialText {
+    if !Layout.short: MaterialText {
         text: !Meter.measurement-live
             ? (Meter.has-reading ? "Last reading · " + Meter.reading-age : "Waiting for the first measurement")
             : Meter.pd-summary != "" ? Meter.pd-summary : Meter.quality-text;

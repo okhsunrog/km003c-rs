@@ -100,6 +100,16 @@ packets drawn over it as labels in the order they crossed the wire:
 - Light, dark and system themes; it reconnects on its own when the meter is
   replugged.
 
+The layout follows the window: on a phone the chips scroll on one line, the
+packet list takes the chart's place, and on its side the chart keeps the
+height with a navigation rail. Android's back gesture steps back through
+dialogs, the selection and the packet list before leaving the app.
+
+<p align="center">
+  <img alt="The app at phone size, held upright" src="assets/km003c-slint-phone.png" width="30%">
+  <img alt="The app at phone size, on its side" src="assets/km003c-slint-landscape.png" width="64%">
+</p>
+
 [`km003c-slint/README.md`](km003c-slint/README.md) describes it in full,
 with the web app and the Android build.
 

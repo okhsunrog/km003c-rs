@@ -2,7 +2,7 @@ import { Palette, ListView } from "std-widgets.slint";
 import { FilledButton, FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
 
 import { Icons } from "../material/ui/icons/icons.slint";
-import { Dialog } from "widgets.slint";
+import { Layout } from "widgets.slint";
 
 export enum PacketOrigin { neutral, source, sink, cable }
 
@@ -185,7 +185,9 @@ component PacketRow inherits Rectangle {
     in property <int> position;
     in property <bool> selected;
     width: 100%;
-    height: 34px + (root.data.detail == "" ? 0px : detail.preferred-height + 12px);
+    // Rows a finger can hit on a phone.
+    private property <length> row-height: Layout.compact ? 44px : 34px;
+    height: root.row-height + (root.data.detail == "" ? 0px : detail.preferred-height + 12px);
     background: root.selected ? MaterialPalette.secondary_container
         : hit.has-hover ? MaterialPalette.surface_container_high : MaterialPalette.surface_container_low;
     border-radius: 4px;
@@ -194,10 +196,10 @@ component PacketRow inherits Rectangle {
     accessible-item-selected: root.selected;
     accessible-action-default => { Chart.inspect(root.position); }
     Rectangle {
-        x: 0; y: 4px; width: 2px; height: 26px; background: PacketColors.accent(root.data.origin);
+        x: 0; y: 4px; width: 2px; height: root.row-height - 8px; background: PacketColors.accent(root.data.origin);
     }
     summary := FocusScope {
-        x: 0; y: 0; width: parent.width - 32px; height: 34px;
+        x: 0; y: 0; width: parent.width - root.row-height; height: root.row-height;
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { Chart.inspect(root.position); return accept; }
             return reject;
@@ -215,7 +217,7 @@ component PacketRow inherits Rectangle {
         hit := TouchArea { clicked => { summary.focus(); Chart.inspect(root.position); } }
     }
     IconButton {
-        x: parent.width - self.width; y: 1px; width: 32px; height: 32px; inline: true;
+        x: parent.width - self.width; y: 1px; width: root.row-height - 2px; height: root.row-height - 2px; inline: true;
         icon: root.data.detail == "" ? Icons.chevron_forward : Icons.arrow_drop_down;
         tooltip: root.data.detail == "" ? "Expand packet details" : "Collapse packet details";
         clicked => { Chart.toggle-detail(root.position); }
@@ -225,7 +227,7 @@ component PacketRow inherits Rectangle {
         visible: root.data.detail != "";
         read-only: true;
         single-line: false;
-        x: 8px; y: 38px; width: max(1px, parent.width - 16px);
+        x: 8px; y: root.row-height + 4px; width: max(1px, parent.width - 16px);
         text: root.data.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
     }
 }
@@ -257,15 +259,9 @@ component SeriesChip inherits Rectangle {
 
 export component ChartPage inherits FocusScope {
     in property <bool> gpu-available: true;
-    property <length> axis-width: 45px;
+    // Narrower axes on a phone leave the plot more of its width.
+    property <length> axis-width: Layout.compact ? 42px : 45px;
     init => { root.focus(); }
-    capture-key-pressed(e) => {
-        if e.text == Key.Escape && Chart.selected-row >= 0 {
-            Chart.clear-selection();
-            return accept;
-        }
-        return reject;
-    }
     // Ctrl+C copies the selected packet, when no text has the focus.
     key-pressed(e) => {
         if (e.modifiers.control || e.modifiers.meta) && (e.text == "c" || e.text == "C") && Chart.selected-row >= 0 {
@@ -298,8 +294,12 @@ export component ChartPage inherits FocusScope {
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
             }
-            TextButton { text: "Share…"; clicked => { Chart.share-all(); } }
-            TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
+            TextButton { text: Layout.compact ? "Share" : "Share…"; clicked => { Chart.share-all(); } }
+            if !Layout.compact: TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
+            if Layout.compact: IconButton {
+                icon: Icons.close; tooltip: "Back to the meter";
+                clicked => { Chart.close(); }
+            }
         }
         if Chart.notice != "": Rectangle {
             background: MaterialPalette.secondary_container;
@@ -318,7 +318,35 @@ export component ChartPage inherits FocusScope {
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
-        FlexboxLayout {
+        // On a phone the chips stay on one line that scrolls sideways.
+        if Layout.compact || Layout.short: HorizontalLayout {
+            spacing: 4px;
+            vertical-stretch: 0;
+            Flickable {
+                horizontal-stretch: 1;
+                height: 40px;
+                content-width: max(self.width, chips.preferred-width);
+                chips := HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for label[index] in ["VBUS", "|IBUS|", "Power", "CC1", "CC2", "D+", "D−"]: SeriesChip {
+                        text: label;
+                        accent: DataColors.series[index];
+                        checked: Chart.shown[index];
+                        clicked => { Chart.toggle-series(index); }
+                    }
+                    FilterChip { text: "Select"; checked <=> Chart.selecting; }
+                    FilterChip { text: "Guides"; checked <=> Chart.show-packet-guides; }
+                }
+            }
+            FilterChip { text: "PD"; checked <=> Chart.panel-open; }
+            if Chart.live && !Chart.following: TextButton {
+                text: "Live";
+                clicked => { Chart.follow(); }
+            }
+            TextButton { text: "Fit"; clicked => { Chart.fit(); } }
+        }
+        if !Layout.compact && !Layout.short: FlexboxLayout {
             spacing: 6px;
             alignment: stretch;
             vertical-stretch: 0;
@@ -346,10 +374,16 @@ export component ChartPage inherits FocusScope {
             }
             TextButton { text: "Fit"; clicked => { Chart.fit(); } }
         }
+        // On a phone the selection's span gets a line of its own.
+        if Chart.selection-text != "" && Layout.compact: Text {
+            text: Chart.selection-text;
+            color: MaterialPalette.on_surface;
+            overflow: elide;
+        }
         if Chart.selection-text != "": HorizontalLayout {
             spacing: 4px;
             Text {
-                text: Chart.selection-text;
+                text: Layout.compact ? "" : Chart.selection-text;
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
@@ -368,9 +402,13 @@ export component ChartPage inherits FocusScope {
             vertical-stretch: 1;
             min-height: 56px;
             private property <bool> side: Chart.panel-open && root.width >= 800px;
+            // On a phone the packet list takes the chart's place, as a page of
+            // its own; Back or the PD chip returns to the chart.
+            private property <bool> whole: Chart.panel-open && !self.side && Layout.compact;
             private property <length> panel-width: clamp(self.width * 0.34, 320px, 480px);
-            private property <length> dock-height: self.height * 0.45;
+            private property <length> dock-height: self.whole ? self.height : self.height * 0.45;
             graph := Rectangle {
+                visible: !parent.whole;
                 x: 0; y: 0;
                 width: parent.side ? parent.width - parent.panel-width - 8px : parent.width;
                 height: Chart.panel-open && !parent.side ? parent.height - parent.dock-height - 4px : parent.height;
@@ -563,7 +601,7 @@ export component ChartPage inherits FocusScope {
                         y: plot.y + i * (plot.height - 1px) / 4 - self.height / 2;
                         text: label;
                         horizontal-alignment: a == 0 ? right : left;
-                        color: DataColors.series[axis.series]; font-size: 11px;
+                        color: DataColors.series[axis.series]; font-size: Layout.compact ? 10px : 11px;
                         overflow: elide;
                     }
                 }
@@ -576,7 +614,7 @@ export component ChartPage inherits FocusScope {
             }
             if Chart.panel-open: Rectangle {
                 x: stage.side ? graph.width + 8px : 0px;
-                y: stage.side ? 0px : graph.height + 4px;
+                y: stage.side ? 0px : stage.whole ? 0px : graph.height + 4px;
                 width: stage.side ? stage.panel-width : stage.width;
                 height: stage.side ? stage.height : stage.dock-height;
                 background: MaterialPalette.surface_container_low;
@@ -629,76 +667,6 @@ export component ChartPage inherits FocusScope {
                         }
                     }
                 }
-            }
-        }
-    }
-    if Chart.share-step > 0: Dialog {
-        title: Chart.share-step == 4 ? "Shared" : Chart.share-step == 5 ? "Not shared" : "Share by link";
-        Text {
-            text: Chart.share-text;
-            wrap: word-wrap;
-            color: MaterialPalette.on_surface_variant;
-        }
-        if Chart.share-step == 4: HorizontalLayout {
-            spacing: 8px;
-            Rectangle {
-                height: 40px;
-                border-radius: 8px;
-                background: MaterialPalette.surface_container_highest;
-                link := TextInput {
-                    x: 10px; width: parent.width - 20px;
-                    text: Chart.share-link;
-                    read-only: true;
-                    single-line: true;
-                    vertical-alignment: center;
-                    color: MaterialPalette.on_surface;
-                }
-            }
-            TextButton {
-                text: "Copy";
-                clicked => { link.select-all(); link.copy(); }
-            }
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            TextButton {
-                text: Chart.share-step == 2 || Chart.share-step == 1 ? "Cancel" : "Close";
-                clicked => { Chart.share-close(); }
-            }
-            if Chart.share-step == 2: FilledButton {
-                text: "Upload";
-                clicked => { Chart.share-confirm(); }
-            }
-        }
-    }
-    if Chart.link-dialog: Dialog {
-        title: "Open a shared capture";
-        Text {
-            text: "Paste a link to a shared capture, such as https://pd.okhsunrog.dev/c/…";
-            wrap: word-wrap;
-            color: MaterialPalette.on_surface_variant;
-        }
-        Rectangle {
-            height: 40px;
-            border-radius: 8px;
-            background: MaterialPalette.surface_container_highest;
-            pasted := TextInput {
-                x: 10px; width: parent.width - 20px;
-                single-line: true;
-                vertical-alignment: center;
-                color: MaterialPalette.on_surface;
-                init => { self.focus(); }
-                accepted => { Chart.link-dialog = false; Chart.open-link(self.text); }
-            }
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Chart.link-dialog = false; } }
-            FilledButton {
-                text: "Open";
-                clicked => { Chart.link-dialog = false; Chart.open-link(pasted.text); }
             }
         }
     }

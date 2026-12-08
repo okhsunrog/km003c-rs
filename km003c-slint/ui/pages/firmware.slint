@@ -1,8 +1,6 @@
-import { Dialog, Surface } from "../widgets.slint";
+import { Surface } from "../widgets.slint";
 import { FilesTab, FirmwareTab } from "../state.slint";
 import {
-    CheckBox,
-    CheckState,
     DropDownMenu,
     FilledButton,
     LinearProgressIndicator,
@@ -168,29 +166,4 @@ export component FirmwarePage inherits Rectangle {
         }
     }
 
-    if FirmwareTab.confirm: Dialog {
-        title: "Install firmware?";
-        MaterialText { text: FirmwareTab.change-text; style: MaterialTypography.title_small; }
-        Hint { text: FirmwareTab.meter-text; }
-        Hint {
-            text: "Measuring stops while the firmware is written. Keep the meter connected until the installation is verified.";
-        }
-        if FirmwareTab.backup-possible: HorizontalLayout {
-            spacing: 8px;
-            CheckBox {
-                check_state: FirmwareTab.save-backup ? CheckState.checked : CheckState.unchecked;
-                checked_state_changed(state) => { FirmwareTab.save-backup = state == CheckState.checked; }
-            }
-            Hint {
-                vertical-alignment: center;
-                text: "Save a backup of the installed firmware first. Official releases can be downloaded again.";
-            }
-        }
-        HorizontalLayout {
-            alignment: end;
-            spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { FirmwareTab.confirm = false; } }
-            FilledButton { text: "Install"; clicked => { FirmwareTab.install(); } }
-        }
-    }
 }

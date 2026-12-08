@@ -1,0 +1,125 @@
+// The dialogs, over the whole window: sharing by link, opening a shared
+// link and confirming a firmware installation.
+
+import { Dialog } from "widgets.slint";
+import { Chart } from "chart.slint";
+import { FirmwareTab } from "state.slint";
+import {
+    CheckBox,
+    CheckState,
+    FilledButton,
+    MaterialPalette,
+    MaterialText,
+    MaterialTypography,
+    TextButton,
+} from "@material";
+
+component DialogText inherits MaterialText {
+    style: MaterialTypography.body_medium;
+    color: MaterialPalette.on_surface_variant;
+    wrap: word-wrap;
+}
+
+export component Dialogs inherits Rectangle {
+    // Where an on-screen keyboard starts, from the window's top.
+    in property <length> keyboard-top: self.height;
+
+    if Chart.share-step > 0: Dialog {
+        keyboard-top: root.keyboard-top;
+        title: Chart.share-step == 4 ? "Shared" : Chart.share-step == 5 ? "Not shared" : "Share by link";
+        Text {
+            text: Chart.share-text;
+            wrap: word-wrap;
+            color: MaterialPalette.on_surface_variant;
+        }
+        if Chart.share-step == 4: HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                height: 40px;
+                border-radius: 8px;
+                background: MaterialPalette.surface_container_highest;
+                link := TextInput {
+                    x: 10px; width: parent.width - 20px;
+                    text: Chart.share-link;
+                    read-only: true;
+                    single-line: true;
+                    vertical-alignment: center;
+                    color: MaterialPalette.on_surface;
+                }
+            }
+            TextButton {
+                text: "Copy";
+                clicked => { link.select-all(); link.copy(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton {
+                text: Chart.share-step == 2 || Chart.share-step == 1 ? "Cancel" : "Close";
+                clicked => { Chart.share-close(); }
+            }
+            if Chart.share-step == 2: FilledButton {
+                text: "Upload";
+                clicked => { Chart.share-confirm(); }
+            }
+        }
+    }
+    if Chart.link-dialog: Dialog {
+        keyboard-top: root.keyboard-top;
+        title: "Open a shared capture";
+        Text {
+            text: "Paste a link to a shared capture, such as https://pd.okhsunrog.dev/c/…";
+            wrap: word-wrap;
+            color: MaterialPalette.on_surface_variant;
+        }
+        Rectangle {
+            height: 40px;
+            border-radius: 8px;
+            background: MaterialPalette.surface_container_highest;
+            pasted := TextInput {
+                x: 10px; width: parent.width - 20px;
+                single-line: true;
+                vertical-alignment: center;
+                color: MaterialPalette.on_surface;
+                init => { self.focus(); }
+                accepted => { Chart.link-dialog = false; Chart.open-link(self.text); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Chart.link-dialog = false; } }
+            FilledButton {
+                text: "Open";
+                clicked => { Chart.link-dialog = false; Chart.open-link(pasted.text); }
+            }
+        }
+    }
+    if FirmwareTab.confirm: Dialog {
+        keyboard-top: root.keyboard-top;
+        title: "Install firmware?";
+        MaterialText { text: FirmwareTab.change-text; style: MaterialTypography.title_small; }
+        DialogText { text: FirmwareTab.meter-text; }
+        DialogText {
+            text: "Measuring stops while the firmware is written. Keep the meter connected until the installation is verified.";
+        }
+        if FirmwareTab.backup-possible: HorizontalLayout {
+            spacing: 8px;
+            CheckBox {
+                check_state: FirmwareTab.save-backup ? CheckState.checked : CheckState.unchecked;
+                checked_state_changed(state) => { FirmwareTab.save-backup = state == CheckState.checked; }
+            }
+            DialogText {
+                vertical-alignment: center;
+                text: "Save a backup of the installed firmware first. Official releases can be downloaded again.";
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { FirmwareTab.confirm = false; } }
+            FilledButton { text: "Install"; clicked => { FirmwareTab.install(); } }
+        }
+    }
+}

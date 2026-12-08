@@ -1,7 +1,8 @@
 import { Chart, ChartPage, DataColors } from "chart.slint";
 export { Chart, CursorValue, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { Palette } from "std-widgets.slint";
-import { AppIcons, Disableable } from "widgets.slint";
+import { AppIcons, Disableable, Layout } from "widgets.slint";
+import { Dialogs } from "dialogs.slint";
 import { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
 import { MeterHeader, MeterReadouts } from "header.slint";
 import { FilesPage } from "pages/files.slint";
@@ -36,8 +37,16 @@ export component App inherits MaterialWindow {
     in property <bool> gpu-charts-available: true;
     // 0: chart, 1: files, 2: settings, 3: firmware.
     in-out property <int> tab: 0;
-    private property <bool> wide: root.width >= 1100px;
     private property <bool> tall: root.height >= 520px;
+    // The navigation rail in wide windows and on a phone on its side,
+    // where a bar at the bottom would take height the chart needs.
+    private property <bool> rail: root.width >= 1100px || (!root.tall && root.width >= 560px);
+    init => {
+        Layout.compact = root.width < 600px;
+        Layout.short = !root.tall;
+    }
+    changed width => { Layout.compact = root.width < 600px; }
+    changed tall => { Layout.short = !root.tall; }
 
     // Act on changes made in the pages.
     private property <int> theme: AppSettings.theme-index;
@@ -53,6 +62,8 @@ export component App inherits MaterialWindow {
     private property <bool> identify: AppSettings.identify-in-captures;
     changed identify => { AppSettings.identify-changed(root.identify); }
     changed tab => {
+        // A page that held the focus is gone.
+        if root.tab != 0 { back-scope.focus(); }
         if root.tab == 1 { FilesTab.captures-refresh(); }
         if root.tab == 2 { MeterSettings.refresh(); }
         if root.tab == 3 && FirmwareTab.releases.length == 0 && !FirmwareTab.busy { FirmwareTab.load-catalog(); }
@@ -77,6 +88,37 @@ export component App inherits MaterialWindow {
     private property <length> menu-x;
     private property <length> menu-y;
 
+    // Android's back gesture undoes the last step: a dialog, the selection,
+    // the packet list, an opened capture, then another tab. Unhandled, it
+    // closes the app; during a firmware installation it never does.
+    // Escape on the desktop does the same within the page, without leaving
+    // it (`navigate` off).
+    function go-back(navigate: bool) -> bool {
+        if FirmwareTab.installing { return navigate; }
+        if FirmwareTab.confirm { FirmwareTab.confirm = false; return true; }
+        if Chart.share-step > 0 { Chart.share-close(); return true; }
+        if Chart.link-dialog { Chart.link-dialog = false; return true; }
+        if root.tab != 0 {
+            if navigate { root.tab = 0; }
+            return navigate;
+        }
+        if Chart.selected-row >= 0 { Chart.clear-selection(); return true; }
+        if Chart.selection-text != "" { Chart.clear-range(); return true; }
+        if Chart.panel-open { Chart.panel-open = false; return true; }
+        if Chart.name != "" && navigate { Chart.close(); return true; }
+        return false;
+    }
+
+    // Holds the focus when nothing below it does, so the back gesture
+    // always reaches go-back.
+    back-scope := FocusScope {
+        init => { self.focus(); }
+        capture-key-pressed(e) => {
+            if e.text == Key.Back && root.go-back(true) { return accept; }
+            if e.text == Key.Escape && root.go-back(false) { return accept; }
+            return reject;
+        }
+
     HorizontalLayout {
         x: root.safe-area-insets.left;
         y: root.safe-area-insets.top;
@@ -84,7 +126,7 @@ export component App inherits MaterialWindow {
         // Runs to the bottom edge; a strip below the bottom bar fills the inset.
         height: root.height - root.safe-area-insets.top;
 
-        if root.wide: NavigationRail {
+        if root.rail: NavigationRail {
             width: 88px;
             alignment: start;
             items: [
@@ -127,7 +169,7 @@ export component App inherits MaterialWindow {
                 if root.tab == 3: FirmwarePage { width: parent.width; height: parent.height; }
             }
 
-            if !root.wide && root.tall: NavigationBar {
+            if !root.rail && root.tall: NavigationBar {
                 items: [
                     { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                     { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
@@ -136,7 +178,7 @@ export component App inherits MaterialWindow {
                 ];
                 current_index <=> root.tab;
             }
-            if !root.wide && !root.tall: SecondaryTabBar {
+            if !root.rail && !root.tall: SecondaryTabBar {
                 items: [{ text: "Chart" }, { text: "Files" }, { text: "Settings" }, { text: "Firmware" }];
                 current_index <=> root.tab;
             }
@@ -148,6 +190,14 @@ export component App inherits MaterialWindow {
                 background: MaterialPalette.surface_container;
             }
         }
+    }
+
+
+    Dialogs {
+        width: root.width;
+        height: root.height;
+        keyboard-top: root.virtual-keyboard-size.height > 0 ? root.virtual-keyboard-position.y : root.height;
+    }
     }
 
     view-menu := PopupWindow {
@@ -163,6 +213,10 @@ export component App inherits MaterialWindow {
         view-menu-content := VerticalLayout {
             padding: 12px;
             spacing: 8px;
+            if Layout.compact: TextButton {
+                text: Chart.browser ? "Choose a KM003C" : "Reconnect";
+                clicked => { Meter.reconnect(); }
+            }
             TextButton {
                 text: "Open a shared link…";
                 clicked => { Chart.link-dialog = true; }
@@ -186,11 +240,11 @@ export component App inherits MaterialWindow {
                 color: MaterialPalette.on_surface_variant;
                 wrap: word-wrap;
             }
-            if !root.tall: MaterialText {
+            if !root.tall || Layout.compact: MaterialText {
                 text: "Sample rate";
                 style: MaterialTypography.title_medium;
             }
-            if !root.tall: Disableable {
+            if !root.tall || Layout.compact: Disableable {
                 enabled: !FilesTab.recording;
                 SegmentedButton {
                     items: [{ text: "2" }, { text: "10" }, { text: "50" }, { text: "1k" }];
