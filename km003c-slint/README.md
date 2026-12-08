@@ -130,6 +130,13 @@ orientation, written to the meter as they change. Settings are remembered
 between runs in the platform's config directory, and in localStorage in the
 browser.
 
+The **About** tile at the bottom names the build (version, commit and its
+date), the platform, what draws the interface and the chart — the wgpu
+backend and the GPU among them — the Slint revision and the share service,
+with links to the repository, its issues and the protocol research, the
+license and the "Made with Slint" badge. **Copy information** copies all of
+it, with the connected meter, for a bug report.
+
 ## Firmware
 
 The **Firmware** tab installs a newer firmware, an older one, or the same

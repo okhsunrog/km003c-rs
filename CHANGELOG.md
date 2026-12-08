@@ -34,6 +34,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
+- An About tile on the Slint app's Settings tab: version, commit and its
+  date, platform, the interface and chart renderers with the wgpu backend
+  and GPU, the Slint revision and the share service, links, the license and
+  the "Made with Slint" attribution, and a button that copies it all with
+  the connected meter for a bug report.
 - The packet list shows who sent each message to whom and joins the
   messages of an exchange with a bracket, each answer with its delay and a
   note where an answer never came; selecting a packet highlights its

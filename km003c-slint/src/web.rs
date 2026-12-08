@@ -485,6 +485,7 @@ pub fn start() -> Result<(), JsValue> {
     ui.set_desktop(true);
     let preferences = stored_preferences();
     crate::preferences::apply(&app, &preferences);
+    crate::about::install(&app, &SHARE_SERVER.with_borrow(Clone::clone));
     let live = Timeline::live(TimelineCapacity {
         samples: chart::LIVE_SAMPLES,
         ..TimelineCapacity::default()
@@ -614,7 +615,13 @@ pub fn set_webusb(available: bool) {
 #[wasm_bindgen]
 pub fn set_share_server(server: &str) {
     if server.starts_with("http://") || server.starts_with("https://") {
-        SHARE_SERVER.with_borrow_mut(|current| *current = server.trim_end_matches('/').to_string());
+        let server = server.trim_end_matches('/').to_string();
+        APP.with(|slot| {
+            if let Some((app, _)) = slot.borrow().as_ref() {
+                crate::about::set_sharing(app, &server);
+            }
+        });
+        SHARE_SERVER.with_borrow_mut(|current| *current = server);
     }
 }
 

@@ -1,6 +1,6 @@
 import { Chart, DataColors } from "../chart.slint";
 import { AppIcons, Disableable, InfoRowView, OfflineRowView, Readout, SettingRow, Surface } from "../widgets.slint";
-import { AppSettings, FilesTab, Meter, MeterSettings } from "../state.slint";
+import { About, AppSettings, FilesTab, Meter, MeterSettings } from "../state.slint";
 import { ListView } from "std-widgets.slint";
 import {
     FilledButton,
@@ -13,11 +13,31 @@ import {
     SegmentedButton,
     Slider,
     TextButton,
+    TonalButton,
 } from "@material";
 
 // The app's settings, what the meter tells about itself, and the meter's
 // settings.
 export component SettingsPage inherits ScrollView {
+    property <string> about-status;
+    // Copies through a text input, the clipboard Slint offers.
+    clipboard := TextInput { visible: false; width: 0px; height: 0px; }
+    function copy(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
+    }
+    // A link opens in the browser; where neither Slint nor the app can open
+    // one, it is copied instead.
+    function open(url: string) {
+        if Platform.open-url(url) || About.open-url(url) {
+            root.about-status = "";
+        } else {
+            root.copy(url);
+            root.about-status = "Copied the link: " + url;
+        }
+    }
     horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
     content-width: self.visible-width;
     content-height: max(self.visible-height, settings-page.min-height);
@@ -221,6 +241,81 @@ export component SettingsPage inherits ScrollView {
                     }
                 }
                 for row in MeterSettings.rows: InfoRowView { entry: row; }
+            }
+        }
+
+        Surface {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Image {
+                        source: @image-url("../../../assets/km003c-logo.svg");
+                        width: 40px; height: 40px;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        MaterialText { text: "About"; style: MaterialTypography.title_medium; }
+                        MaterialText {
+                            text: "km003c-rs: an app for the ChargerLAB POWER-Z KM003C";
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+                for row in About.rows: InfoRowView { entry: row; }
+                FlexboxLayout {
+                    spacing: 4px;
+                    for link in [
+                        { text: "GitHub", url: "https://github.com/okhsunrog/km003c-rs" },
+                        { text: "Report a problem", url: "https://github.com/okhsunrog/km003c-rs/issues" },
+                        { text: "Protocol research", url: "https://github.com/okhsunrog/km003c-protocol-research" },
+                    ]: TextButton {
+                        text: link.text;
+                        clicked => { root.open(link.url); }
+                    }
+                }
+                MaterialText {
+                    text: "Licensed under MIT or Apache-2.0, at your option.";
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    alignment: space-between;
+                    // The royalty-free license's attribution, in the theme's
+                    // variant of the badge.
+                    TouchArea {
+                        width: badge.width;
+                        height: 40px;
+                        mouse-cursor: pointer;
+                        clicked => { root.open("https://slint.dev"); }
+                        badge := Image {
+                            x: 0;
+                            height: 40px;
+                            width: self.height * self.source.width / max(1, self.source.height);
+                            source: MaterialPalette.surface.to-hsv().value < 0.5
+                                ? @image-url("../icons/made-with-slint-dark.svg")
+                                : @image-url("../icons/made-with-slint-light.svg");
+                        }
+                    }
+                    TonalButton {
+                        text: "Copy information";
+                        clicked => {
+                            root.copy(About.info-text());
+                            root.about-status = "Copied: version, platform, graphics and the meter, for a bug report.";
+                        }
+                    }
+                }
+                if root.about-status != "": MaterialText {
+                    text: root.about-status;
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
             }
         }
     }

@@ -132,3 +132,12 @@ export global FirmwareTab {
     callback check();
     callback install();
 }
+
+// The About tile: this build and what it draws with.
+export global About {
+    in property <[InfoRow]> rows;
+    // Everything in the tile, and the meter, as text for a bug report.
+    pure callback info-text() -> string;
+    // Open a link where Slint cannot, as on Android; false if it cannot either.
+    callback open-url(string) -> bool;
+}

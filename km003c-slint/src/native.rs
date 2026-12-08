@@ -78,6 +78,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.set_gpu_charts_available(!headless);
     customize(&app);
     crate::preferences::apply(&app, &preferences);
+    crate::about::install(&app, &crate::share::server());
     let _scale = crate::scale::install(&app, preferences.ui_scale);
     app.global::<FilesTab>()
         .set_recordings_dir(dirs.recordings.display().to_string().into());

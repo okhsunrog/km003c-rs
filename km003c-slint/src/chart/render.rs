@@ -32,6 +32,10 @@ impl State {
         let slint::GraphicsAPI::WGPU31 { device, queue, .. } = gpu else {
             return;
         };
+        if !crate::about::gpu_noted() {
+            let info = device.adapter_info();
+            crate::about::note_gpu(app, &format!("{:?}", info.backend), &info.name);
+        }
         let doc = doc_rc.borrow();
         let range = self.range(&doc, f64::from(ui.get_time_window()));
         let picked = doc.levels.pick(range);

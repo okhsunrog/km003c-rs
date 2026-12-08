@@ -9,6 +9,7 @@
 
 slint::include_modules!();
 
+mod about;
 mod chart;
 mod firmware;
 mod live;

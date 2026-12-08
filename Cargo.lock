@@ -3774,6 +3774,7 @@ dependencies = [
  "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
+ "webbrowser",
 ]
 
 [[package]]
