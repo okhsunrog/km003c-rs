@@ -38,6 +38,9 @@ pub enum KMError {
     #[error("USB device not found. Is the POWER-Z KM003C connected?")]
     DeviceNotFound,
 
+    #[error("{0} KM003C meters are attached; choose one by its USB serial number")]
+    SeveralDevices(usize),
+
     #[error("USB error: {0}")]
     Usb(#[from] nusb::Error),
 

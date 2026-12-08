@@ -19,10 +19,17 @@ pub const ENDPOINT_IN_HID: u8 = 0x85;
 
 /// Find one attached KM003C matching `selector`.
 pub(super) async fn find_device(selector: &DeviceSelector) -> Result<nusb::DeviceInfo, KMError> {
-    nusb::list_devices()
+    let mut matching = nusb::list_devices()
         .await?
-        .find(|device| device.vendor_id() == VID && device.product_id() == PID && selector.matches(device))
-        .ok_or(KMError::DeviceNotFound)
+        .filter(|device| device.vendor_id() == VID && device.product_id() == PID && selector.matches(device));
+    let device = matching.next().ok_or(KMError::DeviceNotFound)?;
+    if *selector == DeviceSelector::Only {
+        let others = matching.count();
+        if others > 0 {
+            return Err(KMError::SeveralDevices(others + 1));
+        }
+    }
+    Ok(device)
 }
 
 /// Transfer type for USB communication
@@ -81,6 +88,9 @@ pub enum DeviceSelector {
     /// Open the first KM003C the OS reports.
     #[default]
     First,
+    /// Open the KM003C attached, refusing to guess when there are several:
+    /// for writes and commands a user runs at one meter in particular.
+    Only,
     /// Open the KM003C with this USB serial number string.
     SerialNumber(String),
     /// Open the KM003C at this bus and device address (unavailable on WebUSB/Android).
@@ -96,7 +106,7 @@ pub enum DeviceSelector {
 impl DeviceSelector {
     pub(crate) fn matches(&self, device: &nusb::DeviceInfo) -> bool {
         match self {
-            Self::First => true,
+            Self::First | Self::Only => true,
             Self::SerialNumber(serial) => device.serial_number() == Some(serial.as_str()),
             #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
             Self::BusAddress { bus_id, device_address } => {
@@ -113,6 +123,7 @@ impl DeviceSelector {
     pub(super) fn describe(&self) -> String {
         match self {
             Self::First => "the first attached KM003C".to_string(),
+            Self::Only => "the attached KM003C".to_string(),
             Self::SerialNumber(serial) => format!("KM003C with serial {serial}"),
             Self::BusAddress { bus_id, device_address } => format!("KM003C at bus {bus_id} address {device_address}"),
             Self::PortPath { bus_id, port_chain } => format!("KM003C at bus {bus_id} port {port_chain:?}"),

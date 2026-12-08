@@ -493,6 +493,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- From the reviews of the app and the CLI:
+  - "Clear the meter's data" could leave the old waveform in the GPU buffer
+    for minutes: the buffer now knows which document its frames came from.
+  - A share reply that came after the dialog was closed, or replaced by
+    another share, reopened it or described the wrong bytes.
+  - The interface size and the meter's brightness set with the keyboard or
+    an assistive technology were not applied: the slider fires `released`.
+  - Two captures saved within one second replaced each other.
+  - Axis labels were rebuilt on every refresh.
+  - `km003c` commands picked the first meter when several were attached;
+    they need `--serial` then (`DeviceSelector::Only`,
+    `KMError::SeveralDevices`).
+  - `firmware update --backup` said nothing when the meter was in DFU and
+    no backup could be read, and found an existing backup path only after
+    reading the application twice; a failed install ends its progress line.
+  - `capture export --format csv -o x.parquet` wrote CSV into the .parquet
+    file; `logs download` wrote an unknown extension as CSV and replaced
+    existing files.
+  - `capture record` left an empty file when starting failed, printed
+    "Saved" after a failure, ignored `--rate` with `--no-adc`, and refused a
+    trace-only recording; `settings set` took any delay until it reached the
+    meter; `logs list` stopped at one unreadable entry.
 - A corrupted PD frame no longer crashes the decoder. Firmware 2.0.7 logs
   frames with bad CRCs as ordinary records, and an extended message cut
   before its extended header, or an EPR_Mode with an undefined action,

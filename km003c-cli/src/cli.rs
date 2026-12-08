@@ -54,10 +54,12 @@ impl ConnectionOptions {
         } else {
             config
         };
-        match &self.serial {
-            Some(serial) => config.select(DeviceSelector::SerialNumber(serial.clone())),
-            None => config,
-        }
+        // Without --serial, a command goes to the only meter attached and
+        // refuses to guess between several: `settings set` writes.
+        config.select(match &self.serial {
+            Some(serial) => DeviceSelector::SerialNumber(serial.clone()),
+            None => DeviceSelector::Only,
+        })
     }
 }
 
@@ -134,6 +136,13 @@ impl Cli {
                 ErrorKind::ArgumentConflict,
                 "--interface hid is supported only for `adc read`; use --interface vendor for this command",
             ));
+        }
+        if let Command::Capture {
+            command: capture::Command::Record(args),
+        } = &self.command
+        {
+            args.check()
+                .map_err(|error| Self::command().error(ErrorKind::ArgumentConflict, error.to_string()))?;
         }
         if let Command::Logs {
             command: logs::Command::Download(args),

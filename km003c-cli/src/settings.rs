@@ -24,10 +24,10 @@ pub struct SetArgs {
     #[arg(long, value_parser = clap::value_parser!(u8).range(10..=100))]
     brightness: Option<u8>,
     /// Seconds before the screen dims: 15, 30 or 60, or 0 for never.
-    #[arg(long)]
+    #[arg(long, value_parser = delay_parser(km003c_lib::DIM_DELAYS))]
     dim_after: Option<u16>,
     /// Seconds before the screen saver starts: 30, 60 or 120, or 0 for never.
-    #[arg(long)]
+    #[arg(long, value_parser = delay_parser(km003c_lib::SCREEN_SAVER_DELAYS))]
     screen_saver_after: Option<u16>,
     /// Colour theme of the meter's screen.
     #[arg(long, value_enum)]
@@ -108,4 +108,19 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
         Command::Set(args) => print(&device.write_settings(&args.changes()).await?),
     }
     Ok(())
+}
+
+/// A parser taking only the delays the meter's menu offers, so a wrong
+/// value is refused before connecting; 0 is "never".
+fn delay_parser(delays: [Option<u16>; 4]) -> impl Fn(&str) -> std::result::Result<u16, String> + Clone {
+    move |text| {
+        let seconds: u16 = text.parse().map_err(|_| format!("{text} is not a number of seconds"))?;
+        let offered = |value: u16| delays.contains(&(value != 0).then_some(value));
+        if offered(seconds) {
+            Ok(seconds)
+        } else {
+            let choices: Vec<String> = delays.iter().map(|d| d.unwrap_or(0).to_string()).collect();
+            Err(format!("the meter offers {} seconds", choices.join(", ")))
+        }
+    }
 }

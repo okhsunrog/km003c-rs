@@ -131,17 +131,17 @@ impl Files {
     }
 
     fn start_capture(&mut self, device: &DeviceState, identify: bool) -> FilesUpdate {
-        let path = self.dirs.recordings.join(capture_file_name("km003c-live"));
-        let started = File::create(&path).map_err(|error| error.to_string()).and_then(|file| {
+        let started = create_capture_file(&self.dirs.recordings, "km003c-live").and_then(|(path, file)| {
             CaptureWriter::new(
                 BufWriter::new(file),
                 &CaptureMetadata::from_device(device, identify),
                 false,
             )
+            .map(|writer| (path, writer))
             .map_err(|error| error.to_string())
         });
         match started {
-            Ok(writer) => {
+            Ok((path, writer)) => {
                 let status = format!("Recording to {}", display_name(&path));
                 self.capture = Some(CaptureRecording {
                     writer,
@@ -419,7 +419,8 @@ fn file_name(stem: &str, format: RecordingFormat) -> String {
     format!("{stem}-{}.{}", unix_seconds(), format.extension())
 }
 
-/// A new capture's file name, unique to the second.
+/// A name to offer in the save dialog, unique to the second.
+#[cfg(not(target_os = "android"))]
 pub fn capture_file_name(stem: &str) -> String {
     format!("{stem}-{}.{CAPTURE_EXTENSION}", unix_seconds())
 }
@@ -431,11 +432,40 @@ fn unix_seconds() -> u64 {
 }
 
 /// Write `capture` to a new file at `path`.
+/// A new capture file in `dir`, named after `stem` and the time. A second
+/// file within the same second gets a numbered name rather than replacing
+/// the first.
+pub fn create_capture_file(dir: &Path, stem: &str) -> Result<(PathBuf, File), String> {
+    std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
+    let seconds = unix_seconds();
+    for n in 1..1000 {
+        let name = if n == 1 {
+            format!("{stem}-{seconds}.{CAPTURE_EXTENSION}")
+        } else {
+            format!("{stem}-{seconds}-{n}.{CAPTURE_EXTENSION}")
+        };
+        let path = dir.join(name);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(file) => return Ok((path, file)),
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err(format!("too many captures named {stem}-{seconds}"))
+}
+
+/// Write `capture` to the file the user chose, replacing it: the save
+/// dialog asked before.
+#[cfg_attr(target_os = "android", allow(dead_code))]
 pub fn write_capture(path: &Path, capture: &Capture) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
     }
-    let file = File::create(path).map_err(|error| error.to_string())?;
+    write_capture_file(File::create(path).map_err(|error| error.to_string())?, capture)
+}
+
+/// Write `capture` to an open file and flush it to disk.
+pub fn write_capture_file(file: File, capture: &Capture) -> Result<(), String> {
     let mut writer =
         CaptureWriter::new(BufWriter::new(file), &capture.metadata, false).map_err(|error| error.to_string())?;
     writer.write_capture(capture).map_err(|error| error.to_string())?;
@@ -555,5 +585,16 @@ mod tests {
         assert!(files.recorder.is_none());
         assert_eq!(update.recording, None);
         assert_eq!(update.status.as_deref(), Some("Connect the KM003C before recording"));
+    }
+
+    #[test]
+    fn captures_within_one_second_get_their_own_files() {
+        let dir = std::env::temp_dir().join(format!("km003c-slint-captures-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (first, _) = create_capture_file(&dir, "km003c-part").unwrap();
+        let (second, _) = create_capture_file(&dir, "km003c-part").unwrap();
+        assert_ne!(first, second);
+        assert!(first.exists() && second.exists());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

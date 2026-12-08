@@ -43,7 +43,7 @@ pub struct RecordArgs {
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(1..))]
     pub duration: Option<u64>,
     /// AdcQueue samples per second.
-    #[arg(long, value_enum, default_value = "1000")]
+    #[arg(long, value_enum, default_value = "1000", conflicts_with = "no_adc")]
     pub rate: RateArg,
     /// Leave out AdcQueue samples.
     #[arg(long)]
@@ -104,10 +104,23 @@ pub fn run_offline(command: Command) -> Result {
     }
 }
 
-pub async fn record(device: &mut KM003C, args: RecordArgs) -> Result {
-    if args.no_adc && args.no_pd {
-        return Err("nothing to record: both --no-adc and --no-pd were given".into());
+impl RecordArgs {
+    /// Checks that need no meter, made before touching USB.
+    pub fn check(&self) -> Result<()> {
+        if self.no_adc && self.no_pd && !self.trace {
+            return Err("nothing to record: --no-adc and --no-pd leave only --trace, which was not given".into());
+        }
+        if let Some(path) = &self.output
+            && path.exists()
+        {
+            return Err(format!("{} exists; not overwriting it", path.display()).into());
+        }
+        Ok(())
     }
+}
+
+pub async fn record(device: &mut KM003C, args: RecordArgs) -> Result {
+    args.check()?;
     let state = device.state().ok_or("recording needs the vendor interface")?.clone();
     if !args.no_adc && !device.adcqueue_enabled() {
         return Err("AdcQueue is not enabled; authentication failed".into());
@@ -126,8 +139,9 @@ pub async fn record(device: &mut KM003C, args: RecordArgs) -> Result {
             metadata.started_unix_ms / 1000
         ))
     });
-    let file = BufWriter::new(File::create_new(&path)?);
-    let mut writer = CaptureWriter::new(file, &metadata, args.raw)?;
+    if path.exists() {
+        return Err(format!("{} exists; not overwriting it", path.display()).into());
+    }
 
     let mut mask = AttributeSet::empty();
     if !args.no_pd {
@@ -146,6 +160,23 @@ pub async fn record(device: &mut KM003C, args: RecordArgs) -> Result {
     if args.trace {
         mask = mask.with(Attribute::PdTrace);
     }
+    // The file exists only once the streams run: a failed start leaves no
+    // empty capture behind to block the next attempt under the same name.
+    let opened = File::create_new(&path)
+        .map_err(Box::<dyn std::error::Error>::from)
+        .and_then(|file| Ok(CaptureWriter::new(BufWriter::new(file), &metadata, args.raw)?));
+    let mut writer = match opened {
+        Ok(writer) => writer,
+        Err(error) => {
+            if !args.no_adc {
+                let _ = device.stop_graph_mode().await;
+            }
+            if !args.no_pd {
+                let _ = device.disable_pd_monitor().await;
+            }
+            return Err(error);
+        }
+    };
 
     println!("Recording to {} (Ctrl+C stops)", path.display());
     let mut progress = Progress::new(device.parse_context());
@@ -200,9 +231,17 @@ pub async fn record(device: &mut KM003C, args: RecordArgs) -> Result {
             Ok(())
         });
     println!();
-    progress.print_totals(&path);
-    recorded?;
+    // "Saved" only for a file that was finished; a recording error after
+    // which the file still closed keeps what came before it.
+    match &finished {
+        Ok(()) => progress.print_totals(&path),
+        Err(error) => eprintln!("Could not finish {}: {error}", path.display()),
+    }
+    if let (Err(error), Err(_)) = (&recorded, &finished) {
+        eprintln!("Recording failed: {error}");
+    }
     finished?;
+    recorded?;
     graph?;
     monitor?;
     Ok(())
@@ -362,10 +401,17 @@ fn info(args: &InfoArgs) -> Result {
 }
 
 fn export(args: &ExportArgs) -> Result {
-    let format = match args.format {
-        Some(ExportFormat::Parquet) => RecordingFormat::Parquet,
-        Some(ExportFormat::Csv) => RecordingFormat::Csv,
-        None => RecordingFormat::from_path(&args.output).ok_or("cannot tell the format from --output; use --format")?,
+    let explicit = args.format.map(|format| match format {
+        ExportFormat::Parquet => RecordingFormat::Parquet,
+        ExportFormat::Csv => RecordingFormat::Csv,
+    });
+    let format = match (explicit, RecordingFormat::from_path(&args.output)) {
+        // CSV in a file named .parquet would mislead whatever opens it.
+        (Some(explicit), Some(extension)) if explicit != extension => {
+            return Err("--format does not match the output filename extension".into());
+        }
+        (Some(format), _) | (None, Some(format)) => format,
+        (None, None) => return Err("cannot tell the format from --output; use --format".into()),
     };
     if args.output.exists() {
         return Err(format!("{} exists; not overwriting it", args.output.display()).into());

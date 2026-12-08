@@ -38,6 +38,9 @@ pub struct Document {
     pub(super) trace_seen: u64,
     /// Changes whenever the reduced levels do.
     pub(super) generation: u64,
+    /// Different for every document, also one rebuilt in place by
+    /// [`Self::clear`], so the GPU buffer knows its frames are another's.
+    pub(super) instance: u64,
     /// A recording stored on the meter: its samples are in the levels only,
     /// without a timeline or responses behind them.
     pub(super) stored: bool,
@@ -59,6 +62,10 @@ impl Document {
             pd_seen: 0,
             trace_seen: 0,
             generation: 0,
+            instance: {
+                static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            },
             stored: false,
         };
         doc.sync();

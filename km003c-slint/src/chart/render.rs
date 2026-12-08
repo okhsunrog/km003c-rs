@@ -15,6 +15,8 @@ pub(super) struct Loaded {
     pub(super) level: usize,
     pub(super) scales: [[f32; 2]; N],
     pub(super) generation: u64,
+    /// The document the frames came from; see [`Document::instance`].
+    pub(super) instance: u64,
     pub(super) first: f64,
     pub(super) last: f64,
     pub(super) count: usize,
@@ -81,7 +83,7 @@ impl State {
         }
         let first = span.get(visible.start).time;
         let last = span.get(visible.end - 1).time;
-        let fresh = |l: &Loaded| l.level == level && l.scales == scales;
+        let fresh = |l: &Loaded| l.level == level && l.scales == scales && l.instance == doc.instance;
         let covers = |l: &Loaded| l.first <= first && l.last >= last;
         let upload = |frames: &mut dyn Iterator<Item = &Frame>, buffer: &PlotBuffer| {
             let mut times = Vec::new();
@@ -125,6 +127,7 @@ impl State {
                     level,
                     scales,
                     generation: doc.generation,
+                    instance: doc.instance,
                     first: span.get(start).time,
                     last: span.get(end - 1).time,
                     count: end - start,

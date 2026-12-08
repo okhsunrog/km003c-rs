@@ -27,6 +27,9 @@ pub struct State {
     pub(super) pending_share: Option<(Vec<u8>, String)>,
     /// The terms version the service showed for it.
     pub(super) share_terms: Option<String>,
+    /// Counts share requests and closings of the dialog: a reply from the
+    /// service applies only to the request still shown.
+    pub(super) share_ticket: u64,
     pub(super) models: Models,
     /// How the value axes follow the data.
     pub(super) y_scale: PlotScaleMode,
@@ -174,11 +177,22 @@ impl State {
             .into_iter()
             .filter(|axis| !axis.series.is_empty())
             .collect();
+        // An axis whose labels did not change keeps its row: models compare
+        // by identity, so a new one would rebuild the labels on every
+        // refresh, many times a second while live.
         let axes: Vec<Axis> = scales
             .iter()
-            .map(|axis| Axis {
-                labels: ModelRc::new(VecModel::from(axis_labels(axis.unit, axis.range))),
-                series: axis.series[0] as i32,
+            .enumerate()
+            .map(|(index, axis)| {
+                let labels = axis_labels(axis.unit, axis.range);
+                let series = axis.series[0] as i32;
+                match self.models.axes.row_data(index) {
+                    Some(row) if row.series == series && row.labels.iter().eq(labels.iter().cloned()) => row,
+                    _ => Axis {
+                        labels: ModelRc::new(VecModel::from(labels)),
+                        series,
+                    },
+                }
             })
             .collect();
         update_rows(&self.models.axes, axes);

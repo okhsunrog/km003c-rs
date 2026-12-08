@@ -113,12 +113,26 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
         println!("Package and device checks passed. No reboot or flash write performed.");
         return Ok(());
     };
+    // The backup is never written over an existing file: say so before two
+    // full reads of the application, not after.
+    if let Some(path) = &backup_path
+        && path.exists()
+    {
+        return Err(format!("{} exists already; choose a new file for the backup", path.display()).into());
+    }
     let prepared = if backup_path.is_some() {
-        PreparedFirmwareUpdate::prepare(image, selector, progress).await?
+        PreparedFirmwareUpdate::prepare(image, selector, progress).await
     } else {
-        PreparedFirmwareUpdate::prepare_without_backup(image, selector, progress).await?
-    };
+        PreparedFirmwareUpdate::prepare_without_backup(image, selector, progress).await
+    }
+    .inspect_err(|_| eprintln!())?;
+    eprintln!();
     describe_device(prepared.device(), &prepared.image().metadata().version);
+    if backup_path.is_some() && prepared.backup().is_none() {
+        eprintln!(
+            "The meter is in its bootloader (DFU): there is no installed application to back up, so no backup is saved."
+        );
+    }
     let installed = prepared
         .install(
             move |backup| async move {
@@ -130,7 +144,9 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
             },
             progress,
         )
-        .await?;
+        .await
+        // End the progress line, so the result or the error starts its own.
+        .inspect_err(|_| eprintln!())?;
     eprintln!();
     println!(
         "Verified installed firmware {} by full readback ({} bytes, including committed size and CRC).",

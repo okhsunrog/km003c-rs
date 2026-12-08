@@ -78,6 +78,7 @@ pub fn install_files(
 
 pub(super) fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio::runtime::Handle) {
     set_saver(state, move |app, part| {
+        #[cfg(not(target_os = "android"))]
         let name = crate::files::capture_file_name("km003c-part");
         let recordings = recordings.clone();
         let task = runtime.spawn_blocking(move || {
@@ -87,9 +88,14 @@ pub(super) fn install_saver(state: &Shared, recordings: std::path::PathBuf, runt
                 .set_directory(&recordings)
                 .set_file_name(&name)
                 .save_file()?;
+            // Android has no save dialog: a new file in the recordings
+            // folder, never one already there.
             #[cfg(target_os = "android")]
-            let path = recordings.join(&name);
-            let result = crate::files::write_capture(&path, &part).map(|()| {
+            let result = crate::files::create_capture_file(&recordings, "km003c-part")
+                .and_then(|(path, file)| crate::files::write_capture_file(file, &part).map(|()| path));
+            #[cfg(not(target_os = "android"))]
+            let result = crate::files::write_capture(&path, &part).map(|()| path);
+            let result = result.map(|path| {
                 format!(
                     "Saved {} samples and {} PD packets to {}",
                     part.adc_sample_count(),

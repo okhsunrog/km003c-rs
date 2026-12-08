@@ -99,6 +99,9 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
     };
     let size = bytes.len();
     s.pending_share = Some((bytes, name.clone()));
+    s.share_terms = None;
+    s.share_ticket += 1;
+    let ticket = s.share_ticket;
     let server = sharer.server();
     show_share_step(app, ShareStep::Asking, format!("Asking {server}…"));
     drop(doc);
@@ -107,6 +110,11 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
     sharer.info(
         app,
         Box::new(move |app, info| {
+            // Closed, or replaced by another request, while the service
+            // answered: the answer is about bytes no longer offered.
+            if state.borrow().share_ticket != ticket {
+                return;
+            }
             let info = match info {
                 Ok(info) => info,
                 Err(error) => {

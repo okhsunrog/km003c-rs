@@ -81,6 +81,17 @@ impl DownloadArgs {
         {
             return Err("--format does not match the output filename extension".into());
         }
+        // An extension that names no format is not quietly written as CSV.
+        if self.format.is_none()
+            && extension_format.is_none()
+            && let Some(extension) = self.output.as_deref().and_then(Path::extension)
+        {
+            return Err(format!(
+                "cannot tell the format from .{}; use .csv, .parquet or .json, or --format",
+                extension.to_string_lossy()
+            )
+            .into());
+        }
         Ok(self.format.or(extension_format).unwrap_or(OutputFormat::Csv))
     }
 }
@@ -99,6 +110,11 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
             let format = args.output_format()?;
             let metadata = select_log(&catalog, &args.selection)?.clone();
             let path = args.output.unwrap_or_else(|| default_output_path(&metadata, format));
+            // Never over an existing file, as the other commands: checked
+            // before the download, which takes a while.
+            if path.exists() {
+                return Err(format!("{} exists; choose another name with --output", path.display()).into());
+            }
             let log = device.download_offline_log(metadata).await?;
             let count = log.samples.len();
             let metadata = RecordingMetadata::from(device.state().ok_or("device information is unavailable")?);
@@ -112,7 +128,7 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
 fn write_log(path: &Path, format: OutputFormat, metadata: &RecordingMetadata, log: OfflineLog) -> Result {
     match format {
         OutputFormat::Json => {
-            let mut writer = BufWriter::new(File::create(path)?);
+            let mut writer = BufWriter::new(File::options().write(true).create_new(true).open(path)?);
             write_json(&mut writer, &log)?;
             writer.flush()?;
         }
@@ -201,7 +217,11 @@ fn print_metadata(metadata: &LogMetadata) -> Result {
     println!("Final charge:        {} µAh", metadata.final_charge_raw_uah());
     println!("Final energy:        {} µWh", metadata.final_energy_raw_uwh());
     println!("Data offset:         0x{:08x}", metadata.data_offset);
-    println!("Data address:        0x{:08x}", metadata.data_address()?);
+    // One entry with a bad address does not end the listing, as in --json.
+    match metadata.data_address() {
+        Ok(address) => println!("Data address:        0x{address:08x}"),
+        Err(error) => println!("Data address:        unreadable ({error})"),
+    }
     println!(
         "Checksum:            0x{:08x} ({})",
         metadata.checksum,

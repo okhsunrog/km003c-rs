@@ -331,6 +331,7 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
                 let mut s = state.borrow_mut();
                 s.pending_share = None;
                 s.share_terms = None;
+                s.share_ticket += 1;
                 show_share_step(&app, ShareStep::Closed, "");
                 app.global::<Chart>().set_share_link("".into());
             }
