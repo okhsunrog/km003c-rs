@@ -20,8 +20,12 @@ use crate::recording::RecordingFormat;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlotScaleMode {
+    /// Round steps from zero up to the highest value held, so the axis
+    /// changes only when the data outgrows it.
     #[default]
-    Stepped,
+    #[serde(alias = "stepped")]
+    Stable,
+    /// Fitted to the data in view.
     Fit,
     Manual,
 }
@@ -48,7 +52,7 @@ pub struct PlotScaleSettings {
 impl Default for PlotScaleSettings {
     fn default() -> Self {
         Self {
-            mode: PlotScaleMode::Stepped,
+            mode: PlotScaleMode::Stable,
             min: 0.0,
             max: 6.0,
         }
@@ -102,6 +106,11 @@ pub struct Preferences {
     /// Captures the Slint app writes include the meter's serial number and
     /// UUID.
     pub identify_in_captures: bool,
+    /// How the Slint app's value axes follow the data.
+    pub y_scale: PlotScaleMode,
+    /// The range of each value axis in [`PlotScaleMode::Manual`], by unit
+    /// such as "V".
+    pub y_ranges: std::collections::BTreeMap<String, [f64; 2]>,
 }
 
 impl Default for Preferences {
@@ -124,6 +133,8 @@ impl Default for Preferences {
             chart_series: vec![Metric::Voltage, Metric::Current],
             record_captures: true,
             identify_in_captures: false,
+            y_scale: PlotScaleMode::Stable,
+            y_ranges: std::collections::BTreeMap::new(),
         }
     }
 }

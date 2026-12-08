@@ -402,7 +402,7 @@ impl PowerMonitorApp {
         }
         let previous_mode = self.plot_scales[index].mode;
         for (mode, label) in [
-            (PlotScaleMode::Stepped, "Stable Y range"),
+            (PlotScaleMode::Stable, "Stable Y range"),
             (PlotScaleMode::Fit, "Fit signal"),
             (PlotScaleMode::Manual, "Manual Y range"),
         ] {

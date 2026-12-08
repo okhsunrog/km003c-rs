@@ -28,6 +28,13 @@ pub struct State {
     /// The terms version the service showed for it.
     pub(super) share_terms: Option<String>,
     pub(super) models: Models,
+    /// How the value axes follow the data.
+    pub(super) y_scale: PlotScaleMode,
+    /// The axes' ranges in [`PlotScaleMode::Manual`], by unit.
+    pub(super) y_ranges: BTreeMap<&'static str, [f32; 2]>,
+    /// Where the pointer is over the plot, as a fraction of its width; the
+    /// values under it are shown.
+    pub(super) cursor: Option<f32>,
 }
 
 /// The models behind the chart's repeated elements. They are kept and
@@ -39,6 +46,7 @@ pub(super) struct Models {
     pub(super) marks: Rc<VecModel<PacketMark>>,
     pub(super) ticks: Rc<VecModel<Tick>>,
     pub(super) axes: Rc<VecModel<Axis>>,
+    pub(super) cursor_values: Rc<VecModel<CursorValue>>,
 }
 
 /// Make `model` hold `rows`, changing only the rows that differ.
@@ -82,6 +90,24 @@ impl State {
                 [last - window, last]
             }
             None => full.map_or([0., 1.], |[a, b]| [a, b.max(a + 0.002)]),
+        }
+    }
+
+    /// The value axes for the data between the times of `range`, as the
+    /// scale mode places them.
+    pub(super) fn scales(&self, doc: &Document, range: [f64; 2]) -> Vec<AxisScale> {
+        match self.y_scale {
+            PlotScaleMode::Stable => axes(self.shown, &doc.extents, false),
+            PlotScaleMode::Fit => axes(self.shown, &doc.extents_in(range), true),
+            PlotScaleMode::Manual => {
+                let mut axes = axes(self.shown, &doc.extents, false);
+                for axis in &mut axes {
+                    if let Some(&range) = self.y_ranges.get(axis.unit) {
+                        axis.range = range;
+                    }
+                }
+                axes
+            }
         }
     }
 
@@ -134,16 +160,20 @@ impl State {
             .collect();
         update_rows(&self.models.ticks, ticks);
 
-        let axes: Vec<Axis> = doc
-            .axes(self.shown)
+        let scales: Vec<AxisScale> = self
+            .scales(&doc, range)
             .into_iter()
             .filter(|axis| !axis.series.is_empty())
+            .collect();
+        let axes: Vec<Axis> = scales
+            .iter()
             .map(|axis| Axis {
                 labels: ModelRc::new(VecModel::from(axis_labels(axis.unit, axis.range))),
                 series: axis.series[0] as i32,
             })
             .collect();
         update_rows(&self.models.axes, axes);
+        self.show_cursor(app, &doc, range, &scales);
 
         let [width, height] = self.size;
         let timeline = &doc.timeline;
@@ -151,7 +181,7 @@ impl State {
             .selected
             .and_then(|row| doc.row_time(row))
             .map(|ms| timeline.seconds(ms));
-        ui.set_cursor(selected_time.map_or(-1., |t| ((t - range[0]) / span) as f32));
+        ui.set_selected_x(selected_time.map_or(-1., |t| ((t - range[0]) / span) as f32));
         let selected_index = match self.selected {
             Some(Row::Pd(n)) => timeline.pd_index(n),
             _ => None,
@@ -328,6 +358,101 @@ impl State {
             .set_shown(ModelRc::new(VecModel::from(shown.to_vec())));
     }
 
+    /// The time and the values under the cursor, each with its height on
+    /// the plot.
+    fn show_cursor(&self, app: &App, doc: &Document, range: [f64; 2], scales: &[AxisScale]) {
+        let ui = app.global::<Chart>();
+        let frame = self.cursor.and_then(|x| {
+            let time = range[0] + f64::from(x) * (range[1] - range[0]);
+            Some((x, time, doc.frame_near(time)?))
+        });
+        let Some((x, time, frame)) = frame else {
+            ui.set_cursor_x(-1.);
+            update_rows(&self.models.cursor_values, Vec::new());
+            return;
+        };
+        let mut values = Vec::new();
+        for axis in scales {
+            let [lo, hi] = axis.range;
+            for &i in &axis.series {
+                let value = frame.values[i];
+                if !value.is_finite() {
+                    continue;
+                }
+                values.push(CursorValue {
+                    text: format!("{} {value:.3} {}", SERIES_LABELS[i], axis.unit).into(),
+                    series: i as i32,
+                    y: if hi > lo { 1. - (value - lo) / (hi - lo) } else { -1. },
+                });
+            }
+        }
+        values.sort_by_key(|value| value.series);
+        ui.set_cursor_x(x);
+        ui.set_cursor_time(format!("{:.3} s", if frame.time.is_finite() { frame.time } else { time }).into());
+        update_rows(&self.models.cursor_values, values);
+    }
+
+    /// Choose how the value axes follow the data. Manual starts from the
+    /// ranges shown.
+    pub(super) fn set_y_scale(&mut self, app: &App, mode: PlotScaleMode) {
+        if mode == PlotScaleMode::Manual && self.y_scale != PlotScaleMode::Manual {
+            self.freeze_y_ranges(app);
+        }
+        self.y_scale = mode;
+        app.global::<Chart>().set_y_scale(y_scale_index(mode));
+    }
+
+    /// Keep the ranges shown as the manual ones.
+    fn freeze_y_ranges(&mut self, app: &App) {
+        let Some(doc) = self.current().cloned() else { return };
+        let doc = doc.borrow();
+        let range = self.range(&doc, f64::from(app.global::<Chart>().get_time_window()));
+        for axis in self.scales(&doc, range) {
+            self.y_ranges.insert(axis.unit, axis.range);
+        }
+    }
+
+    /// The unit of the `index`th axis shown.
+    fn axis_unit(&self, index: usize) -> Option<&'static str> {
+        let doc = self.current()?.borrow();
+        axes(self.shown, &doc.extents, false)
+            .into_iter()
+            .filter(|axis| !axis.series.is_empty())
+            .nth(index)
+            .map(|axis| axis.unit)
+    }
+
+    /// Zoom the `index`th axis by `factor` around the value at `y`, a
+    /// fraction of the plot's height from its top; the axes turn manual.
+    pub(super) fn zoom_axis(&mut self, app: &App, index: usize, y: f32, factor: f32) {
+        let Some(unit) = self.axis_unit(index) else { return };
+        self.set_y_scale(app, PlotScaleMode::Manual);
+        if let Some(range) = self.y_ranges.get_mut(unit) {
+            *range = zoom_range(*range, y, factor);
+        }
+    }
+
+    /// Move the `index`th axis by `fraction` of its span, as dragging it
+    /// down moves the lines down; the axes turn manual.
+    pub(super) fn pan_axis(&mut self, app: &App, index: usize, fraction: f32) {
+        let Some(unit) = self.axis_unit(index) else { return };
+        self.set_y_scale(app, PlotScaleMode::Manual);
+        if let Some(range) = self.y_ranges.get_mut(unit) {
+            *range = pan_range(*range, fraction);
+        }
+    }
+
+    /// The manual ranges, for the preferences.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub fn y_scale(&self) -> (PlotScaleMode, BTreeMap<String, [f64; 2]>) {
+        let ranges = self
+            .y_ranges
+            .iter()
+            .map(|(unit, [lo, hi])| ((*unit).to_owned(), [f64::from(*lo), f64::from(*hi)]))
+            .collect();
+        (self.y_scale, ranges)
+    }
+
     /// The series shown, for the preferences. The browser keeps none yet.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn shown_series(&self) -> Vec<Metric> {
@@ -338,4 +463,39 @@ impl State {
             .map(|(metric, _)| *metric)
             .collect()
     }
+}
+
+pub(super) const fn y_scale_index(mode: PlotScaleMode) -> i32 {
+    match mode {
+        PlotScaleMode::Stable => 0,
+        PlotScaleMode::Fit => 1,
+        PlotScaleMode::Manual => 2,
+    }
+}
+
+pub(super) const fn y_scale_at(index: i32) -> PlotScaleMode {
+    match index {
+        1 => PlotScaleMode::Fit,
+        2 => PlotScaleMode::Manual,
+        _ => PlotScaleMode::Stable,
+    }
+}
+
+/// `range` zoomed by `factor` around the value at `y`, a fraction of the
+/// axis from its top; unchanged where it would become absurdly small or large.
+pub(super) fn zoom_range([lo, hi]: [f32; 2], y: f32, factor: f32) -> [f32; 2] {
+    let value = hi - y.clamp(0., 1.) * (hi - lo);
+    let factor = factor.clamp(0.2, 5.);
+    let zoomed = [value - (value - lo) * factor, value + (hi - value) * factor];
+    if (1e-6..1e6).contains(&(zoomed[1] - zoomed[0])) {
+        zoomed
+    } else {
+        [lo, hi]
+    }
+}
+
+/// `range` moved by `fraction` of its span.
+pub(super) fn pan_range([lo, hi]: [f32; 2], fraction: f32) -> [f32; 2] {
+    let shift = fraction * (hi - lo);
+    [lo + shift, hi + shift]
 }

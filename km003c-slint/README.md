@@ -92,9 +92,6 @@ While the tab uses the meter, the session does not connect to it.
 
 ## To do
 
-- A cursor on the chart that shows the values under it.
-- Y-axis scale modes: stable, fit to the visible data, manual.
-- Copying PD messages as text.
 - The UI scale, on the Settings tab.
 - Keeping the preferences in the browser.
 - Selecting and exporting a part of the data, with formats shared with the

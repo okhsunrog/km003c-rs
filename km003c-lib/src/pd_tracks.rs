@@ -293,6 +293,32 @@ pub fn heading(seconds: f64, entry: &PdLogEntry) -> String {
     format!("{seconds:.3} s · {sop}{}{header}", entry.title)
 }
 
+/// The PD entry at `index` of `timeline` as text, the way the apps copy it:
+/// its [`heading`], then its details and raw bytes indented.
+pub fn entry_text(timeline: &Timeline, index: usize) -> Option<String> {
+    let entry = timeline.pd_entries().get(index)?;
+    let mut text = heading(timeline.seconds(entry.time_ms), &entry.value);
+    text.push('\n');
+    for detail in &entry.value.details {
+        text.push_str(&format!("    {detail}\n"));
+    }
+    if !entry.value.raw.is_empty() {
+        text.push_str(&format!("    Raw: {}\n", crate::pd_log::format_hex(&entry.value.raw)));
+    }
+    Some(text)
+}
+
+/// The firmware trace entry at `index` of `timeline` as one line of text.
+pub fn trace_text(timeline: &Timeline, index: usize) -> Option<String> {
+    let entry = timeline.trace_entries().get(index)?;
+    Some(format!(
+        "{:.3} s · FW {}: {}\n",
+        timeline.seconds(entry.time_ms),
+        entry.value.source,
+        entry.value.label
+    ))
+}
+
 pub struct Group {
     bucket: u64,
     pub items: Vec<Item>,

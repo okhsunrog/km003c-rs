@@ -62,7 +62,7 @@ impl State {
         }
         let wave = cache.as_mut().unwrap();
         let mut scales = [[0., 1.]; N];
-        for axis in doc.axes(self.shown) {
+        for axis in self.scales(&doc, range) {
             for (i, metric) in SERIES.iter().enumerate() {
                 if metric.unit() == axis.unit {
                     scales[i] = axis.range;

@@ -1,5 +1,5 @@
 import { Chart, ChartPage, DataColors } from "chart.slint";
-export { Chart, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
+export { Chart, CursorValue, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { Palette } from "std-widgets.slint";
 import { AppIcons, Disableable } from "widgets.slint";
 import { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
@@ -170,6 +170,21 @@ export component App inherits MaterialWindow {
             TextButton {
                 text: "Clear the meter's data";
                 clicked => { Meter.clear-live(); }
+            }
+            MaterialText {
+                text: "Value axes";
+                style: MaterialTypography.title_medium;
+            }
+            SegmentedButton {
+                items: [{ text: "Stable" }, { text: "Fit" }, { text: "Manual" }];
+                current_index <=> Chart.y-scale;
+                index_changed(index) => { Chart.y-scale-selected(index); }
+            }
+            MaterialText {
+                text: "Scroll or drag an axis to set its range by hand.";
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                wrap: word-wrap;
             }
             if !root.tall: MaterialText {
                 text: "Sample rate";

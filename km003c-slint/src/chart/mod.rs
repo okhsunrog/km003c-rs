@@ -4,20 +4,23 @@
 //! a whole capture.
 
 use std::cell::RefCell;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
 
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{Capture, CaptureMetadata};
 use km003c_lib::pd_log::format_hex;
-use km003c_lib::pd_tracks::{EntryFilter, Group, Lane, PacketStairs, heading, sender, short_label};
+use km003c_lib::pd_tracks::{
+    EntryFilter, Group, Lane, PacketStairs, entry_text, heading, sender, short_label, trace_text,
+};
+use km003c_lib::preferences::PlotScaleMode;
 use km003c_lib::time_view::{TimeView, ZoomFocus};
 use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, SampleRate, Sop, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, AppSettings, Axis, CAPACITY, Chart, DataColors, Packet, PacketMark, PacketOrigin, Tick};
+use crate::{App, AppSettings, Axis, CAPACITY, Chart, CursorValue, DataColors, Packet, PacketMark, PacketOrigin, Tick};
 
 mod axes;
 mod document;
@@ -49,6 +52,9 @@ pub const SERIES: [Metric; 7] = [
     Metric::DMinus,
 ];
 const N: usize = SERIES.len();
+
+/// The series' names on the chart, as on their chips.
+const SERIES_LABELS: [&str; N] = ["VBUS", "|IBUS|", "Power", "CC1", "CC2", "D+", "D−"];
 
 /// The meter's data shown at most: the newest samples, with room left in the
 /// GPU buffer for the gaps between them.
@@ -131,8 +137,10 @@ pub fn with_live<R>(state: &Shared, read: impl FnOnce(&Timeline) -> R) -> Option
     Some(read(&doc.timeline))
 }
 
-/// Set up the chart screen; `live` holds the meter's data, if there is a meter.
-pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
+/// Set up the chart screen; `live` holds the meter's data, if there is a
+/// meter. The series shown and the axes' scale come from `preferences`.
+pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Preferences) -> Shared {
+    let shown = &preferences.chart_series;
     let state = Shared::default();
     {
         let mut s = state.borrow_mut();
@@ -149,6 +157,19 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
         ui.set_marks(ModelRc::from(s.models.marks.clone()));
         ui.set_ticks(ModelRc::from(s.models.ticks.clone()));
         ui.set_axes(ModelRc::from(s.models.axes.clone()));
+        ui.set_cursor_values(ModelRc::from(s.models.cursor_values.clone()));
+        for (unit, [lo, hi]) in &preferences.y_ranges {
+            let unit = SERIES.iter().map(|metric| metric.unit()).find(|u| u == unit);
+            if let Some(unit) = unit
+                && lo.is_finite()
+                && hi.is_finite()
+                && lo < hi
+            {
+                s.y_ranges.insert(unit, [*lo as f32, *hi as f32]);
+            }
+        }
+        s.y_scale = preferences.y_scale;
+        ui.set_y_scale(y_scale_index(s.y_scale));
         let doc = s.live.clone();
         s.show(app, doc);
     }
@@ -221,6 +242,27 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
             *flag = !*flag;
         }
         s.set_shown(&app, shown);
+    });
+    {
+        let state = state.clone();
+        ui.on_packets_text(move |position| {
+            let list = state.borrow().list.clone();
+            list.map(|list| list.text(usize::try_from(position).ok()))
+                .unwrap_or_default()
+                .into()
+        });
+    }
+    action!(on_hover, |s, app, x| {
+        s.cursor = (0. ..=1.).contains(&x).then_some(x);
+    });
+    action!(on_y_scale_selected, |s, app, index| {
+        s.set_y_scale(&app, y_scale_at(index));
+    });
+    action!(on_zoom_axis, |s, app, index, y, factor| {
+        s.zoom_axis(&app, index as usize, y, factor);
+    });
+    action!(on_pan_axis, |s, app, index, fraction| {
+        s.pan_axis(&app, index as usize, fraction);
     });
     action!(on_select_range, |s, app, from, to| {
         if let Some(doc) = s.current().cloned() {
@@ -504,7 +546,10 @@ mod tests {
         assert!(frames[1].values[3].is_nan(), "the meter stores no CC lines");
         let mut shown = [false; N];
         shown[0] = true;
-        let volts = doc.axes(shown).into_iter().find(|a| a.unit == "V").unwrap();
+        let volts = axes(shown, &doc.extents, false)
+            .into_iter()
+            .find(|a| a.unit == "V")
+            .unwrap();
         assert!(volts.range[1] >= 5.);
     }
 
@@ -552,6 +597,7 @@ mod tests {
             axis_labels("V", [0., 10.]),
             ["10.0 V", "7.5 V", "5.0 V", "2.5 V", "0.0 V"].map(SharedString::from)
         );
+        assert_eq!(axis_labels("A", [-0.004, 3.996])[4], SharedString::from("0 A"));
         assert_eq!(
             axis_labels("A", [-2., 2.]),
             ["2 A", "1 A", "0 A", "-1 A", "-2 A"].map(SharedString::from)
@@ -560,9 +606,43 @@ mod tests {
         let mut shown = [false; N];
         shown[0] = true;
         shown[3] = true;
-        let axes = doc.axes(shown);
+        let axes = axes(shown, &doc.extents, false);
         let volts = axes.iter().find(|a| a.unit == "V").unwrap();
         assert_eq!(volts.series, [0, 3]);
         assert!(axes.iter().filter(|a| a.unit != "V").all(|a| a.series.is_empty()));
+    }
+
+    #[test]
+    fn a_fitted_axis_hugs_the_data_in_view() {
+        assert_eq!(fit_range([19.95, 20.05]), [19.9, 20.1]);
+        let [lo, hi] = fit_range([5., 5.]);
+        assert!(lo < 5. && hi > 5. && hi - lo < 0.1);
+        assert_eq!(fit_range([f32::INFINITY, f32::NEG_INFINITY]), [0., 1.]);
+        assert_eq!(fit_range([0.1, 2.5])[0], 0.);
+        let doc = fixture();
+        let full = doc.full().unwrap();
+        let extents = doc.extents_in(full);
+        assert_eq!(extents[0], doc.extents[0]);
+        let none = doc.extents_in([full[1] + 10., full[1] + 20.]);
+        assert!(none[0][0] > none[0][1], "no samples there");
+    }
+
+    #[test]
+    fn the_cursor_reads_the_nearest_sample() {
+        let doc = fixture();
+        let frames = &doc.levels.0[0].frames;
+        let sample = frames.iter().find(|f| !f.is_gap()).unwrap();
+        let near = doc.frame_near(sample.time + 1e-4).unwrap();
+        assert_eq!(near.time, sample.time);
+        assert_eq!(near.values[0], sample.values[0]);
+    }
+
+    #[test]
+    fn an_axis_set_by_hand_zooms_around_the_pointer() {
+        assert_eq!(zoom_range([0., 8.], 0.5, 0.5), [2., 6.]);
+        assert_eq!(zoom_range([0., 8.], 0., 0.5), [4., 8.]);
+        assert_eq!(zoom_range([0., 8.], 1., 2.), [0., 16.]);
+        assert_eq!(zoom_range([0., 1e-6], 0.5, 0.5), [0., 1e-6]);
+        assert_eq!(pan_range([0., 8.], 0.25), [2., 10.]);
     }
 }

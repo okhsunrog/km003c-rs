@@ -77,6 +77,7 @@ fn current_preferences(app: &App, chart: &chart::Shared, saved: &Preferences) ->
     }
     preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));
     preferences.chart_series = chart.borrow().shown_series();
+    (preferences.y_scale, preferences.y_ranges) = chart.borrow().y_scale();
     match record_at(app.global::<FilesTab>().get_recording_format_index()) {
         RecordAs::Capture => preferences.record_captures = true,
         RecordAs::Table(format) => {
@@ -142,7 +143,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         samples: chart::LIVE_SAMPLES,
         ..TimelineCapacity::default()
     });
-    let chart = chart::install(&app, Some(live), &preferences.chart_series);
+    let chart = chart::install(&app, Some(live), &preferences);
     live::set_chart(chart.clone());
     chart::set_sharer(
         &chart,

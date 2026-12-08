@@ -277,32 +277,41 @@ impl Document {
 
     /// The scale of every series: the range of its unit's axis. Hidden
     /// series share their unit's range too, so showing them is seamless.
-    pub(super) fn axes(&self, shown: [bool; N]) -> Vec<AxisScale> {
-        let mut axes: Vec<AxisScale> = Vec::new();
-        for (i, metric) in SERIES.iter().enumerate() {
-            let unit = metric.unit();
-            let axis = match axes.iter_mut().position(|a| a.unit == unit) {
-                Some(index) => &mut axes[index],
-                None => {
-                    axes.push(AxisScale {
-                        unit,
-                        range: [f32::INFINITY, f32::NEG_INFINITY],
-                        series: Vec::new(),
-                    });
-                    axes.last_mut().unwrap()
+    /// The lowest and highest value of every series between the times of
+    /// `range`, read from a level coarse enough to be quick; the reduced
+    /// levels keep every block's extremes.
+    pub(super) fn extents_in(&self, range: [f64; 2]) -> [[f32; 2]; N] {
+        let mut extents = [[f32::INFINITY, f32::NEG_INFINITY]; N];
+        for l in 0..self.levels.0.len() {
+            let span = self.levels.span(l);
+            let start = span.partition_point(|f| f.time < range[0]);
+            let end = span.partition_point(|f| f.time <= range[1]);
+            if end - start <= 4096 || l + 1 == self.levels.0.len() {
+                for frame in span.frames(start..end) {
+                    note_extents(&mut extents, frame);
                 }
-            };
-            if shown[i] {
-                axis.series.push(i);
-                let [lo, hi] = self.extents[i];
-                axis.range = [axis.range[0].min(lo), axis.range[1].max(hi)];
+                break;
             }
         }
-        for axis in &mut axes {
-            let least = if axis.unit == "A" { 0.1 } else { 1. };
-            axis.range = axis_range(axis.range, least);
+        extents
+    }
+
+    /// The sample at full resolution nearest to `time`, in seconds; `None`
+    /// over a gap or without samples.
+    pub(super) fn frame_near(&self, time: f64) -> Option<Frame> {
+        let span = self.levels.span(0);
+        if span.len() == 0 {
+            return None;
         }
-        axes
+        let after = span.partition_point(|f| f.time < time).min(span.len() - 1);
+        let before = after.saturating_sub(1);
+        let nearest = if (span.get(before).time - time).abs() <= (span.get(after).time - time).abs() {
+            before
+        } else {
+            after
+        };
+        let frame = *span.get(nearest);
+        (!frame.is_gap()).then_some(frame)
     }
 }
 

@@ -36,7 +36,7 @@ impl VerticalScale {
                 [settings.min, settings.max]
             }
             PlotScaleMode::Fit => fit_range(data),
-            PlotScaleMode::Stepped => {
+            PlotScaleMode::Stable => {
                 let target = stepped_range(metric, data);
                 let Some(current) = self.range else {
                     self.range = Some(target);

@@ -108,6 +108,24 @@ impl PacketList {
         }
     }
 
+    /// The packet at `position` as text, or every listed packet without one.
+    pub(super) fn text(&self, position: Option<usize>) -> String {
+        let rows: Vec<Row> = match position {
+            Some(position) => self.row(position).into_iter().collect(),
+            None => (0..self.row_count())
+                .filter_map(|position| self.row(position))
+                .collect(),
+        };
+        let doc = self.doc.borrow();
+        let t = &doc.timeline;
+        rows.into_iter()
+            .filter_map(|row| match row {
+                Row::Pd(n) => entry_text(t, t.pd_index(n)?),
+                Row::Trace(n) => trace_text(t, t.trace_index(n)?),
+            })
+            .collect()
+    }
+
     pub(super) fn toggle_detail(&self, row: Row) -> bool {
         let mut expanded = self.expanded.borrow_mut();
         let opening = expanded.insert(row);

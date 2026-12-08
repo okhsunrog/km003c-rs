@@ -44,6 +44,9 @@ export struct Packet { time: string, sop: string, label: string, detail: string,
 export struct Tick { position: float, label: string }
 // The labels of one Y axis, top to bottom, in the colour of its first series.
 export struct Axis { labels: [string], series: int }
+// A value under the cursor: its text, its series and its height on the plot
+// as a fraction from the top.
+export struct CursorValue { text: string, series: int, y: float }
 
 // The chart screen, for live data from the meter or an opened capture.
 export global Chart {
@@ -64,7 +67,16 @@ export global Chart {
     in property <int> reveal-request;
     in property <bool> grouped;
     in-out property <bool> panel-open;
-    in property <float> cursor: -1;
+    // The selected packet's time, as a fraction of the plot's width.
+    in property <float> selected-x: -1;
+    // The pointer over the plot, as a fraction of its width, with the time
+    // and the values there; -1 without one.
+    in property <float> cursor-x: -1;
+    in property <string> cursor-time;
+    in property <[CursorValue]> cursor-values;
+    // How the value axes follow the data: 0 stable, 1 fit to the view,
+    // 2 manual (scroll or drag an axis).
+    in-out property <int> y-scale;
     in property <[Tick]> ticks;
     // The first axis is on the left, the others on the right.
     in property <[Axis]> axes;
@@ -103,6 +115,14 @@ export global Chart {
     callback all-packets();
     callback toggle-series(int);
     callback select-range(float, float);
+    callback hover(float);
+    // The packet listed at a position as text, or all listed with -1.
+    pure callback packets-text(int) -> string;
+    callback y-scale-selected(int);
+    // Zoom an axis by a factor around a height, as a fraction of the plot's.
+    callback zoom-axis(int, float, float);
+    // Move an axis by a fraction of its span.
+    callback pan-axis(int, float);
     callback clear-range();
     callback zoom-range();
     callback save-range();
@@ -200,8 +220,11 @@ component PacketRow inherits Rectangle {
         tooltip: root.data.detail == "" ? "Expand packet details" : "Collapse packet details";
         clicked => { Chart.toggle-detail(root.position); }
     }
-    detail := Text {
+    // Read-only text, so a part of it can be selected and copied.
+    detail := TextInput {
         visible: root.data.detail != "";
+        read-only: true;
+        single-line: false;
         x: 8px; y: 38px; width: max(1px, parent.width - 16px);
         text: root.data.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
     }
@@ -242,6 +265,22 @@ export component ChartPage inherits FocusScope {
             return accept;
         }
         return reject;
+    }
+    // Ctrl+C copies the selected packet, when no text has the focus.
+    key-pressed(e) => {
+        if (e.modifiers.control || e.modifiers.meta) && (e.text == "c" || e.text == "C") && Chart.selected-row >= 0 {
+            root.copy-text(Chart.packets-text(Chart.selected-row));
+            return accept;
+        }
+        return reject;
+    }
+    // Copies through a text input, the clipboard Slint offers.
+    clipboard := TextInput { visible: false; width: 0px; height: 0px; }
+    function copy-text(text: string) {
+        clipboard.text = text;
+        clipboard.select-all();
+        clipboard.copy();
+        clipboard.text = "";
     }
     Rectangle { background: MaterialPalette.surface; }
     VerticalLayout {
@@ -367,9 +406,48 @@ export component ChartPage inherits FocusScope {
                         border-width: 1px;
                         border-color: MaterialPalette.outline_variant;
                     }
-                    if Chart.cursor >= 0 && Chart.cursor <= 1: Rectangle {
-                        x: Chart.cursor * parent.width; width: 1px;
+                    if Chart.selected-x >= 0 && Chart.selected-x <= 1: Rectangle {
+                        x: Chart.selected-x * parent.width; width: 1px;
                         background: MaterialPalette.primary;
+                    }
+                    if Chart.cursor-x >= 0: Rectangle {
+                        x: Chart.cursor-x * parent.width; width: 1px;
+                        background: MaterialPalette.on_surface_variant.transparentize(0.4);
+                    }
+                    for value in Chart.cursor-values: Rectangle {
+                        visible: Chart.cursor-x >= 0 && value.y >= 0 && value.y <= 1;
+                        x: Chart.cursor-x * parent.width - 4px;
+                        y: value.y * (parent.height - 1px) - 4px;
+                        width: 9px; height: 9px;
+                        border-radius: 4.5px;
+                        background: DataColors.series[value.series];
+                        border-width: 1.5px;
+                        border-color: MaterialPalette.surface_container_lowest;
+                    }
+                    if Chart.cursor-x >= 0 && Chart.cursor-values.length > 0: Rectangle {
+                        private property <length> line-x: Chart.cursor-x * parent.width;
+                        // Beside the line, on the side with room; at the
+                        // bottom, away from the packet labels.
+                        x: self.line-x + self.width + 16px < parent.width ? self.line-x + 8px : self.line-x - self.width - 8px;
+                        y: parent.height - self.height - 8px;
+                        width: readout.preferred-width + 16px;
+                        height: readout.preferred-height + 12px;
+                        background: MaterialPalette.surface_container_high.transparentize(0.08);
+                        border-radius: 6px;
+                        border-width: 1px;
+                        border-color: MaterialPalette.outline_variant;
+                        readout := VerticalLayout {
+                            x: 8px; y: 6px;
+                            width: parent.width - 16px;
+                            height: parent.height - 12px;
+                            spacing: 2px;
+                            Text { text: Chart.cursor-time; font-size: 11px; color: MaterialPalette.on_surface_variant; }
+                            for value in Chart.cursor-values: Text {
+                                text: value.text;
+                                font-size: 12px;
+                                color: DataColors.series[value.series];
+                            }
+                        }
                     }
                     if !root.gpu-available: Text {
                         text: "Waveforms require the windowed GPU renderer.";
@@ -387,6 +465,12 @@ export component ChartPage inherits FocusScope {
                         ended => { self.pinching = false; }
                         PlotInput {
                             plot-width: plot.width; pinching: pinch.pinching;
+                            changed mouse-x => {
+                                if self.has-hover { Chart.hover(self.mouse-x / max(1px, plot.width)); }
+                            }
+                            changed has-hover => {
+                                if !self.has-hover { Chart.hover(-1); }
+                            }
                             tapped => {
                                 root.focus();
                                 if Chart.selected-row >= 0 { Chart.clear-selection(); }
@@ -451,6 +535,28 @@ export component ChartPage inherits FocusScope {
                     y: 0px;
                     width: root.axis-width;
                     height: parent.height;
+                    // Scroll an axis to zoom it and drag it to move it; it
+                    // then keeps the range set by hand.
+                    TouchArea {
+                        y: plot.y;
+                        height: plot.height;
+                        private property <length> last-y;
+                        mouse-cursor: ns-resize;
+                        pointer-event(e) => {
+                            if e.kind == PointerEventKind.down { self.last-y = self.mouse-y; }
+                        }
+                        moved => {
+                            if self.pressed {
+                                Chart.pan-axis(a, (self.mouse-y - self.last-y) / max(1px, plot.height));
+                                self.last-y = self.mouse-y;
+                            }
+                        }
+                        scroll-event(e) => {
+                            if e.delta-y == 0 { return reject; }
+                            Chart.zoom-axis(a, self.mouse-y / max(1px, plot.height), e.delta-y > 0 ? 0.85 : 1 / 0.85);
+                            return accept;
+                        }
+                    }
                     for label[i] in axis.labels: Text {
                         x: a == 0 ? 0px : 4px;
                         width: parent.width - 4px;
@@ -484,6 +590,11 @@ export component ChartPage inherits FocusScope {
                             text: (Chart.grouped ? "Packet group" : "PD packets") + " · " + Chart.packets.length;
                             color: MaterialPalette.on_surface; font-weight: 600;
                             horizontal-stretch: 1; vertical-alignment: center;
+                        }
+                        TextButton {
+                            text: "Copy";
+                            enabled: Chart.packets.length > 0;
+                            clicked => { root.copy-text(Chart.packets-text(-1)); }
                         }
                         IconButton {
                             icon: Icons.close; tooltip: "Close packet list";

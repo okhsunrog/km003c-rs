@@ -455,7 +455,7 @@ pub fn start() -> Result<(), JsValue> {
         samples: chart::LIVE_SAMPLES,
         ..TimelineCapacity::default()
     });
-    let state = chart::install(&app, Some(live), &preferences.chart_series);
+    let state = chart::install(&app, Some(live), &preferences);
     live::set_chart(state.clone());
     install_downloads(&state);
     chart::set_sharer(&state, FetchSharer);
