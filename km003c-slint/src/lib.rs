@@ -12,6 +12,7 @@ slint::include_modules!();
 mod chart;
 mod firmware;
 mod live;
+mod preferences;
 mod share;
 #[cfg(target_arch = "wasm32")]
 mod web;

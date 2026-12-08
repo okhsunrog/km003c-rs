@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
-use crate::{App, AppSettings, CAPACITY, Chart, FilesTab, Meter, chart};
+use crate::{App, CAPACITY, Chart, FilesTab, Meter, chart};
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
 use km003c_lib::runtime::{Instant, SystemTime};
@@ -432,6 +432,41 @@ fn choose_meter(session: Session, rate: SampleRate, app: slint::Weak<App>) {
 
 thread_local! {
     static APP: RefCell<Option<(App, chart::Shared)>> = const { RefCell::new(None) };
+    /// Stores the settings while the page is open.
+    static KEEPER: RefCell<Option<crate::preferences::Keeper>> = const { RefCell::new(None) };
+}
+
+// The settings live in localStorage, as the JSON the desktop keeps in a file.
+// A browser that refuses storage, as in some private modes, keeps none.
+#[wasm_bindgen(inline_js = "
+const KEY = 'km003c-preferences';
+export function loadPreferences() {
+    try { return localStorage.getItem(KEY); } catch (_) { return null; }
+}
+export function savePreferences(json) {
+    try { localStorage.setItem(KEY, json); return true; } catch (_) { return false; }
+}
+export function warn(message) { console.warn(message); }
+")]
+extern "C" {
+    #[wasm_bindgen(js_name = loadPreferences)]
+    fn load_preferences() -> Option<String>;
+    #[wasm_bindgen(js_name = savePreferences)]
+    fn store_preferences(json: &str) -> bool;
+    #[wasm_bindgen(js_name = warn)]
+    fn web_sys_warn(message: &str);
+}
+
+/// The settings kept from an earlier visit; the first visit gets the dark
+/// theme, as the page always had.
+fn stored_preferences() -> km003c_lib::Preferences {
+    load_preferences()
+        .and_then(|json| km003c_lib::Preferences::from_json(json.as_bytes()).ok())
+        .unwrap_or_else(|| {
+            let mut preferences = km003c_lib::Preferences::default();
+            preferences.theme = km003c_lib::AppearanceTheme::Dark;
+            preferences
+        })
 }
 
 #[wasm_bindgen(start)]
@@ -444,13 +479,12 @@ pub fn start() -> Result<(), JsValue> {
         .select()
         .map_err(|e| e.to_string())?;
     let app = App::new().map_err(|e| e.to_string())?;
-    app.global::<AppSettings>().set_pd_hide_good_crc(true);
-    app.global::<AppSettings>().set_theme_index(2);
     app.set_gpu_charts_available(true);
     let ui = app.global::<Chart>();
     ui.set_browser(true);
     ui.set_desktop(true);
-    let preferences = km003c_lib::Preferences::default();
+    let preferences = stored_preferences();
+    crate::preferences::apply(&app, &preferences);
     let live = Timeline::live(TimelineCapacity {
         samples: chart::LIVE_SAMPLES,
         ..TimelineCapacity::default()
@@ -461,8 +495,15 @@ pub fn start() -> Result<(), JsValue> {
     chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
     app.global::<FilesTab>().set_tables_available(false);
-    app.global::<Meter>()
-        .set_rate_index(live::rate_index(preferences.sample_rate) as i32);
+    // The browser records captures only.
+    app.global::<FilesTab>().set_recording_format_index(0);
+    let keeper = crate::preferences::Keeper::new(&app, &state, preferences.clone(), |preferences| {
+        match preferences.to_json() {
+            Ok(json) if store_preferences(&json) => {}
+            _ => web_sys_warn("Could not keep the settings in localStorage"),
+        }
+    });
+    KEEPER.with(|cell| *cell.borrow_mut() = Some(keeper));
 
     // The meter: the session runs on the page's own executor.
     let (session, events) = Session::spawn();
@@ -472,8 +513,8 @@ pub fn start() -> Result<(), JsValue> {
         app.as_weak(),
         BrowserHost::default(),
         preferences.sample_rate,
-        false,
-        false,
+        preferences.pd_trace_enabled,
+        preferences.identify_in_captures,
     );
     km003c_lib::runtime::spawn(pump.run(events, command_rx));
     live::install_controls(&app, &session, &commands, &state);

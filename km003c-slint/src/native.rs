@@ -1,12 +1,11 @@
-use crate::{App, AppSettings, CAPACITY, Chart, FilesTab, Meter, backend, chart, files};
+use crate::{App, CAPACITY, FilesTab, Meter, backend, chart, files};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
 use km003c_lib::{
-    AppearanceTheme, DeviceState, MeasurementSample, Preferences, RecordingFormat, SampleRate, Session, Timeline,
-    TimelineCapacity,
+    DeviceState, MeasurementSample, Preferences, RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity,
 };
 use slint::wgpu_31::WGPUConfiguration;
 use slint::{ComponentHandle, VecModel};
@@ -14,29 +13,14 @@ use slint_realtime_plot::required_wgpu_settings;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::live::{self, FilesUpdate, Host, Pump, RecordAs, rate_index};
+use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
 use files::{Dirs, Files};
 
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
-/// How often changed settings are written.
-const PREFERENCES_INTERVAL: Duration = Duration::from_secs(2);
 
 /// A USB reset re-enumerates the device. On Android that would need a new
 /// permission grant, and macOS handles it badly, so only reset elsewhere.
 const USB_RESET: bool = !cfg!(any(target_os = "android", target_os = "macos"));
-
-fn record_index(preferences: &Preferences) -> i32 {
-    let record_as = if preferences.record_captures {
-        RecordAs::Capture
-    } else {
-        RecordAs::Table(preferences.recording_format)
-    };
-    RecordAs::ALL.iter().position(|&r| r == record_as).unwrap_or(0) as i32
-}
-
-fn record_at(index: i32) -> RecordAs {
-    RecordAs::at(index)
-}
 
 pub fn main() {
     #[cfg(not(target_os = "android"))]
@@ -63,33 +47,6 @@ fn desktop_dirs() -> Dirs {
 #[cfg(target_os = "android")]
 fn desktop_dirs() -> Dirs {
     unreachable!("Android starts in android_main")
-}
-
-/// The UI's settings as preferences, keeping the fields it has no control for.
-fn current_preferences(app: &App, chart: &chart::Shared, saved: &Preferences) -> Preferences {
-    let mut preferences = saved.clone();
-    preferences.theme = match app.global::<AppSettings>().get_theme_index() {
-        1 => AppearanceTheme::Light,
-        2 => AppearanceTheme::Dark,
-        _ => AppearanceTheme::System,
-    };
-    if let Some(&rate) = SampleRate::ALL.get(app.global::<Meter>().get_rate_index().max(0) as usize) {
-        preferences.sample_rate = rate;
-    }
-    preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));
-    preferences.chart_series = chart.borrow().shown_series();
-    (preferences.y_scale, preferences.y_ranges) = chart.borrow().y_scale();
-    match record_at(app.global::<FilesTab>().get_recording_format_index()) {
-        RecordAs::Capture => preferences.record_captures = true,
-        RecordAs::Table(format) => {
-            preferences.record_captures = false;
-            preferences.recording_format = format;
-        }
-    }
-    preferences.pd_hide_good_crc = app.global::<AppSettings>().get_pd_hide_good_crc();
-    preferences.pd_trace_enabled = app.global::<AppSettings>().get_pd_trace_enabled();
-    preferences.identify_in_captures = app.global::<AppSettings>().get_identify_in_captures();
-    preferences
 }
 
 /// Run the app; `customize` adjusts the window before it is shown.
@@ -120,23 +77,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let app = App::new().expect("failed to create the window");
     app.set_gpu_charts_available(!headless);
     customize(&app);
-    app.global::<AppSettings>().set_theme_index(match preferences.theme {
-        AppearanceTheme::System => 0,
-        AppearanceTheme::Light => 1,
-        AppearanceTheme::Dark => 2,
-    });
-    app.global::<Meter>().set_rate_index(rate_index(initial_rate) as i32);
-    if let Some(seconds) = preferences.time_window_seconds {
-        app.global::<Chart>().set_time_window(seconds as f32);
-    }
-    app.global::<FilesTab>()
-        .set_recording_format_index(record_index(&preferences));
-    app.global::<AppSettings>()
-        .set_pd_hide_good_crc(preferences.pd_hide_good_crc);
-    app.global::<AppSettings>()
-        .set_pd_trace_enabled(preferences.pd_trace_enabled);
-    app.global::<AppSettings>()
-        .set_identify_in_captures(preferences.identify_in_captures);
+    crate::preferences::apply(&app, &preferences);
     app.global::<FilesTab>()
         .set_recordings_dir(dirs.recordings.display().to_string().into());
 
@@ -232,34 +173,12 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    // Settings are written when they change, checked on a timer so a pinch
-    // zoom does not write the file on every frame.
-    let saved_preferences = Rc::new(RefCell::new(preferences));
-    let save_preferences = {
-        let weak = app.as_weak();
-        let saved = saved_preferences.clone();
-        let path = dirs.preferences.clone();
-        let chart = chart.clone();
-        move || {
-            let Some(app) = weak.upgrade() else {
-                return;
-            };
-            let current = current_preferences(&app, &chart, &saved.borrow());
-            if current == *saved.borrow() {
-                return;
-            }
-            if let Err(error) = current.save(&path) {
-                warn!("Could not save preferences to {}: {error}", path.display());
-            }
-            *saved.borrow_mut() = current;
+    let path = dirs.preferences.clone();
+    let preferences = crate::preferences::Keeper::new(&app, &chart, preferences, move |preferences| {
+        if let Err(error) = preferences.save(&path) {
+            warn!("Could not save preferences to {}: {error}", path.display());
         }
-    };
-    let preferences_timer = slint::Timer::default();
-    preferences_timer.start(
-        slint::TimerMode::Repeated,
-        PREFERENCES_INTERVAL,
-        save_preferences.clone(),
-    );
+    });
 
     if headless {
         info!("Headless MCP inspection uses software rendering; GPU charts require a windowed backend");
@@ -268,7 +187,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     }
     app.run().expect("event loop failed");
 
-    save_preferences();
+    preferences.store_now();
     let _ = session.disconnect();
     // Dropping the runtime drops a running recorder, which writes its file.
     runtime.shutdown_timeout(Duration::from_secs(5));

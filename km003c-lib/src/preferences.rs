@@ -117,7 +117,14 @@ impl Preferences {
     /// from a newer version, keeps its default instead of discarding every
     /// other setting.
     pub fn try_load(path: &Path) -> Result<Self, PreferencesError> {
-        let stored: serde_json::Value = serde_json::from_slice(&std::fs::read(path)?)?;
+        Self::from_json(&std::fs::read(path)?)
+    }
+
+    /// Read preferences stored as JSON, such as in a browser's storage, the
+    /// way [`Self::try_load`] reads a file: a field this version cannot read
+    /// keeps its default.
+    pub fn from_json(json: &[u8]) -> Result<Self, PreferencesError> {
+        let stored: serde_json::Value = serde_json::from_slice(json)?;
         let serde_json::Value::Object(fields) = stored else {
             return Ok(serde_json::from_value(stored)?);
         };
@@ -134,6 +141,11 @@ impl Preferences {
         Ok(serde_json::from_value(merged)?)
     }
 
+    /// The preferences as JSON, as [`Self::save`] writes them.
+    pub fn to_json(&self) -> Result<String, PreferencesError> {
+        Ok(serde_json::to_string_pretty(self)?)
+    }
+
     /// Write `path`, creating its directory. The file is replaced whole, so a
     /// crash mid-write leaves the previous version.
     pub fn save(&self, path: &Path) -> Result<(), PreferencesError> {
@@ -145,7 +157,7 @@ impl Preferences {
         {
             use std::io::Write;
             let mut file = std::fs::File::create(&partial)?;
-            file.write_all(&serde_json::to_vec_pretty(self)?)?;
+            file.write_all(self.to_json()?.as_bytes())?;
             // On disk before the rename, so a power loss cannot leave an
             // empty file under the real name.
             file.sync_all()?;
@@ -210,6 +222,18 @@ mod tests {
             "the older name is still read"
         );
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn preferences_round_trip_through_json() {
+        let preferences = Preferences {
+            sample_rate: SampleRate::Sps2,
+            chart_series: vec![Metric::Voltage],
+            ..Preferences::default()
+        };
+        let json = preferences.to_json().unwrap();
+        assert_eq!(Preferences::from_json(json.as_bytes()).unwrap(), preferences);
+        assert!(Preferences::from_json(b"not json").is_err());
     }
 
     #[test]

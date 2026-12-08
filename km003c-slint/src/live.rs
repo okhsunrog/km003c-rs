@@ -614,8 +614,15 @@ impl<H: Host> Pump<H> {
             host,
             accumulator: MeasurementAccumulator::default(),
             rate,
-            last_readout: Instant::now() - READOUT_INTERVAL,
-            last_pd_status: Instant::now() - PD_STATUS_INTERVAL,
+            // In the browser the clock starts with the page, so an interval
+            // back from now may not exist yet; the first update then waits
+            // for one interval.
+            last_readout: Instant::now()
+                .checked_sub(READOUT_INTERVAL)
+                .unwrap_or_else(Instant::now),
+            last_pd_status: Instant::now()
+                .checked_sub(PD_STATUS_INTERVAL)
+                .unwrap_or_else(Instant::now),
             pd_trace_enabled,
             identify,
             device: None,

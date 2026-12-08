@@ -479,8 +479,7 @@ impl State {
         }
     }
 
-    /// The manual ranges, for the preferences.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// The scale mode and the manual ranges, for the preferences.
     pub fn y_scale(&self) -> (PlotScaleMode, BTreeMap<String, [f64; 2]>) {
         let ranges = self
             .y_ranges
@@ -490,8 +489,7 @@ impl State {
         (self.y_scale, ranges)
     }
 
-    /// The series shown, for the preferences. The browser keeps none yet.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    /// The series shown, for the preferences.
     pub fn shown_series(&self) -> Vec<Metric> {
         SERIES
             .iter()

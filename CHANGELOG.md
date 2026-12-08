@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
+- The web app keeps its settings in localStorage, as the JSON the desktop
+  keeps in a file (`Preferences::from_json`, `to_json`); applying and
+  storing them is shared by every build of the app.
 - The Slint chart's cursor, showing the time and the value of every shown
   series under the pointer; value axes that are stable, fitted to the data
   in view or set by hand by scrolling and dragging them
@@ -472,6 +475,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The web app no longer panics when it starts within a quarter second of
+  the page loading, as in a fast or headless browser: the meter's pump
+  subtracted an interval from a clock that starts with the page.
 - Serializing a packet whose payload or word count exceeds its header field
   panicked; `Packet::to_raw_packet` and the new `RawPacket::to_bytes` return
   `KMError::FieldOverflow` (`From<RawPacket> for Bytes` documents its panic

@@ -119,7 +119,8 @@ the meter's serial number and UUID (off by default). Below them, what the
 meter tells about itself, and its own settings: language, brightness, when
 the screen dims and when the screen saver starts, theme and the saved
 orientation, written to the meter as they change. Settings are remembered
-between runs in the platform's config directory.
+between runs in the platform's config directory, and in localStorage in the
+browser.
 
 ## Firmware
 
@@ -134,7 +135,6 @@ While the tab uses the meter, the session does not connect to it. See
 ## To do
 
 - The UI scale, on the Settings tab.
-- Keeping the preferences in the browser.
 - Selecting and exporting a part of the data, with formats shared with the
   CLI (to be designed).
 - On Android: the share sheet and the system file picker.
@@ -229,7 +229,8 @@ other browsers with WebUSB it streams from the meter like the desktop app:
 page connects to it on its own, also after the meter is plugged in again.
 Captures record in memory and download when they stop; Parquet and CSV need
 the desktop app, as does exporting the meter's own recordings, which open on
-the chart instead. Settings are not kept between visits yet.
+the chart instead. Settings are kept in the browser's localStorage, as the
+same JSON the desktop writes to a file.
 
 It opens captures (**Open capture…**, Ctrl/Cmd+O or a file dropped on the
 page) and shared links (`?share=<id>`). Browsers without WebUSB, such as
