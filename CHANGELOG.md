@@ -262,6 +262,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Slint chart follows the newest sample rather than the newest event, so
   pausing the measurements holds it still while PD status keeps arriving.
   The chart's module and global are named `chart` and `Chart`.
+- The Slint app has a Settings tab: the theme, the PD options and the
+  meter's serial in captures (moved out of View), what the meter tells about
+  itself (model, firmware and its date, hardware, manufacture date, serial,
+  Hardware ID, authorization level), and the meter's settings, read without
+  pausing the stream (`Session::request_settings`, `SessionEvent::Settings`).
+- `Settings` names what it decodes: `language()`, `theme()` and
+  `screen_orientation()` return `Language`, `ThemeColor` and
+  `ScreenOrientation` instead of raw indices, and `described()` lists every
+  setting as a name and a value for front ends to show alike. The Python
+  dictionary has `language`, `theme_color` as names and
+  `screen_orientation_degrees`.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

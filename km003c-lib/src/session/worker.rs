@@ -61,6 +61,9 @@ pub async fn run(tx: mpsc::UnboundedSender<SessionEvent>, mut cmd_rx: mpsc::Unbo
                     "the meter is not connected".to_string(),
                 ));
             }
+            SessionCommand::RequestSettings => {
+                let _ = tx.send(SessionEvent::SettingsFailed("the meter is not connected".to_string()));
+            }
             command => debug!("Ignoring command while disconnected: {command:?}"),
         }
     }
@@ -159,6 +162,9 @@ pub(super) async fn discover_and_open(
                     let _ = tx.send(SessionEvent::OfflineOperationFailed(
                         "the meter is not connected yet".to_string(),
                     ));
+                }
+                Some(SessionCommand::RequestSettings) => {
+                    let _ = tx.send(SessionEvent::SettingsFailed("the meter is not connected yet".to_string()));
                 }
                 Some(_) => {}
             },
@@ -291,6 +297,12 @@ pub(super) async fn stream(
                     "Firmware PD trace collection {}",
                     if enabled { "enabled" } else { "disabled" }
                 );
+            }
+            Ok(SessionCommand::RequestSettings) => {
+                let _ = tx.send(match device.request_settings().await {
+                    Ok(settings) => SessionEvent::Settings(Box::new(settings)),
+                    Err(error) => SessionEvent::SettingsFailed(format!("Could not read the settings: {error}")),
+                });
             }
             Ok(SessionCommand::RequestOfflineCatalog) => {
                 info!("Loading offline recording catalog");

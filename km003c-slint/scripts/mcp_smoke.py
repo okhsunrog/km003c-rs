@@ -160,22 +160,22 @@ def exercise(binary, output, backend="headless-software"):
                 assert client.data("get_element_properties", elementHandle=record)["accessibleLabel"] == "Start recording"
                 client.find(root, "Connect the KM003C to start measuring", "Text")
                 client.find(root, "Waveforms require the windowed GPU renderer.", "Text")
-                client.click(root, "View")
+                client.click(root, "Settings", "Tab")
+                client.find(root, "Connect the KM003C to see what it is and how it is set up.", "Text")
                 client.click(root, "Light")
-                client.screenshot(window, output / "chart-light.png")
-                client.click(root, "View")
+                client.screenshot(window, output / "settings-light.png")
                 client.click(root, "Dark")
-                client.screenshot(window, output / "chart-dark.png")
+                client.screenshot(window, output / "settings-dark.png")
+                chip = client.find(root, "Hide GoodCRC", "Button")
+                checked = client.data("get_element_properties", elementHandle=chip).get("accessibleChecked", False)
+                client.click(root, "Hide GoodCRC")
+                client.click(root, "Chart", "Tab")
 
                 # One chart: its series are switched on and off.
                 power = client.find(root, "Power", "Button")
                 assert not client.data("get_element_properties", elementHandle=power).get("accessibleChecked", False)
                 client.click(root, "Power")
                 assert client.data("get_element_properties", elementHandle=power).get("accessibleChecked", False)
-                client.click(root, "View")
-                chip = client.find(root, "Hide GoodCRC", "Button")
-                checked = client.data("get_element_properties", elementHandle=chip).get("accessibleChecked", False)
-                client.click(root, "Hide GoodCRC")
                 client.click(root, "Files", "Tab")
                 client.find(root, "Recorded and saved captures appear here.", "Text")
                 client.screenshot(window, output / "files-dark.png")
@@ -194,7 +194,7 @@ def exercise(binary, output, backend="headless-software"):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("The changed preferences were not saved")
                     time.sleep(0.1)
-                report = {"passed": ["opened capture and selected packet", "display-free startup", "query pipeline", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
+                report = {"passed": ["opened capture and selected packet", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
                 (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
                 print("MCP smoke test passed:", output)
             finally:

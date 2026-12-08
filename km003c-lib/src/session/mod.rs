@@ -59,6 +59,10 @@ pub enum SessionEvent {
     OfflineLogDownloaded(OfflineLog),
     /// An offline catalog or download operation failed.
     OfflineOperationFailed(String),
+    /// The meter's settings, as asked for with [`Session::request_settings`].
+    Settings(Box<crate::settings::Settings>),
+    /// Reading the settings failed.
+    SettingsFailed(String),
     /// Streaming started at the given rate.
     StreamingStarted(SampleRate),
     /// Streaming stopped.
@@ -96,6 +100,8 @@ pub enum SessionCommand {
     RequestOfflineCatalog,
     /// Download one catalog entry from device memory.
     DownloadOfflineLog(LogMetadata),
+    /// Read the meter's settings; answered with [`SessionEvent::Settings`].
+    RequestSettings,
     /// Stop streaming and disconnect.
     Disconnect,
     /// An idle-loop barrier used after Disconnect. Never acknowledges an open session.
@@ -162,6 +168,11 @@ impl Session {
     /// Connect to an already opened device and start streaming.
     pub fn connect_device(&self, device: nusb::Device, rate: SampleRate) -> Result<(), SessionClosed> {
         self.send(SessionCommand::ConnectDevice { device, rate })
+    }
+
+    /// Read the meter's settings, between polls without pausing the stream.
+    pub fn request_settings(&self) -> Result<(), SessionClosed> {
+        self.send(SessionCommand::RequestSettings)
     }
 
     pub fn set_sample_rate(&self, rate: SampleRate) -> Result<(), SessionClosed> {

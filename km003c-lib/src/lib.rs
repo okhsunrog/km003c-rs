@@ -88,7 +88,7 @@ pub use recording::{
 };
 pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 pub use session::{Session, SessionClosed, SessionCommand, SessionEvent};
-pub use settings::Settings;
+pub use settings::{Language, ScreenOrientation, Settings, ThemeColor};
 #[cfg(feature = "usbpd")]
 pub use timeline::{Timed, Timeline, TimelineCapacity};
 pub use uom;

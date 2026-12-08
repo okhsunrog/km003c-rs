@@ -31,6 +31,7 @@ global AppIcons {
     out property <image> record: @image-url("icons/fiber_manual_record.svg");
     out property <image> stop: @image-url("icons/stop.svg");
     out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
 }
 
 // Dims its content and swallows its input while disabled, for components such
@@ -99,6 +100,31 @@ component Readout inherits Surface {
             overflow: clip;
             wrap: no-wrap;
         }
+    }
+}
+
+// One line of information: a label and its value.
+export struct InfoRow {
+    label: string,
+    value: string,
+}
+
+component InfoRowView inherits HorizontalLayout {
+    in property <InfoRow> entry;
+    spacing: 12px;
+    MaterialText {
+        text: root.entry.label;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface_variant;
+        width: 40%;
+        wrap: word-wrap;
+    }
+    MaterialText {
+        text: root.entry.value;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
     }
 }
 
@@ -185,8 +211,14 @@ export component App inherits MaterialWindow {
     in property <bool> connected;
     callback toggle-streaming();
 
-    // 0: chart, 1: files.
+    // 0: chart, 1: files, 2: settings.
     in-out property <int> tab: 0;
+
+    // Settings tab: what the meter tells about itself, and its settings.
+    in property <[InfoRow]> meter-info;
+    in property <[InfoRow]> meter-settings;
+    in property <string> meter-settings-status;
+    callback settings-refresh();
     private property <bool> wide: root.width >= 1100px;
     private property <bool> tall: root.height >= 520px;
     in-out property <int> theme-index: 0;
@@ -200,7 +232,10 @@ export component App inherits MaterialWindow {
         Palette.color-scheme = root.theme-index == 1 ? ColorScheme.light : root.theme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
     changed recording => { if root.recording { root.recording-seconds = 0; } }
-    changed tab => { if root.tab == 1 { root.captures-refresh(); } }
+    changed tab => {
+        if root.tab == 1 { root.captures-refresh(); }
+        if root.tab == 2 { root.settings-refresh(); }
+    }
 
     Timer {
         interval: 500ms;
@@ -281,6 +316,7 @@ export component App inherits MaterialWindow {
             items: [
                 { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                 { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
+                { icon: AppIcons.settings, selected_icon: AppIcons.settings, text: "Settings" },
             ];
             current_index <=> root.tab;
         }
@@ -557,17 +593,123 @@ export component App inherits MaterialWindow {
                         }
                     }
                 }
+
+                if root.tab == 2: ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+                    content-width: self.visible-width;
+                    content-height: max(self.visible-height, settings-page.min-height);
+                    settings-page := VerticalLayout {
+                        x: (parent.content-width - self.width) / 2;
+                        width: min(parent.content-width, 760px);
+                        padding: 16px;
+                        spacing: 12px;
+                        alignment: start;
+
+                        Surface {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                MaterialText { text: "Appearance"; style: MaterialTypography.title_medium; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    for name[index] in ["System", "Light", "Dark"]: FilterChip {
+                                        toggle-on-click: false;
+                                        text: name;
+                                        checked: root.theme-index == index;
+                                        clicked => { root.theme-index = index; }
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                MaterialText { text: "USB PD"; style: MaterialTypography.title_medium; }
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    alignment: start;
+                                    FilterChip { text: "Hide GoodCRC"; checked <=> root.pd-hide-good-crc; }
+                                    FilterChip {
+                                        text: "Firmware trace";
+                                        tooltip: "Also read the Type-C and protocol-engine trace of the KM003C firmware";
+                                        checked <=> root.pd-trace-enabled;
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                MaterialText { text: "Captures"; style: MaterialTypography.title_medium; }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    FilterChip {
+                                        text: "Include the meter's serial";
+                                        tooltip: "Store the meter's serial number and UUID in the captures recorded and saved from now on";
+                                        checked <=> root.identify-in-captures;
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                MaterialText { text: "Meter"; style: MaterialTypography.title_medium; }
+                                if root.meter-info.length == 0: MaterialText {
+                                    text: "Connect the KM003C to see what it is and how it is set up.";
+                                    style: MaterialTypography.body_medium;
+                                    color: MaterialPalette.on_surface_variant;
+                                    wrap: word-wrap;
+                                }
+                                for row in root.meter-info: InfoRowView { entry: row; }
+                            }
+                        }
+
+                        if root.connected: Surface {
+                            VerticalLayout {
+                                padding: 12px;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    MaterialText {
+                                        text: "Meter settings";
+                                        style: MaterialTypography.title_medium;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+                                    TextButton { text: "Read again"; clicked => { root.settings-refresh(); } }
+                                }
+                                if root.meter-settings-status != "": MaterialText {
+                                    text: root.meter-settings-status;
+                                    style: MaterialTypography.body_small;
+                                    color: MaterialPalette.on_surface_variant;
+                                    wrap: word-wrap;
+                                }
+                                for row in root.meter-settings: InfoRowView { entry: row; }
+                            }
+                        }
+                    }
+                }
             }
 
             if !root.wide && root.tall: NavigationBar {
                 items: [
                     { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                     { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
+                    { icon: AppIcons.settings, selected_icon: AppIcons.settings, text: "Settings" },
                 ];
                 current_index <=> root.tab;
             }
             if !root.wide && !root.tall: SecondaryTabBar {
-                items: [{ text: "Chart" }, { text: "Files" }];
+                items: [{ text: "Chart" }, { text: "Files" }, { text: "Settings" }];
                 current_index <=> root.tab;
             }
 
@@ -593,39 +735,6 @@ export component App inherits MaterialWindow {
         view-menu-content := VerticalLayout {
             padding: 12px;
             spacing: 8px;
-            MaterialText {
-                text: "Appearance";
-                style: MaterialTypography.title_medium;
-            }
-
-            for name[index] in ["System", "Light", "Dark"]: FilterChip {
-                toggle-on-click: false;
-                text: name;
-                checked: root.theme-index == index;
-                clicked => { root.theme-index = index; }
-            }
-            MaterialText {
-                text: "USB PD";
-                style: MaterialTypography.title_medium;
-            }
-            FilterChip {
-                text: "Hide GoodCRC";
-                checked <=> root.pd-hide-good-crc;
-            }
-            FilterChip {
-                text: "Firmware trace";
-                tooltip: "Also read the Type-C and protocol-engine trace of the KM003C firmware";
-                checked <=> root.pd-trace-enabled;
-            }
-            MaterialText {
-                text: "Captures";
-                style: MaterialTypography.title_medium;
-            }
-            FilterChip {
-                text: "Include the meter's serial";
-                tooltip: "Store the meter's serial number and UUID in the captures recorded and saved from now on";
-                checked <=> root.identify-in-captures;
-            }
             TextButton {
                 text: "Open a shared link…";
                 clicked => { Chart.link-dialog = true; }

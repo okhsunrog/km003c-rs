@@ -74,6 +74,94 @@ mod fields {
 
 use fields::{SettingsAFields, SettingsBFields};
 
+/// The language of the meter's screen (0 Chinese, 1 English, as checked on a
+/// meter by open-powerz).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Language {
+    Chinese,
+    English,
+}
+
+impl std::fmt::Display for Language {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Chinese => "Chinese",
+            Self::English => "English",
+        })
+    }
+}
+
+/// The colour theme of the meter's screen. The firmware's palette has an
+/// eighth entry its menu never offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ThemeColor {
+    Blue,
+    Green,
+    Pink,
+    Orange,
+    Yellow,
+    DarkGreen,
+    Cyan,
+    /// The palette's eighth entry.
+    Unnamed,
+}
+
+impl ThemeColor {
+    fn from_index(index: u8) -> Self {
+        match index {
+            0 => Self::Blue,
+            1 => Self::Green,
+            2 => Self::Pink,
+            3 => Self::Orange,
+            4 => Self::Yellow,
+            5 => Self::DarkGreen,
+            6 => Self::Cyan,
+            _ => Self::Unnamed,
+        }
+    }
+}
+
+impl std::fmt::Display for ThemeColor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Blue => "blue",
+            Self::Green => "green",
+            Self::Pink => "pink",
+            Self::Orange => "orange",
+            Self::Yellow => "yellow",
+            Self::DarkGreen => "dark green",
+            Self::Cyan => "cyan",
+            Self::Unnamed => "unnamed (palette entry 7)",
+        })
+    }
+}
+
+/// The saved orientation of the meter's screen, turned clockwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScreenOrientation {
+    Up,
+    Right,
+    Down,
+    Left,
+}
+
+impl ScreenOrientation {
+    pub const fn degrees(self) -> u16 {
+        match self {
+            Self::Up => 0,
+            Self::Right => 90,
+            Self::Down => 180,
+            Self::Left => 270,
+        }
+    }
+}
+
+impl std::fmt::Display for ScreenOrientation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}°", self.degrees())
+    }
+}
+
 /// Lossless, read-only representation of a GetData(Settings) payload.
 ///
 /// Unknown fields remain available through [`Self::settings_a_raw`] and
@@ -180,13 +268,12 @@ impl Settings {
         SettingsBFields::from_bytes(self.settings_b_flags().to_le_bytes())
     }
 
-    /// Firmware language-table selection, encoded as 0 or 1.
-    ///
-    /// The mapping from these indices to a particular language is not yet
-    /// independently confirmed, so this accessor deliberately returns the
-    /// stored index rather than guessing an enum variant.
-    pub fn language_selection(&self) -> u8 {
-        self.settings_a_fields().language_selection()
+    /// The language of the meter's screen.
+    pub fn language(&self) -> Language {
+        match self.settings_a_fields().language_selection() {
+            0 => Language::Chinese,
+            _ => Language::English,
+        }
     }
 
     /// Whether firmware marks the device as requiring calibration.
@@ -216,9 +303,9 @@ impl Settings {
         )
     }
 
-    /// Index into the firmware's eight-colour theme palette.
-    pub fn theme_color(&self) -> u8 {
-        self.settings_a_fields().theme_color()
+    /// The colour theme of the meter's screen.
+    pub fn theme(&self) -> ThemeColor {
+        ThemeColor::from_index(self.settings_a_fields().theme_color())
     }
 
     /// Offline recording "Save interval": time between stored samples.
@@ -258,9 +345,60 @@ impl Settings {
         read_u32(&self.bytes, RECORD_DATA_OFFSET_OFFSET)
     }
 
-    /// Display orientation index stored by firmware, in the range 0..=3.
-    pub fn screen_orientation(&self) -> u8 {
-        self.settings_b_fields().screen_orientation()
+    /// The saved screen orientation; the screen follows the meter's position
+    /// instead while [`Self::auto_rotate`] is on.
+    pub fn screen_orientation(&self) -> ScreenOrientation {
+        match self.settings_b_fields().screen_orientation() {
+            0 => ScreenOrientation::Up,
+            1 => ScreenOrientation::Right,
+            2 => ScreenOrientation::Down,
+            _ => ScreenOrientation::Left,
+        }
+    }
+
+    /// The settings for people to read, each a name and its value, in the
+    /// order of the meter's own menu. Every front end lists them alike.
+    pub fn described(&self) -> Vec<(&'static str, String)> {
+        let off_or_seconds = |time: Option<Time>| {
+            time.map_or_else(|| "off".to_string(), |time| format!("{:.0} s", time.get::<second>()))
+        };
+        let mut lines = vec![
+            ("Language", self.language().to_string()),
+            ("Brightness", format!("{:.0} %", self.brightness().get::<percent>())),
+            ("Dim the screen after", off_or_seconds(self.auto_dim_timeout())),
+            ("Screen saver after", off_or_seconds(self.screen_saver_timeout())),
+            ("Colour theme", self.theme().to_string()),
+            (
+                "Screen orientation",
+                if self.auto_rotate() {
+                    "follows the meter's position".to_string()
+                } else {
+                    self.screen_orientation().to_string()
+                },
+            ),
+            ("Sample rate at start", self.saved_sample_rate().to_string()),
+            (
+                "Recording on the meter",
+                format!(
+                    "every {:.0} s, from {:.0} mA to {:.0} mA, up to {} samples",
+                    self.record_interval().get::<second>(),
+                    self.record_start_threshold().get::<milliampere>(),
+                    self.record_stop_threshold().get::<milliampere>(),
+                    self.record_max_samples()
+                ),
+            ),
+            ("Next recording file", format!("{}…", self.record_file_letter())),
+        ];
+        if let Some(name) = self.device_name() {
+            lines.push(("Device name", name.to_string()));
+        }
+        if self.is_uncalibrated() {
+            lines.push(("Calibration", "missing".to_string()));
+        }
+        if !self.settings_a_checksum_matches() || !self.settings_b_checksum_matches() {
+            lines.push(("Checksum", "stale; the meter rewrites it when it saves".to_string()));
+        }
+        lines
     }
 
     /// The AdcQueue sample rate the meter restores at boot (V1.9.9 passes
@@ -338,7 +476,7 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
         let dict = pyo3::types::PyDict::new(py);
         dict.set_item("settings_a_flags", self.settings_a_flags())?;
         dict.set_item("settings_b_flags", self.settings_b_flags())?;
-        dict.set_item("language_selection", self.language_selection())?;
+        dict.set_item("language", self.language().to_string())?;
         dict.set_item("uncalibrated", self.is_uncalibrated())?;
         dict.set_item("brightness_percent", self.brightness().get::<percent>())?;
         dict.set_item("auto_dim_timeout_s", self.auto_dim_timeout().map(|t| t.get::<second>()))?;
@@ -346,7 +484,7 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
             "screen_saver_timeout_s",
             self.screen_saver_timeout().map(|t| t.get::<second>()),
         )?;
-        dict.set_item("theme_color", self.theme_color())?;
+        dict.set_item("theme_color", self.theme().to_string())?;
         dict.set_item("record_interval_s", self.record_interval().get::<second>())?;
         dict.set_item(
             "record_start_threshold_ma",
@@ -359,7 +497,7 @@ impl<'py> pyo3::IntoPyObject<'py> for Settings {
         dict.set_item("record_max_samples", self.record_max_samples())?;
         dict.set_item("record_file_letter", self.record_file_letter().to_string())?;
         dict.set_item("record_data_offset", self.record_data_offset())?;
-        dict.set_item("screen_orientation", self.screen_orientation())?;
+        dict.set_item("screen_orientation_degrees", self.screen_orientation().degrees())?;
         dict.set_item("saved_sample_rate_index", self.saved_sample_rate().index())?;
         dict.set_item("auto_rotate", self.auto_rotate())?;
         dict.set_item("selected_main_page", self.selected_main_page())?;

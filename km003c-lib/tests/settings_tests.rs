@@ -28,12 +28,12 @@ fn parses_confirmed_fields_from_captured_settings() {
     let settings = Settings::from_bytes(&captured).unwrap();
 
     assert_eq!(settings.settings_a_flags(), 0xf850_0161);
-    assert_eq!(settings.language_selection(), 1);
+    assert_eq!(settings.language(), km003c_lib::Language::English);
     assert!(!settings.is_uncalibrated());
     assert_eq!(settings.brightness().get::<percent>(), 44.0);
     assert_eq!(settings.auto_dim_timeout(), None);
     assert_eq!(settings.screen_saver_timeout(), None);
-    assert_eq!(settings.theme_color(), 0);
+    assert_eq!(settings.theme(), km003c_lib::ThemeColor::Blue);
     assert_eq!(settings.record_interval().get::<second>(), 10.0);
     assert_eq!(settings.record_start_threshold().get::<milliampere>(), 0.0);
     assert_eq!(settings.record_stop_threshold().get::<milliampere>(), 0.0);
@@ -42,7 +42,11 @@ fn parses_confirmed_fields_from_captured_settings() {
     assert_eq!(settings.record_data_offset(), 0);
 
     assert_eq!(settings.settings_b_flags(), 0x43);
-    assert_eq!(settings.screen_orientation(), 3);
+    assert_eq!(settings.screen_orientation(), km003c_lib::ScreenOrientation::Left);
+    assert_eq!(
+        settings.described()[..2],
+        [("Language", "English".to_string()), ("Brightness", "44 %".to_string())]
+    );
     assert_eq!(settings.saved_sample_rate(), km003c_lib::SampleRate::Sps2);
     assert!(settings.auto_rotate());
     assert_eq!(settings.selected_main_page(), 1);

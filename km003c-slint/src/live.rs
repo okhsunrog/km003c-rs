@@ -21,7 +21,7 @@ use slint::{ComponentHandle, VecModel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{App, OfflineRow, chart};
+use crate::{App, InfoRow, OfflineRow, chart};
 
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
 /// PD status arrives with every poll; the CC readout does not need that rate.
@@ -67,6 +67,8 @@ pub enum UiCommand {
     SetPdTrace(bool),
     /// Include the meter's serial number and UUID in captures.
     SetIdentify(bool),
+    /// Read the meter's settings for the Settings tab.
+    ReadSettings,
 }
 
 /// Changes to the Files tab.
@@ -153,6 +155,12 @@ pub fn install_controls(
     commands: &mpsc::UnboundedSender<UiCommand>,
     chart: &chart::Shared,
 ) {
+    {
+        let commands = commands.clone();
+        app.on_settings_refresh(move || {
+            let _ = commands.send(UiCommand::ReadSettings);
+        });
+    }
     {
         let session = session.clone();
         app.on_rate_selected(move |index| {
@@ -444,6 +452,48 @@ fn summarize_pd(timeline: &Timeline) -> String {
     summary
 }
 
+fn row(label: &str, value: impl Into<slint::SharedString>) -> InfoRow {
+    InfoRow {
+        label: label.into(),
+        value: value.into(),
+    }
+}
+
+/// What the meter tells about itself when it connects.
+fn show_meter_info(app: &slint::Weak<App>, device: &DeviceState) {
+    let info = &device.info;
+    let rows = vec![
+        row("Model", info.model.as_str()),
+        row("Firmware", format!("{} ({})", info.fw_version, info.fw_date)),
+        row("Hardware", info.hw_version.as_str()),
+        row("Made", info.mfg_date.as_str()),
+        row("Serial", info.serial_id.as_str()),
+        row("Hardware ID", device.hardware_id.to_string()),
+        row("Authorization level", device.auth_level.to_string()),
+    ];
+    let _ = app.upgrade_in_event_loop(move |app| app.set_meter_info(Rc::new(VecModel::from(rows)).into()));
+}
+
+fn show_settings(app: &slint::Weak<App>, rows: Option<Vec<InfoRow>>, status: Option<String>) {
+    let _ = app.upgrade_in_event_loop(move |app| {
+        if let Some(rows) = rows {
+            app.set_meter_settings(Rc::new(VecModel::from(rows)).into());
+        }
+        if let Some(status) = status {
+            app.set_meter_settings_status(status.into());
+        }
+    });
+}
+
+/// The meter's settings as the Settings tab lists them.
+fn settings_rows(settings: &km003c_lib::Settings) -> Vec<InfoRow> {
+    settings
+        .described()
+        .into_iter()
+        .map(|(label, value)| row(label, value))
+        .collect()
+}
+
 pub fn rate_index(rate: SampleRate) -> usize {
     usize::from(rate.index())
 }
@@ -524,6 +574,19 @@ impl<H: Host> Pump<H> {
                 self.identify = identify;
                 if let Some(device) = &self.device {
                     self.send_capture_metadata(device);
+                }
+                FilesUpdate::default()
+            }
+            UiCommand::ReadSettings => {
+                if self.device.is_some() {
+                    let _ = self.session.request_settings();
+                    show_settings(&self.app, None, Some("Reading the meter's settings…".to_string()));
+                } else {
+                    show_settings(
+                        &self.app,
+                        Some(Vec::new()),
+                        Some("Connect the KM003C to read its settings".to_string()),
+                    );
                 }
                 FilesUpdate::default()
             }
@@ -619,6 +682,7 @@ impl<H: Host> Pump<H> {
                         ..Readout::default()
                     },
                 );
+                show_meter_info(&self.app, &state);
                 self.device = Some(state);
             }
             SessionEvent::WaitingForDevice => update_ui(&self.app, status("Waiting for the KM003C...".to_string())),
@@ -641,6 +705,10 @@ impl<H: Host> Pump<H> {
                     },
                 );
                 self.device = None;
+                show_settings(&self.app, Some(Vec::new()), Some(String::new()));
+                let _ = self
+                    .app
+                    .upgrade_in_event_loop(|app| app.set_meter_info(Rc::new(VecModel::default()).into()));
                 apply_files(&self.app, self.host.device_disconnected());
                 // The data and the contract stay: the sink may still be plugged in.
                 feed(&self.app, false, Timeline::device_disconnected);
@@ -654,6 +722,10 @@ impl<H: Host> Pump<H> {
                 apply_files(&self.app, self.host.downloaded(log, self.device.as_deref()));
             }
             SessionEvent::OfflineOperationFailed(error) => apply_files(&self.app, self.host.offline_failed(error)),
+            SessionEvent::Settings(settings) => {
+                show_settings(&self.app, Some(settings_rows(&settings)), Some(String::new()));
+            }
+            SessionEvent::SettingsFailed(error) => show_settings(&self.app, None, Some(error)),
             SessionEvent::Error(error) => {
                 warn!("Session error: {error}");
                 update_ui(&self.app, status(format!("Error: {error}")));
