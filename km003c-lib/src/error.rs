@@ -41,6 +41,9 @@ pub enum KMError {
     #[error("{0} KM003C meters are attached; choose one by its USB serial number")]
     SeveralDevices(usize),
 
+    #[error("the KM003C is in its bootloader (DFU), as during a firmware update; finish or repeat the update")]
+    InBootloader,
+
     #[error("USB error: {0}")]
     Usb(#[from] nusb::Error),
 

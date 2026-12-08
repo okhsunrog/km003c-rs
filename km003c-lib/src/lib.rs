@@ -89,8 +89,8 @@ pub use recording::{
 pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
-    DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, Settings, ThemeColor,
-    setting_operations,
+    DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations, Settings,
+    ThemeColor, setting_operations,
 };
 #[cfg(feature = "usbpd")]
 pub use timeline::{Timed, Timeline, TimelineCapacity};

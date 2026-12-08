@@ -133,20 +133,30 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
             "The meter is in its bootloader (DFU): there is no installed application to back up, so no backup is saved."
         );
     }
-    let installed = prepared
-        .install(
-            move |backup| async move {
-                // Called only when a backup was read, which needs --backup.
-                let path = backup_path.ok_or_else(|| KMError::Protocol("no --backup path for the backup".into()))?;
-                save_new(&path, backup.data())?;
-                println!("Verified backup saved to {}", path.display());
-                Ok(())
-            },
-            progress,
-        )
-        .await
-        // End the progress line, so the result or the error starts its own.
-        .inspect_err(|_| eprintln!())?;
+    let install = prepared.install(
+        move |backup| async move {
+            // Called only when a backup was read, which needs --backup.
+            let path = backup_path.ok_or_else(|| KMError::Protocol("no --backup path for the backup".into()))?;
+            save_new(&path, backup.data())?;
+            println!("Verified backup saved to {}", path.display());
+            Ok(())
+        },
+        progress,
+    );
+    tokio::pin!(install);
+    // Ctrl+C would stop the process with the flash half written and the
+    // meter in its bootloader: it only gets a warning until the end.
+    let installed = loop {
+        tokio::select! {
+            result = &mut install => break result,
+            _ = tokio::signal::ctrl_c() => eprintln!(
+                "\nThe firmware is being written; stopping now would leave the meter in its bootloader. \
+                 Wait for the installation to finish."
+            ),
+        }
+    }
+    // End the progress line, so the result or the error starts its own.
+    .inspect_err(|_| eprintln!())?;
     eprintln!();
     println!(
         "Verified installed firmware {} by full readback ({} bytes, including committed size and CRC).",

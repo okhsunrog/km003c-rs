@@ -71,10 +71,10 @@ pub enum Command {
     StreamingAuth {
         credential: AuthCredential,
     },
-    /// Change settings: each an operation and its value; see
+    /// Change settings; the operations come only from
     /// [`crate::settings::setting_operations`].
     SetData {
-        operations: Vec<(u16, i32)>,
+        operations: crate::settings::SettingOperations,
     },
 }
 
@@ -113,7 +113,9 @@ impl From<Command> for Packet {
             Command::DisablePdMonitor => Self::DisablePdMonitor,
             Command::MemoryRead { address, size } => Self::MemoryRead { address, size },
             Command::StreamingAuth { credential } => Self::StreamingAuth { credential },
-            Command::SetData { operations } => Self::SetData { operations },
+            Command::SetData { operations } => Self::SetData {
+                operations: operations.as_slice().to_vec(),
+            },
         }
     }
 }

@@ -97,7 +97,7 @@ pub async fn find_firmware_device(selector: &DeviceSelector) -> Result<FirmwareU
     })
 }
 
-fn parse_mode_string(raw: &str) -> (String, FirmwareUsbMode) {
+pub(crate) fn parse_mode_string(raw: &str) -> (String, FirmwareUsbMode) {
     // KM003C's descriptor can contain a NUL and erased UTF-16 padding.
     // The Windows program uses libusb_get_string_descriptor_ascii, which
     // treats the NUL as the end of this mode label.

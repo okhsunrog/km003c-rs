@@ -221,6 +221,7 @@ export component App inherits MaterialWindow {
             spacing: 8px;
             if Layout.compact: TextButton {
                 text: Chart.browser ? "Choose a KM003C" : "Reconnect";
+                enabled: !FirmwareTab.installing;
                 clicked => { Meter.reconnect(); }
             }
             TextButton {

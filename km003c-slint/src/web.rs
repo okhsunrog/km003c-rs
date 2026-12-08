@@ -375,11 +375,18 @@ fn wait_for_meter(session: &Session, rate: SampleRate) {
         return;
     }
     let session = session.clone();
+    let chosen = CHOSEN.get();
     wasm_bindgen_futures::spawn_local(async move {
         loop {
             km003c_lib::runtime::sleep(Duration::from_secs(1)).await;
+            // Picked in the browser's dialog meanwhile: connected already.
+            if CHOSEN.get() != chosen {
+                break;
+            }
             if let Some(device) = open_permitted().await {
-                let _ = session.connect_device(device, rate);
+                if CHOSEN.get() == chosen {
+                    let _ = session.connect_device(device, rate);
+                }
                 break;
             }
         }
@@ -390,6 +397,9 @@ fn wait_for_meter(session: &Session, rate: SampleRate) {
 thread_local! {
     /// Lets the next disconnection start waiting for the meter again.
     static RECONNECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Counts meters picked in the browser's dialog, so waiting for the
+    /// permitted one stops instead of connecting a second time.
+    static CHOSEN: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
 }
 
 /// The KM003C among the devices the page already has permission for, opened.
@@ -423,6 +433,7 @@ fn choose_meter(session: Session, rate: SampleRate, app: slint::Weak<App>) {
         match opened {
             Ok(device) => {
                 live::show_status(&app, "Connecting…");
+                CHOSEN.set(CHOSEN.get() + 1);
                 let _ = session.connect_device(device, rate);
             }
             Err(error) => live::show_status(&app, error),

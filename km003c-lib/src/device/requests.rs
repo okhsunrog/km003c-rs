@@ -42,6 +42,10 @@ impl KM003C {
     /// restart; its screen shows a new value once that menu item is redrawn.
     pub async fn write_settings(&mut self, changes: &[crate::settings::SettingChange]) -> Result<Settings, KMError> {
         let operations = crate::settings::setting_operations(changes)?;
+        // Nothing to change: no SET_DATA, just the settings as they are.
+        if operations.is_empty() {
+            return self.request_settings().await;
+        }
         let id = self.send_tracked(Command::SetData { operations }).await?;
         match self.receive_control_response(id).await? {
             Packet::Generic(raw) if raw.packet_type() == PacketType::Finished => {}

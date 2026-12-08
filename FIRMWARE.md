@@ -227,7 +227,9 @@ An identical version string is not sufficient to identify an image.
 
 1. Select exactly one KM003C and pin its physical USB port (serial fallback).
 2. In APP mode, read identity and preserve the installed application before reboot.
-3. Send JumpDfu `0x09`, reopen the same device in DFU without application init.
+3. Connect again, re-read the installed application's info `0x4420` and
+   refuse to go on if it changed since step 2. Then send JumpDfu `0x09` and
+   reopen the same device in DFU without application init.
 4. Connect `0x02` / Accept `0x05`.
 5. Head `0x40`, sixteen zero body bytes; expect its 20-byte response.
 6. Setup `0x42`, 64-byte descriptor. Erase happens before Accept.
@@ -318,7 +320,10 @@ startup averaging state or a changed ADC layout requires separate analysis.
 The meter was restored to its original 1.9.9 image after the test.
 
 USB captures and verbose CLI traces were retained for both transitions.
-Interrupted-update recovery, deliberate ACK loss, other hardware revisions
+A meter left in DFU before the erase (the install stopped right after
+JumpDfu) was recovered by installing 2.0.7 again from DFU, and the
+same install then passed from APP mode. Recovery from an update interrupted
+during the write, deliberate ACK loss, other hardware revisions
 and compatibility of every older release remain untested. The loader
 acquisition lacks its first four bytes (initial SP); the unchanged-region
 comparison covers only the 16380 acquired bytes.

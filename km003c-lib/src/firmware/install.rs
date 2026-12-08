@@ -291,6 +291,7 @@ impl PreparedFirmwareUpdate {
             selector: check.selector.clone(),
             device: Some(device),
             mode: check.usb.mode.clone(),
+            installed: check.installed.clone(),
         };
         Ok(Self {
             check,
@@ -425,6 +426,9 @@ struct UsbInstall {
     selector: DeviceSelector,
     device: Option<KM003C>,
     mode: FirmwareUsbMode,
+    /// The application checked before, to be found again just before the
+    /// jump to the bootloader.
+    installed: Option<InstalledFirmwareInfo>,
 }
 impl InstallIo for UsbInstall {
     async fn enter_dfu(&mut self) -> Result<(), KMError> {
@@ -433,6 +437,17 @@ impl InstallIo for UsbInstall {
                 .device
                 .take()
                 .ok_or_else(|| invalid("application connection missing"))?;
+            // The meter closes an application session left idle for about
+            // ten seconds, as while the user chose where to save the
+            // backup, and then ignores the jump. Connect again, and make
+            // sure it still runs the firmware that was checked.
+            connect_application(&mut app).await?;
+            let bytes = app.read_memory_block(0x4420, 64).await?;
+            if Some(InstalledFirmwareInfo::parse(&bytes)?) != self.installed {
+                return Err(invalid(
+                    "the meter's firmware changed since it was checked; check it again",
+                ));
+            }
             app.jump_to_dfu().await?;
             drop(app);
             wait_for_mode(&self.selector, FirmwareUsbMode::Dfu).await?;

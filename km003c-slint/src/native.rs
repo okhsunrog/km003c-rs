@@ -190,6 +190,9 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.run().expect("event loop failed");
 
     preferences.store_now();
+    // An installation goes on after the window closes, as when Android
+    // recreates the activity: let it finish before the runtime stops.
+    crate::firmware::wait_for_install(Duration::from_secs(180));
     let _ = session.disconnect();
     // Dropping the runtime drops a running recorder, which writes its file.
     runtime.shutdown_timeout(Duration::from_secs(5));

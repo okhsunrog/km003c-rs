@@ -79,6 +79,38 @@ pub fn set_meter_serial(serial: &str) {
     });
 }
 
+/// Set while the installation itself runs on the Tokio runtime. Unlike the
+/// UI state, it outlives the window: on Android a theme change recreates the
+/// activity and ends the event loop, while the flash goes on.
+static INSTALL_RUNNING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Clears [`INSTALL_RUNNING`] however the installation ends.
+struct InstallRunning;
+
+impl InstallRunning {
+    fn start() -> Self {
+        INSTALL_RUNNING.store(true, std::sync::atomic::Ordering::SeqCst);
+        Self
+    }
+}
+
+impl Drop for InstallRunning {
+    fn drop(&mut self) {
+        INSTALL_RUNNING.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+/// Wait, up to `limit`, for an installation to finish before the runtime it
+/// runs on shuts down; stopping it halfway would leave the meter in its
+/// bootloader with a partial image.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn wait_for_install(limit: std::time::Duration) {
+    let deadline = std::time::Instant::now() + limit;
+    while INSTALL_RUNNING.load(std::sync::atomic::Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
 /// Whether an installation runs, so the window must stay open.
 #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub fn installing() -> bool {
@@ -327,6 +359,7 @@ async fn install_firmware(
     show_status(app, "Installing…");
     let weak = app.clone();
     io::offload(async move {
+        let _running = InstallRunning::start();
         let _unload = km003c_lib::runtime::UnloadGuard::new();
         let reservation = session.reserve_usb().await.map_err(|e| e.to_string())?;
         let progress = move |progress: FirmwareInstallProgress| {

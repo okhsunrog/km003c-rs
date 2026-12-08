@@ -141,7 +141,7 @@ impl KM003C {
     /// Used for firmware maintenance, including when application commands are
     /// unavailable in DFU. This does not send Connect or change device mode.
     pub async fn open_maintenance(selector: DeviceSelector) -> Result<Self, KMError> {
-        Self::connect(DeviceConfig::vendor().skip_reset().select(selector)).await
+        Self::connect(DeviceConfig::vendor().skip_reset().select(selector), Bootloader::Allow).await
     }
 
     pub(crate) fn firmware_transport_available(&self) -> bool {
@@ -177,7 +177,7 @@ impl KM003C {
     /// ```
     pub async fn new(config: DeviceConfig) -> Result<Self, KMError> {
         let is_vendor = config.is_vendor();
-        let mut device = Self::connect(config).await?;
+        let mut device = Self::connect(config, Bootloader::Refuse).await?;
 
         if is_vendor {
             // Full mode: run init sequence
@@ -189,7 +189,7 @@ impl KM003C {
     }
 
     /// Internal: Connect to USB device without initialization
-    async fn connect(config: DeviceConfig) -> Result<Self, KMError> {
+    async fn connect(config: DeviceConfig, bootloader: Bootloader) -> Result<Self, KMError> {
         info!("Searching for {}...", config.selector.describe());
         let device_info = find_device(&config.selector).await?;
 
@@ -213,6 +213,9 @@ impl KM003C {
         };
 
         let mut device = timeout(DEFAULT_TIMEOUT, async { device_info.open().await }).await??;
+        if bootloader == Bootloader::Refuse {
+            refuse_bootloader(&device).await?;
+        }
 
         // Optionally reset device (skip on MacOS if having issues)
         if config.skip_reset {
@@ -240,6 +243,7 @@ impl KM003C {
     /// descriptor with [`nusb::Device::from_fd`]. The device is not reset and
     /// [`DeviceConfig::select`] is ignored.
     pub async fn from_device(device: nusb::Device, config: DeviceConfig) -> Result<Self, KMError> {
+        refuse_bootloader(&device).await?;
         let is_vendor = config.is_vendor();
         let mut device = Self::attach(device, &config).await?;
         if is_vendor {
@@ -630,5 +634,40 @@ mod tests {
     #[test]
     fn response_type_matching_supports_fixed_id_protocol_exceptions() {
         assert!(response_type_matches(&[0x4c, 0, 3, 2], PacketType::StreamingAuth));
+    }
+}
+
+/// Refuse a KM003C that runs its bootloader. The bootloader shares the
+/// application's VID and PID, so during a firmware update discovery would
+/// find it, reset it and send it application commands, and the installer
+/// would lose the meter. USB string descriptor 2 says APP or DFU; where it
+/// cannot be read, as on some platforms, the meter is taken as it is.
+/// Whether opening a meter that sits in its bootloader is an error: it is
+/// for measuring, not for the firmware installer.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Bootloader {
+    Refuse,
+    Allow,
+}
+
+async fn refuse_bootloader(device: &nusb::Device) -> Result<(), KMError> {
+    let language = match device
+        .get_string_descriptor_supported_languages(Duration::from_secs(1))
+        .await
+    {
+        Ok(mut languages) => languages.next().unwrap_or(0x0409),
+        Err(_) => return Ok(()),
+    };
+    let Some(index) = std::num::NonZeroU8::new(2) else {
+        return Ok(());
+    };
+    match device
+        .get_string_descriptor(index, language, Duration::from_secs(1))
+        .await
+    {
+        Ok(raw) if crate::firmware::parse_mode_string(&raw).1 == crate::firmware::FirmwareUsbMode::Dfu => {
+            Err(KMError::InBootloader)
+        }
+        _ => Ok(()),
     }
 }

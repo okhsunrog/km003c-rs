@@ -493,6 +493,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Firmware installation is harder to break:
+  - Measuring refuses a meter in its bootloader with
+    `KMError::InBootloader`, instead of sending application commands to
+    it; the firmware installer still opens it.
+  - Before switching to the bootloader, the installer connects again and
+    re-reads the installed application's info, and stops if it is not the
+    one it checked.
+  - Settings are sent as a checked `SettingOperations` list; an empty list
+    only reads the settings back.
+  - The Slint app keeps running until an installation finishes, even after
+    its window closes, and Reconnect and Connect… are off while one runs.
+    In the browser, choosing another meter stops the wait for the
+    previous one.
+  - `km003c firmware install` checks the backup path before it touches
+    the meter, warns that a meter already in DFU has no backup to read,
+    and keeps going on Ctrl-C, with a warning that stopping now would leave
+    the meter in its bootloader.
 - From the reviews of the app and the CLI:
   - "Clear the meter's data" could leave the old waveform in the GPU buffer
     for minutes: the buffer now knows which document its frames came from.

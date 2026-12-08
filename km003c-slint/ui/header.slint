@@ -1,6 +1,6 @@
 import { Chart, DataColors } from "chart.slint";
 import { AppIcons, Disableable, InfoRowView, Layout, OfflineRowView, Readout, SettingRow, Surface } from "widgets.slint";
-import { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+import { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
 import { ListView } from "std-widgets.slint";
 import {
     FilledButton,
@@ -80,13 +80,16 @@ export component MeterHeader inherits HorizontalLayout {
 
     // The browser lets a page reach a meter only once the user
     // picks it in the browser's dialog.
+    // Nothing connects to the meter while its firmware is written.
     if Chart.browser && !Meter.connected: TextButton {
         text: "Connect…";
+        enabled: !FirmwareTab.installing;
         clicked => { Meter.reconnect(); }
     }
     // On a phone Reconnect and the rest of View are behind one button.
     if !Layout.compact: IconButton {
         icon: AppIcons.refresh;
+        enabled: !FirmwareTab.installing;
         tooltip: Chart.browser ? "Choose a KM003C" : "Reconnect";
         clicked => {
             Meter.reconnect();

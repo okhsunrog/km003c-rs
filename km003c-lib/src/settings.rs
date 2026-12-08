@@ -150,9 +150,26 @@ impl SettingChange {
     }
 }
 
+/// `SET_DATA` operations built only from checked [`SettingChange`]s. Other
+/// operations reset the meter's state or overwrite its calibration, so the
+/// command takes nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettingOperations(Vec<(u16, i32)>);
+
+impl SettingOperations {
+    /// Each operation and its value, in the order sent.
+    pub fn as_slice(&self) -> &[(u16, i32)] {
+        &self.0
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
 /// The `SET_DATA` operations for `changes`, then saving settings-A when any
 /// of them is in it. The meter computes the checksum when it saves.
-pub fn setting_operations(changes: &[SettingChange]) -> Result<Vec<(u16, i32)>, KMError> {
+pub fn setting_operations(changes: &[SettingChange]) -> Result<SettingOperations, KMError> {
     let mut operations = changes
         .iter()
         .map(|change| change.operation())
@@ -160,7 +177,7 @@ pub fn setting_operations(changes: &[SettingChange]) -> Result<Vec<(u16, i32)>, 
     if changes.iter().any(|change| change.in_settings_a()) {
         operations.push((operation::SAVE_SETTINGS_A, operation::SAVE_SETTINGS_A_VALUE));
     }
-    Ok(operations)
+    Ok(SettingOperations(operations))
 }
 
 /// The language of the meter's screen (0 Chinese, 1 English, as checked on a
