@@ -26,6 +26,8 @@ export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 global AppIcons {
     out property <image> chart: @image-url("icons/show_chart.svg");
     out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> play: @image-url("icons/play_arrow.svg");
     out property <image> record: @image-url("icons/fiber_manual_record.svg");
     out property <image> stop: @image-url("icons/stop.svg");
     out property <image> folder: @image-url("icons/folder.svg");
@@ -178,6 +180,10 @@ export component App inherits MaterialWindow {
     in-out property <int> rate-index: 2;
     callback rate-selected(int);
     callback reconnect();
+    // The meter streams; pausing keeps the connection and a recording's file.
+    in property <bool> streaming;
+    in property <bool> connected;
+    callback toggle-streaming();
 
     // 0: chart, 1: files.
     in-out property <int> tab: 0;
@@ -319,6 +325,11 @@ export component App inherits MaterialWindow {
                     style: MaterialTypography.label_medium;
                     color: MaterialPalette.error;
                     vertical-alignment: center;
+                }
+                if root.connected: IconButton {
+                    icon: root.streaming ? AppIcons.pause : AppIcons.play;
+                    tooltip: root.streaming ? "Pause the measurements; a recording continues in the same file" : "Resume the measurements";
+                    clicked => { root.toggle-streaming(); }
                 }
                 // Recording goes on whichever tab is open.
                 IconButton {

@@ -784,6 +784,34 @@ pub struct State {
     pending_share: Option<(Vec<u8>, String)>,
     /// The terms version the service showed for it.
     share_terms: Option<String>,
+    models: Models,
+}
+
+/// The models behind the chart's repeated elements. They are kept and
+/// updated row by row: a new model would rebuild every element, and the
+/// meter's data refreshes the chart many times a second, so a packet label
+/// would lose the pointer's hover and a click between its press and release.
+#[derive(Default)]
+struct Models {
+    marks: Rc<VecModel<PacketMark>>,
+    ticks: Rc<VecModel<Tick>>,
+    axes: Rc<VecModel<Axis>>,
+}
+
+/// Make `model` hold `rows`, changing only the rows that differ.
+fn update_rows<T: Clone + PartialEq + 'static>(model: &VecModel<T>, rows: Vec<T>) {
+    let kept = model.row_count().min(rows.len());
+    for (index, row) in rows.iter().enumerate().take(kept) {
+        if model.row_data(index).as_ref() != Some(row) {
+            model.set_row_data(index, row.clone());
+        }
+    }
+    while model.row_count() > rows.len() {
+        model.remove(model.row_count() - 1);
+    }
+    for row in rows.into_iter().skip(kept) {
+        model.push(row);
+    }
 }
 
 pub type Shared = Rc<RefCell<State>>;
@@ -888,7 +916,7 @@ impl State {
         ui.set_live(self.showing_live());
         ui.set_following(self.following());
         let Some(doc) = self.current().cloned() else {
-            ui.set_marks(ModelRc::default());
+            update_rows(&self.models.marks, Vec::new());
             return;
         };
         let doc = doc.borrow();
@@ -912,19 +940,18 @@ impl State {
                 label: label.into(),
             })
             .collect();
-        ui.set_ticks(ModelRc::new(VecModel::from(ticks)));
+        update_rows(&self.models.ticks, ticks);
 
-        let colors = app.global::<DataColors>().get_series();
         let axes: Vec<Axis> = doc
             .axes(self.shown)
             .into_iter()
             .filter(|axis| !axis.series.is_empty())
             .map(|axis| Axis {
                 labels: ModelRc::new(VecModel::from(axis_labels(axis.unit, axis.range))),
-                color: colors.row_data(axis.series[0]).unwrap_or_default(),
+                series: axis.series[0] as i32,
             })
             .collect();
-        ui.set_axes(ModelRc::new(VecModel::from(axes)));
+        update_rows(&self.models.axes, axes);
 
         let [width, height] = self.size;
         let timeline = &doc.timeline;
@@ -971,7 +998,7 @@ impl State {
                 self.marks.push(group);
             }
         }
-        ui.set_marks(ModelRc::new(VecModel::from(marks)));
+        update_rows(&self.models.marks, marks);
         app.window().request_redraw();
     }
 
@@ -1367,6 +1394,10 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
             other => other,
         };
         s.set_shown(app, SERIES.map(|metric| shown.iter().any(|&m| saved(m) == metric)));
+        let ui = app.global::<Viewer>();
+        ui.set_marks(ModelRc::from(s.models.marks.clone()));
+        ui.set_ticks(ModelRc::from(s.models.ticks.clone()));
+        ui.set_axes(ModelRc::from(s.models.axes.clone()));
         let doc = s.live.clone();
         s.show(app, doc);
     }
@@ -2008,6 +2039,17 @@ mod tests {
                 .iter()
                 .all(|(t, _)| t.fract() == 0.)
         );
+    }
+
+    #[test]
+    fn rows_update_in_place() {
+        let model = VecModel::from(vec![1, 2, 3]);
+        update_rows(&model, vec![1, 5, 3, 4]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5, 3, 4]);
+        update_rows(&model, vec![1, 5]);
+        assert_eq!(model.iter().collect::<Vec<_>>(), [1, 5]);
+        update_rows(&model, Vec::new());
+        assert_eq!(model.row_count(), 0);
     }
 
     #[test]

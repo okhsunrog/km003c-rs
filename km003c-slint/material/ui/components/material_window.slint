@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { MaterialPalette } from "../styling/material_palette.slint";
+import { ToolTipLayer } from "tooltip.slint";
 
 export global MaterialWindowAdapter {
     in property <bool> disable_hover;
@@ -14,5 +15,14 @@ export component MaterialWindow inherits Window {
 
     changed disable_hover => {
         MaterialWindowAdapter.disable_hover = root.disable_hover;
+    }
+
+    @children
+
+    ToolTipLayer {
+        x: 0; y: 0;
+        width: root.width; height: root.height;
+        window_width: root.width;
+        window_height: root.height;
     }
 }

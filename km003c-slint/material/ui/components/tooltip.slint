@@ -5,14 +5,26 @@ import { MaterialText } from "./material_text.slint";
 import { MaterialPalette } from "../styling/material_palette.slint";
 import { MaterialTypography } from "../styling/material_typography.slint";
 
+// The tooltip shown, drawn above everything by the window's ToolTipLayer.
+// (A tooltip inside its button was drawn under whatever followed the button:
+// `z` only orders siblings.)
+export global ToolTips {
+    in-out property <string> text;
+    // The owner's top left corner in window coordinates, and how far below it
+    // the tooltip goes.
+    in-out property <length> owner_x;
+    in-out property <length> owner_y;
+    in-out property <length> offset;
+}
+
 export component ToolTip {
     in property <string> text;
 
-    z: 10000;
-
     background_layer := Rectangle {
         border_radius: 4px;
-        background: MaterialPalette.inverse_surface;
+        border_width: 1px;
+        border_color: MaterialPalette.outline_variant;
+        background: MaterialPalette.surface_container_highest;
 
         layout := HorizontalLayout {
             max_width: 200px;
@@ -24,10 +36,23 @@ export component ToolTip {
             MaterialText {
                 text: root.text;
                 vertical_alignment: center;
-                color: MaterialPalette.inverse_on_surface;
+                color: MaterialPalette.on_surface;
                 style: MaterialTypography.body_small;
                 wrap: word-wrap;
             }
         }
+    }
+}
+
+// Draws ToolTips' tooltip; the window puts it after everything else.
+export component ToolTipLayer {
+    in property <length> window_width;
+    in property <length> window_height;
+    if ToolTips.text != "": tip := ToolTip {
+        text: ToolTips.text;
+        x: max(4px, min(ToolTips.owner_x, root.window_width - self.width - 4px));
+        y: ToolTips.owner_y + ToolTips.offset + self.height > root.window_height
+            ? ToolTips.owner_y - self.height - 4px
+            : ToolTips.owner_y + ToolTips.offset;
     }
 }

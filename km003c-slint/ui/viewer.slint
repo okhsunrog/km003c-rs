@@ -42,7 +42,7 @@ export struct Packet { time: string, sop: string, label: string, detail: string,
 // A time on the X axis, as a fraction of the plot's width, and its label.
 export struct Tick { position: float, label: string }
 // The labels of one Y axis, top to bottom, in the colour of its first series.
-export struct Axis { labels: [string], color: color }
+export struct Axis { labels: [string], series: int }
 
 // The chart screen, for live data from the meter or an opened capture.
 export global Viewer {
@@ -349,7 +349,7 @@ export component ViewerPage inherits FocusScope {
                     width: max(1px, parent.width - root.axis-width * (1 + max(1, Viewer.axes.length - 1)));
                     height: max(1px, parent.height - 35px);
                     clip: true;
-                    background: PacketColors.dark ? #161b20 : #fafbfc;
+                    background: MaterialPalette.surface_container_lowest;
                     changed width => { Viewer.resize(self.width / 1px, self.height / 1px); }
                     changed height => { Viewer.resize(self.width / 1px, self.height / 1px); }
                     init => { Viewer.resize(self.width / 1px, self.height / 1px); }
@@ -371,6 +371,11 @@ export component ViewerPage inherits FocusScope {
                         border-color: MaterialPalette.primary.transparentize(0.4);
                     }
                     Image { source: Viewer.waveform; image-fit: fill; width: parent.width; height: parent.height; }
+                    // A frame keeps the plot apart from the page in the light theme.
+                    Rectangle {
+                        border-width: 1px;
+                        border-color: MaterialPalette.outline_variant;
+                    }
                     if Viewer.cursor >= 0 && Viewer.cursor <= 1: Rectangle {
                         x: Viewer.cursor * parent.width; width: 1px;
                         background: MaterialPalette.primary;
@@ -461,7 +466,7 @@ export component ViewerPage inherits FocusScope {
                         y: plot.y + i * (plot.height - 1px) / 4 - self.height / 2;
                         text: label;
                         horizontal-alignment: a == 0 ? right : left;
-                        color: axis.color; font-size: 11px;
+                        color: DataColors.series[axis.series]; font-size: 11px;
                         overflow: elide;
                     }
                 }

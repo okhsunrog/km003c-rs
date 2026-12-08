@@ -244,6 +244,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `km003c-share` (Share…), after showing what is uploaded and the service's
   terms, and opens shared links from View, the command line, or the web
   viewer's `?share=<id>` with `#t=` for a moment in it.
+- The Slint app pauses and resumes the measurements from its top bar, keeping
+  a running recording's file. Its tooltips draw above every panel in the
+  theme's colours, the chart's background and frame come from the palette,
+  the Y axes follow a theme change, and packet labels keep the pointer's
+  hover and take clicks while the meter's data streams in.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

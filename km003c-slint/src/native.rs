@@ -233,6 +233,15 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     {
         let session = session.clone();
         let weak = app.as_weak();
+        app.on_toggle_streaming(move || {
+            if let Some(app) = weak.upgrade() {
+                let _ = session.set_streaming(!app.get_streaming());
+            }
+        });
+    }
+    {
+        let session = session.clone();
+        let weak = app.as_weak();
         app.on_reconnect(move || {
             let rate = weak
                 .upgrade()
@@ -404,6 +413,8 @@ struct Readout {
     status: Option<String>,
     device: Option<String>,
     rate_index: Option<i32>,
+    streaming: Option<bool>,
+    connected: Option<bool>,
     measurement: Option<MeasurementSample>,
     live: Option<bool>,
 }
@@ -421,6 +432,15 @@ fn update_ui(app: &slint::Weak<App>, readout: Readout) {
         }
         if let Some(index) = readout.rate_index {
             app.set_rate_index(index);
+        }
+        if let Some(streaming) = readout.streaming {
+            app.set_streaming(streaming);
+        }
+        if let Some(connected) = readout.connected {
+            app.set_connected(connected);
+            if !connected {
+                app.set_streaming(false);
+            }
         }
         if let Some(sample) = readout.measurement {
             app.set_has_reading(true);
@@ -662,7 +682,13 @@ impl Pump {
         };
         match event {
             SessionEvent::Samples(samples) => self.samples(samples),
-            SessionEvent::StreamingStopped => update_ui(&self.app, status("Acquisition stopped".to_string())),
+            SessionEvent::StreamingStopped => update_ui(
+                &self.app,
+                Readout {
+                    streaming: Some(false),
+                    ..status("Paused".to_string())
+                },
+            ),
             SessionEvent::StreamingStarted(new_rate) => {
                 // The chart places samples by time, so a new rate continues
                 // it; the gap before the first new sample is no loss.
@@ -677,6 +703,7 @@ impl Pump {
                     &self.app,
                     Readout {
                         status: Some(format!("Streaming at {new_rate}")),
+                        streaming: Some(true),
                         rate_index: Some(rate_index(new_rate) as i32),
                         ..Readout::default()
                     },
@@ -720,6 +747,7 @@ impl Pump {
                     &self.app,
                     Readout {
                         status: Some("Connected".to_string()),
+                        connected: Some(true),
                         device: Some(format!(
                             "{} · FW {} · SN {}",
                             state.model(),
@@ -743,7 +771,13 @@ impl Pump {
                 }
             }
             SessionEvent::Disconnected { retry_when_present } => {
-                update_ui(&self.app, status("Disconnected".to_string()));
+                update_ui(
+                    &self.app,
+                    Readout {
+                        connected: Some(false),
+                        ..status("Disconnected".to_string())
+                    },
+                );
                 self.device = None;
                 apply_files(&self.app, self.files.device_disconnected());
                 // The data and the contract stay: the sink may still be plugged in.

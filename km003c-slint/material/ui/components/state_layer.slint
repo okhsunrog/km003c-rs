@@ -3,7 +3,7 @@
 
 import { MaterialAnimations } from "../styling/material_animations.slint";
 import { MaterialPalette } from "../styling/material_palette.slint";
-import { ToolTip } from "./tooltip.slint";
+import { ToolTips } from "./tooltip.slint";
 import { MaterialWindowAdapter } from "./material_window.slint";
 
 export component Ripple {
@@ -128,9 +128,16 @@ export component FocusTouchArea inherits TouchArea {
     @children
 
 
-    if root.tooltip != "" && root.has_hover && !MaterialWindowAdapter.disable_hover && !root.pressed : ToolTip {
-        y: root.tooltip_offset;
-        text: root.tooltip;
+    private property <bool> tooltip_shown: root.tooltip != "" && root.has_hover && !MaterialWindowAdapter.disable_hover && !root.pressed && root.visible;
+    changed tooltip_shown => {
+        if root.tooltip_shown {
+            ToolTips.owner_x = root.absolute-position.x;
+            ToolTips.owner_y = root.absolute-position.y;
+            ToolTips.offset = root.tooltip_offset;
+            ToolTips.text = root.tooltip;
+        } else if ToolTips.text == root.tooltip {
+            ToolTips.text = "";
+        }
     }
 }
 
