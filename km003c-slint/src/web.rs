@@ -1,6 +1,17 @@
 use std::cell::RefCell;
 
+use std::io::Cursor;
+use std::time::Duration;
+
+use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
 use crate::{App, CAPACITY, Chart, chart};
+use km003c_lib::bytes::Bytes;
+use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
+use km003c_lib::runtime::{Instant, SystemTime};
+use km003c_lib::{
+    DeviceState, LogMetadata, MeasurementSample, OfflineLog, RecordingFormat, SampleRate, Session, Timeline,
+    TimelineCapacity,
+};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
@@ -142,6 +153,279 @@ fn install_downloads(state: &chart::Shared) {
     });
 }
 
+/// A capture recorded in memory, downloaded when it stops.
+struct CaptureRecording {
+    writer: CaptureWriter<Cursor<Vec<u8>>>,
+    name: String,
+    responses: u64,
+    started: Instant,
+}
+
+impl CaptureRecording {
+    fn finish(self) -> String {
+        match self.writer.finish() {
+            Ok(sink) => {
+                download(&self.name, &sink.into_inner());
+                format!("Downloaded {} responses as {}", self.responses, self.name)
+            }
+            Err(error) => format!("Saving {} failed: {error}", self.name),
+        }
+    }
+}
+
+/// The browser's side of the meter's data: captures recorded in memory and
+/// downloaded, recordings stored on the meter opened on the chart, and the
+/// meter found again among those the page may already use.
+#[derive(Default)]
+struct BrowserHost {
+    capture: Option<CaptureRecording>,
+    catalog: Vec<LogMetadata>,
+    offline_busy: bool,
+}
+
+impl Host for BrowserHost {
+    fn start_recording(
+        &mut self,
+        record_as: RecordAs,
+        identify: bool,
+        device: Option<&DeviceState>,
+        _origin: Option<MeasurementSample>,
+    ) -> FilesUpdate {
+        let Some(device) = device else {
+            return FilesUpdate::status("Connect the KM003C before recording");
+        };
+        if self.capture.is_some() {
+            return FilesUpdate::default();
+        }
+        if record_as != RecordAs::Capture {
+            return FilesUpdate::status("The browser records .km003c captures; Parquet and CSV need the desktop app");
+        }
+        let unix_seconds = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |duration| duration.as_secs());
+        let name = format!("km003c-live-{unix_seconds}.km003c");
+        match CaptureWriter::new(
+            Cursor::new(Vec::new()),
+            &CaptureMetadata::from_device(device, identify),
+            false,
+        ) {
+            Ok(writer) => {
+                self.capture = Some(CaptureRecording {
+                    writer,
+                    name,
+                    responses: 0,
+                    started: Instant::now(),
+                });
+                FilesUpdate {
+                    recording: Some(true),
+                    progress: Some("0 responses".to_string()),
+                    status: Some("Recording in memory; stopping downloads the capture".to_string()),
+                    ..FilesUpdate::default()
+                }
+            }
+            Err(error) => FilesUpdate::status(format!("Could not start recording: {error}")),
+        }
+    }
+
+    fn stop_recording(&mut self) -> FilesUpdate {
+        let Some(capture) = self.capture.take() else {
+            return FilesUpdate::default();
+        };
+        FilesUpdate {
+            recording: Some(false),
+            progress: Some(String::new()),
+            status: Some(capture.finish()),
+            ..FilesUpdate::default()
+        }
+    }
+
+    fn push(&mut self, _samples: &[MeasurementSample]) -> FilesUpdate {
+        FilesUpdate::default()
+    }
+
+    fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate {
+        let Some(capture) = &mut self.capture else {
+            return FilesUpdate::default();
+        };
+        match capture.writer.record(frame, rate) {
+            Ok(()) => {
+                capture.responses += 1;
+                FilesUpdate::default()
+            }
+            Err(error) => {
+                let saved = self.capture.take().map(CaptureRecording::finish).unwrap_or_default();
+                FilesUpdate {
+                    recording: Some(false),
+                    progress: Some(String::new()),
+                    status: Some(format!("Recording stopped: {error}. {saved}")),
+                    ..FilesUpdate::default()
+                }
+            }
+        }
+    }
+
+    fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate {
+        if self.offline_busy || self.capture.is_some() {
+            return FilesUpdate::default();
+        }
+        if !connected {
+            return FilesUpdate::offline_status("Connect the KM003C to load its recordings", false);
+        }
+        self.offline_busy = true;
+        if session.request_offline_catalog().is_err() {
+            self.offline_busy = false;
+            return FilesUpdate::offline_status("The device session has stopped", false);
+        }
+        FilesUpdate::offline_status("Loading the catalog…", true)
+    }
+
+    fn catalog(&mut self, catalog: Vec<LogMetadata>) -> FilesUpdate {
+        self.offline_busy = false;
+        let status = match catalog.len() {
+            0 => "No recordings stored on the meter".to_string(),
+            1 => "1 recording".to_string(),
+            count => format!("{count} recordings"),
+        };
+        let rows = catalog.iter().map(live::offline_row).collect();
+        self.catalog = catalog;
+        FilesUpdate {
+            offline_rows: Some(rows),
+            ..FilesUpdate::offline_status(status, false)
+        }
+    }
+
+    fn download(
+        &mut self,
+        index: usize,
+        format: Option<RecordingFormat>,
+        session: &Session,
+        connected: bool,
+    ) -> FilesUpdate {
+        if format.is_some() {
+            return FilesUpdate::offline_status(
+                "Exporting tables needs the desktop app; Open shows the recording here",
+                false,
+            );
+        }
+        if self.offline_busy || self.capture.is_some() {
+            return FilesUpdate::default();
+        }
+        if !connected {
+            return FilesUpdate::offline_status("Connect the KM003C to read its recordings", false);
+        }
+        let Some(metadata) = self.catalog.get(index).cloned() else {
+            return FilesUpdate::default();
+        };
+        let name = metadata.filename_lossy().into_owned();
+        self.offline_busy = true;
+        if session.download_offline_log(metadata).is_err() {
+            self.offline_busy = false;
+            return FilesUpdate::offline_status("The device session has stopped", false);
+        }
+        FilesUpdate::offline_status(format!("Downloading {name}…"), true)
+    }
+
+    fn downloaded(&mut self, log: OfflineLog, _device: Option<&DeviceState>) -> FilesUpdate {
+        self.offline_busy = false;
+        live::open_on_chart(log)
+    }
+
+    fn offline_failed(&mut self, error: String) -> FilesUpdate {
+        self.offline_busy = false;
+        FilesUpdate::offline_status(error, false)
+    }
+
+    fn device_disconnected(&mut self) -> FilesUpdate {
+        let mut update = self.stop_recording();
+        if self.offline_busy {
+            self.offline_busy = false;
+            update.offline_busy = Some(false);
+            update.offline_status = Some("The meter disconnected".to_string());
+        }
+        self.catalog.clear();
+        update.offline_rows = Some(Vec::new());
+        update
+    }
+
+    fn poll(&mut self) -> FilesUpdate {
+        let Some(capture) = &self.capture else {
+            return FilesUpdate::default();
+        };
+        let elapsed = capture.started.elapsed();
+        FilesUpdate {
+            elapsed_seconds: Some(elapsed.as_secs().min(i32::MAX as u64) as i32),
+            progress: Some(format!(
+                "{} responses · {:.1} s",
+                capture.responses,
+                elapsed.as_secs_f64()
+            )),
+            ..FilesUpdate::default()
+        }
+    }
+
+    fn reconnect(&mut self, session: &Session, rate: SampleRate) {
+        if RECONNECTING.replace(true) {
+            return;
+        }
+        let session = session.clone();
+        // Wait for the meter among those the page may use; replugging it
+        // needs no new permission.
+        wasm_bindgen_futures::spawn_local(async move {
+            loop {
+                km003c_lib::runtime::sleep(Duration::from_secs(1)).await;
+                if let Some(device) = open_permitted().await {
+                    let _ = session.connect_device(device, rate);
+                    break;
+                }
+            }
+            RECONNECTING.set(false);
+        });
+    }
+}
+
+thread_local! {
+    /// Lets the next disconnection start waiting for the meter again.
+    static RECONNECTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// The KM003C among the devices the page already has permission for, opened.
+async fn open_permitted() -> Option<nusb::Device> {
+    let info = nusb::list_devices()
+        .await
+        .ok()?
+        .find(|d| d.vendor_id() == km003c_lib::device::VID && d.product_id() == km003c_lib::device::PID)?;
+    km003c_lib::runtime::timeout(Duration::from_secs(10), async { info.open().await })
+        .await
+        .ok()?
+        .ok()
+}
+
+/// Ask the browser for a KM003C, open it and connect. Called from a click:
+/// the browser shows its device dialog only during a user gesture.
+fn choose_meter(session: Session, rate: SampleRate, app: slint::Weak<App>) {
+    wasm_bindgen_futures::spawn_local(async move {
+        let filters = [nusb::DeviceSelector::all().with_vid_pid(km003c_lib::device::VID, km003c_lib::device::PID)];
+        let opened = async {
+            let info = nusb::request_device(&filters)
+                .await
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| "No meter chosen".to_string())?;
+            km003c_lib::runtime::timeout(Duration::from_secs(10), async { info.open().await })
+                .await
+                .map_err(|_| "The meter did not open in time".to_string())?
+                .map_err(|error| error.to_string())
+        }
+        .await;
+        match opened {
+            Ok(device) => {
+                live::show_status(&app, "Connecting…");
+                let _ = session.connect_device(device, rate);
+            }
+            Err(error) => live::show_status(&app, error),
+        }
+    });
+}
+
 thread_local! {
     static APP: RefCell<Option<(App, chart::Shared)>> = const { RefCell::new(None) };
 }
@@ -162,10 +446,59 @@ pub fn start() -> Result<(), JsValue> {
     let ui = app.global::<Chart>();
     ui.set_browser(true);
     ui.set_desktop(true);
-    let state = chart::install(&app, None, &km003c_lib::Preferences::default().chart_series);
+    let preferences = km003c_lib::Preferences::default();
+    let live = Timeline::live(TimelineCapacity {
+        samples: chart::LIVE_SAMPLES,
+        ..TimelineCapacity::default()
+    });
+    let state = chart::install(&app, Some(live), &preferences.chart_series);
+    live::set_chart(state.clone());
     install_downloads(&state);
     chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
+    app.set_tables_available(false);
+    app.set_rate_index(live::rate_index(preferences.sample_rate) as i32);
+
+    // The meter: the session runs on the page's own executor.
+    let (session, events) = Session::spawn();
+    let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
+    let pump = Pump::new(
+        session.clone(),
+        app.as_weak(),
+        BrowserHost::default(),
+        preferences.sample_rate,
+        false,
+        false,
+    );
+    km003c_lib::runtime::spawn(pump.run(events, command_rx));
+    live::install_controls(&app, &session, &commands, &state);
+    {
+        let session = session.clone();
+        let weak = app.as_weak();
+        app.on_reconnect(move || {
+            let rate = weak
+                .upgrade()
+                .and_then(|app| SampleRate::ALL.get(app.get_rate_index().max(0) as usize).copied())
+                .unwrap_or(SampleRate::Sps50);
+            let _ = session.disconnect();
+            choose_meter(session.clone(), rate, weak.clone());
+        });
+    }
+    // A meter the page was allowed to use before connects without asking.
+    {
+        let session = session.clone();
+        let weak = app.as_weak();
+        let rate = preferences.sample_rate;
+        wasm_bindgen_futures::spawn_local(async move {
+            match open_permitted().await {
+                Some(device) => {
+                    live::show_status(&weak, "Connecting…");
+                    let _ = session.connect_device(device, rate);
+                }
+                None => live::show_status(&weak, "Connect a KM003C to measure"),
+            }
+        });
+    }
     let weak = app.as_weak();
     let chart = state.clone();
     let mut cache = None;
@@ -246,24 +579,4 @@ pub fn stats() -> String {
             ui.get_ticks().iter().collect::<Vec<_>>()
         )
     })
-}
-#[wasm_bindgen]
-pub async fn sample_meter() -> Result<String, JsValue> {
-    use km003c_lib::device::{DeviceConfig, KM003C, PID, VID};
-    use km003c_lib::uom::si::{electric_current::ampere, electric_potential::volt};
-    let filter = nusb::DeviceSelector::all().with_vid_pid(VID, PID);
-    let info = nusb::request_device(&[filter])
-        .await
-        .map_err(|e| e.to_string())?
-        .ok_or("No meter selected")?;
-    let dev = info.open().await.map_err(|e| e.to_string())?;
-    let mut meter = KM003C::from_device(dev, DeviceConfig::vendor())
-        .await
-        .map_err(|e| e.to_string())?;
-    let sample = meter.request_adc_data().await.map_err(|e| e.to_string())?;
-    Ok(format!(
-        "VBUS {:.3} V · IBUS {:.3} A",
-        sample.vbus.get::<volt>(),
-        sample.ibus.get::<ampere>()
-    ))
 }

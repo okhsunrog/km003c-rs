@@ -249,10 +249,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   theme's colours, the chart's background and frame come from the palette,
   the Y axes follow a theme change, and packet labels keep the pointer's
   hover and take clicks while the meter's data streams in.
-- GitHub Pages publishes the Slint web app instead of the egui one. It opens
-  a capture recorded from a real meter to start with, and in browsers without
-  WebUSB it says it runs in a limited mode, opening captures and shared links
-  only. Streaming from the meter in the browser is not there yet.
+- GitHub Pages publishes the Slint web app instead of the egui one. In
+  browsers with WebUSB it streams from the meter like the desktop app,
+  choosing it once in the browser's dialog and reconnecting on its own after;
+  captures record in memory and download. Without WebUSB it says it runs in
+  a limited mode, opening captures and shared links, with a capture from a
+  real meter to start with. The session's handling, readouts, chart feeding
+  and recording are shared between the desktop, Android and the browser
+  (`live.rs`), each platform supplying its files and reconnection.
 - `km003c-share` sends its own address to the web app, and calls it that:
   `--web-app-url` (`KM003C_SHARE_WEB_APP_URL`) replaces `--viewer-url`.
 - The Slint chart follows the newest sample rather than the newest event, so

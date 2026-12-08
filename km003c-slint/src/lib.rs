@@ -10,6 +10,7 @@
 slint::include_modules!();
 
 mod chart;
+mod live;
 mod share;
 #[cfg(target_arch = "wasm32")]
 mod web;

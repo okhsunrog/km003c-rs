@@ -30,12 +30,13 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 slint = { workspace = true }
 slint-realtime-plot = { path = "slint-realtime-plot", default-features = false }
+tokio.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 km003c-lib = { workspace = true, features = ["polars"] }
 slint = { workspace = true, features = ["accessibility"] }
-tokio = { version = "1.53.1", features = ["rt-multi-thread", "time", "sync", "macros"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
 tracing-subscriber.workspace = true
 ureq = { version = "3.4.2", default-features = false, features = ["rustls", "json"] }
 

@@ -12,15 +12,13 @@ use km003c_lib::SampleRate;
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{CAPTURE_EXTENSION, Capture, CaptureMetadata, CaptureWriter};
 
-use km003c_lib::uom::si::electric_charge::milliampere_hour;
-use km003c_lib::uom::si::energy::milliwatt_hour;
-use km003c_lib::uom::si::time::second;
 use km003c_lib::{
     DeviceState, LogMetadata, MeasurementSample, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView,
     Recorder, RecordingEvent, RecordingFormat, RecordingMetadata, RecoveryOutcome, Session,
 };
 
 use crate::OfflineRow;
+use crate::live::{FilesUpdate, RecordAs, offline_row, open_on_chart};
 
 /// Where the app keeps its files.
 #[derive(Debug, Clone)]
@@ -30,25 +28,6 @@ pub struct Dirs {
     pub journal: PathBuf,
     /// Recordings and exports.
     pub recordings: PathBuf,
-}
-
-/// What the record button writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordAs {
-    /// A `.km003c` capture: every response, PD included, which the chart
-    /// opens again.
-    Capture,
-    /// A table of the measurements for other tools.
-    Table(RecordingFormat),
-}
-
-impl RecordAs {
-    /// In the order of the Files tab's choice.
-    pub const ALL: [Self; 3] = [
-        Self::Capture,
-        Self::Table(RecordingFormat::Parquet),
-        Self::Table(RecordingFormat::Csv),
-    ];
 }
 
 /// A capture being recorded from the session's responses.
@@ -71,37 +50,6 @@ impl CaptureRecording {
         match finished {
             Ok(()) => format!("Saved {} responses to {name}", self.responses),
             Err(error) => format!("Saving {name} failed: {error}"),
-        }
-    }
-}
-
-/// Changes to the Files tab.
-#[derive(Debug, Default)]
-pub struct FilesUpdate {
-    pub recording: Option<bool>,
-    pub progress: Option<String>,
-    pub elapsed_seconds: Option<i32>,
-    pub status: Option<String>,
-    pub offline_busy: Option<bool>,
-    pub offline_status: Option<String>,
-    pub offline_rows: Option<Vec<OfflineRow>>,
-    /// A recording downloaded from the meter to show on the chart, with its name.
-    pub open_stored: Option<(String, OfflineRecordingView)>,
-}
-
-impl FilesUpdate {
-    fn status(status: impl Into<String>) -> Self {
-        Self {
-            status: Some(status.into()),
-            ..Self::default()
-        }
-    }
-
-    fn offline_status(status: impl Into<String>, busy: bool) -> Self {
-        Self {
-            offline_status: Some(status.into()),
-            offline_busy: Some(busy),
-            ..Self::default()
         }
     }
 }
@@ -338,12 +286,7 @@ impl Files {
         };
         let Some(format) = self.export_format else {
             self.offline_busy = false;
-            let view = OfflineRecordingView::new(log);
-            let name = view.log.metadata.filename_lossy().into_owned();
-            return FilesUpdate {
-                open_stored: Some((format!("{name} · stored on the meter"), view)),
-                ..FilesUpdate::offline_status(format!("Opened {name}"), false)
-            };
+            return open_on_chart(log);
         };
         let view = Arc::new(OfflineRecordingView::new(log));
         let stem = view.log.metadata.export_stem();
@@ -470,21 +413,6 @@ pub fn recovery_message(outcomes: &[RecoveryOutcome]) -> Option<String> {
         parts.push(format!("{failed} interrupted recording(s) could not be recovered"));
     }
     (!parts.is_empty()).then(|| parts.join(". "))
-}
-
-fn offline_row(metadata: &LogMetadata) -> OfflineRow {
-    OfflineRow {
-        name: metadata.filename_lossy().as_ref().into(),
-        detail: format!(
-            "{} samples · every {} s · {:.0} s · {:.1} mAh · {:.1} mWh",
-            metadata.sample_count,
-            metadata.interval.get::<second>(),
-            metadata.recorded_duration.get::<second>(),
-            metadata.final_charge.get::<milliampere_hour>(),
-            metadata.final_energy.get::<milliwatt_hour>()
-        )
-        .into(),
-    }
 }
 
 fn file_name(stem: &str, format: RecordingFormat) -> String {

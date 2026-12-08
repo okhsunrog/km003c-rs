@@ -3,9 +3,6 @@
 //! PD packets listed. The view follows the newest data of the meter and shows
 //! a whole capture.
 
-// The browser opens captures only, until it streams from the meter over WebUSB.
-#![cfg_attr(target_arch = "wasm32", allow(dead_code))]
-
 use std::cell::RefCell;
 use std::collections::{HashSet, VecDeque};
 use std::ops::Range;
@@ -1144,7 +1141,8 @@ impl State {
             .set_shown(ModelRc::new(VecModel::from(shown.to_vec())));
     }
 
-    /// The series shown, for the preferences.
+    /// The series shown, for the preferences. The browser keeps none yet.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn shown_series(&self) -> Vec<Metric> {
         SERIES
             .iter()
@@ -1172,7 +1170,6 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
 }
 
 /// Show a recording stored on the meter.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_stored(app: &App, state: &Shared, name: &str, view: &OfflineRecordingView) {
     open_capture(app, state, name, Document::stored(view), false);
 }

@@ -165,13 +165,18 @@ version used by its texture API.
 ## Web app
 
 The same app runs in the browser, published from `main` to
-[GitHub Pages](https://okhsunrog.github.io/km003c-rs/). It opens captures
-(**Open capture…**, Ctrl/Cmd+O or a file dropped on the page) and shared links
-(`?share=<id>`), and saves, shares and selects like the desktop app. With an
-example to start from, it shows a phone's negotiation recorded from a meter.
-Browsers with WebUSB also take a single meter reading; streaming from the meter
-in the browser is still to come. Browsers without WebUSB, such as Firefox and
-Safari, run it in a limited mode that says so: captures and links only.
+[GitHub Pages](https://okhsunrog.github.io/km003c-rs/). In Chrome, Edge and
+other browsers with WebUSB it streams from the meter like the desktop app:
+**Connect…** picks the KM003C in the browser's dialog once, after which the
+page connects to it on its own, also after the meter is plugged in again.
+Captures record in memory and download when they stop; Parquet and CSV need
+the desktop app, as does exporting the meter's own recordings, which open on
+the chart instead. Settings are not kept between visits yet.
+
+It opens captures (**Open capture…**, Ctrl/Cmd+O or a file dropped on the
+page) and shared links (`?share=<id>`). Browsers without WebUSB, such as
+Firefox and Safari, run it in a limited mode that says so: captures and links
+only, with a capture recorded from a meter to start with.
 
 To build and serve it from the repository root, with the WebAssembly Rust
 target and the wasm-bindgen CLI version in this workspace's lockfile:

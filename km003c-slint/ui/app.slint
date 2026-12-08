@@ -224,6 +224,8 @@ export component App inherits MaterialWindow {
 
     // Files tab: the live recording.
     in property <bool> recording: false;
+    // Parquet and CSV need the desktop app; the browser records captures only.
+    in property <bool> tables-available: true;
     // 0: .km003c capture, 1: Parquet, 2: CSV.
     in-out property <int> recording-format-index: 0;
     callback recording-format-selected(int);
@@ -273,7 +275,7 @@ export component App inherits MaterialWindow {
         // Runs to the bottom edge; a strip below the bottom bar fills the inset.
         height: root.height - root.safe-area-insets.top;
 
-        if root.wide && !Chart.browser: NavigationRail {
+        if root.wide: NavigationRail {
             width: 88px;
             alignment: start;
             items: [
@@ -285,7 +287,7 @@ export component App inherits MaterialWindow {
         VerticalLayout {
             min-width: 0px;
             // The status replaces an app title to save a row on a phone.
-            if !Chart.browser: HorizontalLayout {
+            HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 4px;
                 padding-top: 4px;
@@ -345,9 +347,15 @@ export component App inherits MaterialWindow {
                     }
                 }
 
+                // The browser lets a page reach a meter only once the user
+                // picks it in the browser's dialog.
+                if Chart.browser && !root.connected: TextButton {
+                    text: "Connect…";
+                    clicked => { root.reconnect(); }
+                }
                 IconButton {
                     icon: AppIcons.refresh;
-                    tooltip: "Reconnect";
+                    tooltip: Chart.browser ? "Choose a KM003C" : "Reconnect";
                     clicked => {
                         root.reconnect();
                     }
@@ -355,7 +363,7 @@ export component App inherits MaterialWindow {
             }
 
             // The meter's readings, above its chart.
-            if !Chart.browser && Chart.name == "" && root.tab == 0: VerticalLayout {
+            if Chart.name == "" && root.tab == 0: VerticalLayout {
                 vertical-stretch: 0;
                 padding-left: 16px;
                 padding-right: 16px;
@@ -416,13 +424,13 @@ export component App inherits MaterialWindow {
                 clip: true;
 
                 ChartPage {
-                    visible: root.tab == 0 || Chart.browser;
+                    visible: root.tab == 0;
                     width: parent.width;
                     height: parent.height;
                     gpu-available: root.gpu-charts-available;
                 }
 
-                if root.tab == 1 && !Chart.browser: ScrollView {
+                if root.tab == 1: ScrollView {
                     width: parent.width;
                     height: parent.height;
                     horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
@@ -445,7 +453,7 @@ export component App inherits MaterialWindow {
                                     style: MaterialTypography.title_medium;
                                 }
 
-                                Disableable {
+                                if root.tables-available: Disableable {
                                     enabled: !root.recording;
                                     SegmentedButton {
                                         items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
@@ -482,7 +490,7 @@ export component App inherits MaterialWindow {
                                     wrap: word-wrap;
                                 }
                                 MaterialText {
-                                    text: "Saved to " + root.recordings-dir;
+                                    text: Chart.browser ? "Recordings download when they stop." : "Saved to " + root.recordings-dir;
                                     style: MaterialTypography.label_small;
                                     color: MaterialPalette.on_surface_variant;
                                     wrap: word-wrap;
@@ -490,11 +498,11 @@ export component App inherits MaterialWindow {
                             }
                         }
 
-                        MaterialText {
+                        if !Chart.browser: MaterialText {
                             text: "Captures";
                             style: MaterialTypography.title_medium;
                         }
-                        if root.capture-rows.length == 0: MaterialText {
+                        if !Chart.browser && root.capture-rows.length == 0: MaterialText {
                             text: "Recorded and saved captures appear here.";
                             style: MaterialTypography.body_small;
                             color: MaterialPalette.on_surface_variant;
@@ -551,14 +559,14 @@ export component App inherits MaterialWindow {
                 }
             }
 
-            if !root.wide && root.tall && !Chart.browser: NavigationBar {
+            if !root.wide && root.tall: NavigationBar {
                 items: [
                     { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                     { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
                 ];
                 current_index <=> root.tab;
             }
-            if !root.wide && !root.tall && !Chart.browser: SecondaryTabBar {
+            if !root.wide && !root.tall: SecondaryTabBar {
                 items: [{ text: "Chart" }, { text: "Files" }];
                 current_index <=> root.tab;
             }

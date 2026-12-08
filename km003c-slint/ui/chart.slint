@@ -282,8 +282,7 @@ export component ChartPage inherits FocusScope {
                 vertical-alignment: center;
             }
             TextButton { text: "Share…"; clicked => { Chart.share-all(); } }
-            if Chart.browser: TextButton { text: "Open capture…"; clicked => { Chart.open(); } }
-            if !Chart.browser: TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
+            TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
         }
         if Chart.notice != "": Rectangle {
             background: MaterialPalette.secondary_container;

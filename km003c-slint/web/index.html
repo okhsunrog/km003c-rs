@@ -7,18 +7,14 @@
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #15171b; color: #eee; font: 14px system-ui }
   #canvas { position: fixed; inset: 0; display: block; width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; touch-action: none }
-  #sample { position: fixed; z-index: 1; right: 12px; bottom: 12px; cursor: pointer; background: #25282d; color: #e0e1e5; border: 1px solid #51545d; border-radius: 6px; padding: 7px }
   #status:not(:empty) { position: fixed; left: 10px; bottom: 10px; padding: 7px; background: #25282d }
-  @media (max-width: 520px) { #sample { display: none } }
 </style>
 <canvas id="canvas"></canvas>
 <input hidden id="file" type="file" accept=".km003c">
-<button hidden id="sample">Read meter once</button>
 <output id="status">Loading…</output>
 <script type="module">
   const file = document.querySelector('#file');
   const status = document.querySelector('#status');
-  const sample = document.querySelector('#sample');
   try {
     const params = new URLSearchParams(location.search);
     // WebGPU by default only in Chromium browsers. Firefox presents
@@ -30,7 +26,7 @@
     if (renderer !== 'webgpu' && renderer !== 'webgl') throw new Error('Unknown renderer: ' + renderer);
     const adapter = renderer === 'webgpu' && await navigator.gpu?.requestAdapter().catch(() => null);
     const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
-    const { default: init, load_capture, sample_meter, open_share, set_share_server, set_webusb } =
+    const { default: init, load_capture, open_share, set_share_server, set_webusb } =
       await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
     try {
       await init();
@@ -51,8 +47,9 @@
       // `#t=12.3` shows that moment.
       const time = location.hash.match(/(?:^#|&)t=(-?[\d.]+)/)?.[1];
       open_share(share, time === undefined ? undefined : parseFloat(time));
-    } else {
+    } else if (params.has('capture') || !navigator.usb) {
       // `?capture=name.km003c` opens a capture served next to the page.
+      // Without WebUSB there is no meter to show, so an example stands in.
       const name = params.get('capture') ?? 'phone-live.km003c';
       if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
       const example = await fetch('./' + name);
@@ -85,11 +82,6 @@
       event.preventDefault();
       openFile(event.dataTransfer.files[0]);
     });
-    sample.hidden = !navigator.usb;
-    sample.onclick = async () => {
-      try { status.textContent = await sample_meter(); }
-      catch (error) { status.textContent = String(error); }
-    };
   } catch (error) {
     status.textContent = String(error);
     console.error(error);
