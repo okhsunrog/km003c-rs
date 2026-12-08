@@ -1,9 +1,12 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use km003c_lib::{DeviceConfig, DeviceSelector};
 
-use crate::{adc, cable, capture, firmware, logs, memory, pd, settings};
+use crate::capture::{ExportArgs, InfoArgs};
+use crate::live::{RecordArgs, WatchArgs};
+use crate::{cable, firmware, legacy, logs, memory, pd, settings};
 
-/// Read measurements, download recordings, and inspect a POWER-Z KM003C.
+/// Watch, record and inspect what a POWER-Z KM003C measures, and manage
+/// the meter itself.
 #[derive(Debug, Parser)]
 #[command(name = "km003c", version, about)]
 pub struct Cli {
@@ -20,7 +23,7 @@ pub struct Cli {
 
 #[derive(Debug, Args)]
 pub struct ConnectionOptions {
-    /// USB interface; HID is supported only for `adc read`.
+    /// USB interface; HID is supported only for `measure`.
     #[arg(long, global = true, value_enum, default_value = "vendor")]
     pub interface: Interface,
 
@@ -65,33 +68,25 @@ impl ConnectionOptions {
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// Inspect, download, and install firmware, including older releases.
-    Firmware {
-        #[command(subcommand)]
-        command: firmware::Command,
-    },
-    /// Display device, firmware, and authentication information.
-    Info,
-    /// Read one measurement or stream ADC samples.
-    Adc {
-        #[command(subcommand)]
-        command: adc::Command,
-    },
-    /// List and download offline recordings stored on the meter.
-    Logs {
+    /// Show measurements and PD messages as they come, as text or JSON Lines.
+    Watch(WatchArgs),
+    /// Record measurements and PD messages to a .km003c capture, showing them
+    /// as `watch` does.
+    Record(RecordArgs),
+    /// Read the meter's measurements once.
+    Measure,
+    /// Summarize a .km003c capture, with its PD messages if asked.
+    Inspect(InfoArgs),
+    /// Export a capture's measurements as Parquet or CSV.
+    Export(ExportArgs),
+    /// List and download the recordings stored on the meter.
+    #[command(alias = "logs")]
+    Recordings {
         #[command(subcommand)]
         command: logs::Command,
     },
-    /// Record PD traffic and measurements to a .km003c file, and read such files.
-    Capture {
-        #[command(subcommand)]
-        command: capture::Command,
-    },
-    /// Capture USB Power Delivery messages and firmware traces.
-    Pd {
-        #[command(subcommand)]
-        command: pd::Command,
-    },
+    /// Display device, firmware, and authentication information.
+    Info,
     /// Show or change the meter's settings.
     Settings {
         #[command(subcommand)]
@@ -99,11 +94,38 @@ pub enum Command {
     },
     /// Read the seated cable's e-marker identity while the meter's USB-C eMarker module runs.
     Cable(cable::CableArgs),
-    /// Inspect device memory for protocol research.
+    /// Inspect, download, and install firmware, including older releases.
+    Firmware {
+        #[command(subcommand)]
+        command: firmware::Command,
+    },
+    /// Protocol research: device memory and the firmware's PD trace.
     Debug {
         #[command(subcommand)]
         command: DebugCommand,
     },
+    #[command(hide = true)]
+    Adc {
+        #[command(subcommand)]
+        command: legacy::AdcCommand,
+    },
+    #[command(hide = true)]
+    Pd {
+        #[command(subcommand)]
+        command: legacy::PdCommand,
+    },
+    #[command(hide = true)]
+    Capture {
+        #[command(subcommand)]
+        command: legacy::CaptureCommand,
+    },
+}
+
+impl Command {
+    /// Whether the command streams until stopped.
+    pub const fn streams(&self) -> bool {
+        matches!(self, Self::Watch(_) | Self::Record(_))
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -113,43 +135,44 @@ pub enum DebugCommand {
         #[command(subcommand)]
         command: memory::Command,
     },
+    /// Read the firmware's PD trace queues a few times; `watch --trace`
+    /// streams them.
+    Trace(pd::TraceArgs),
 }
 
 impl Cli {
+    /// Parse the arguments, with old command names turned into new ones.
+    pub fn parse_upgraded() -> Self {
+        Self::parse().upgrade()
+    }
+
+    #[must_use]
+    pub fn upgrade(mut self) -> Self {
+        self.command = self.command.upgrade();
+        self
+    }
+
     /// Reject unsupported combinations before opening or resetting USB.
     pub fn validate(&self) -> std::result::Result<(), clap::Error> {
+        let conflict = |message: String| Self::command().error(ErrorKind::ArgumentConflict, message);
         if matches!(self.command, Command::Firmware { .. }) && self.connection.reset {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "firmware commands do not reset USB; omit --reset",
+            return Err(conflict("firmware commands do not reset USB; omit --reset".into()));
+        }
+        if self.connection.interface == Interface::Hid && !matches!(self.command, Command::Measure) {
+            return Err(conflict(
+                "--interface hid is supported only for `measure`; use --interface vendor for this command".into(),
             ));
         }
-        if self.connection.interface == Interface::Hid
-            && !matches!(
-                self.command,
-                Command::Adc {
-                    command: adc::Command::Read
-                }
-            )
-        {
-            return Err(Self::command().error(
-                ErrorKind::ArgumentConflict,
-                "--interface hid is supported only for `adc read`; use --interface vendor for this command",
-            ));
-        }
-        if let Command::Capture {
-            command: capture::Command::Record(args),
-        } = &self.command
-        {
-            args.check()
-                .map_err(|error| Self::command().error(ErrorKind::ArgumentConflict, error.to_string()))?;
-        }
-        if let Command::Logs {
-            command: logs::Command::Download(args),
-        } = &self.command
-        {
-            args.output_format()
-                .map_err(|error| Self::command().error(ErrorKind::ValueValidation, error.to_string()))?;
+        match &self.command {
+            Command::Watch(args) => args.stream.check().map_err(|error| conflict(error.to_string()))?,
+            Command::Record(args) => args.check().map_err(|error| conflict(error.to_string()))?,
+            Command::Recordings {
+                command: logs::Command::Download(args),
+            } => {
+                args.output_format()
+                    .map_err(|error| Self::command().error(ErrorKind::ValueValidation, error.to_string()))?;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -206,10 +229,60 @@ mod tests {
             ],
             vec!["firmware", "list"],
             vec!["firmware", "download", "1.9.7", "-o", "old.mencrypt"],
+            vec!["watch"],
+            vec!["watch", "--no-pd", "--rate", "50", "--every", "5", "--duration", "10"],
+            vec!["watch", "--no-adc", "--trace", "--json", "--good-crc", "--hex"],
+            vec!["record"],
+            vec!["record", "run.km003c", "--rate", "50", "--quiet", "--identify", "--raw"],
+            vec!["record", "run.parquet", "--json", "--title", "t", "--note", "n"],
+            vec!["--interface", "hid", "measure"],
+            vec!["inspect", "a.km003c", "--json"],
+            vec!["export", "a.km003c", "-o", "a.csv"],
+            vec!["recordings", "list", "--json"],
+            vec!["recordings", "download", "--latest", "-o", "recording.csv"],
+            vec!["debug", "trace", "--polls", "2"],
         ] {
-            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
+            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments))
+                .unwrap()
+                .upgrade();
             cli.validate().unwrap();
         }
+    }
+
+    #[test]
+    fn old_names_become_the_new_commands() {
+        let upgraded = |arguments: &[&str]| {
+            Cli::try_parse_from(std::iter::once("km003c").chain(arguments.iter().copied()))
+                .unwrap()
+                .upgrade()
+                .command
+        };
+        assert!(matches!(upgraded(&["adc", "read"]), Command::Measure));
+        let Command::Watch(watch) = upgraded(&["pd", "capture", "--raw"]) else {
+            panic!("pd capture is watch")
+        };
+        assert!(watch.stream.no_adc && !watch.stream.no_pd && watch.show.hex);
+        assert_eq!(watch.stream.duration, Some(20));
+        let Command::Watch(watch) = upgraded(&["adc", "stream"]) else {
+            panic!("adc stream is watch")
+        };
+        assert!(watch.stream.no_pd && !watch.stream.no_adc);
+        let Command::Record(record) = upgraded(&["capture", "record", "-o", "a.km003c", "--no-pd"]) else {
+            panic!("capture record is record")
+        };
+        assert_eq!(record.file.as_deref(), Some(std::path::Path::new("a.km003c")));
+        assert!(record.stream.no_pd);
+        assert!(matches!(
+            upgraded(&["capture", "info", "a.km003c"]),
+            Command::Inspect(_)
+        ));
+        assert!(matches!(
+            upgraded(&["pd", "trace"]),
+            Command::Debug {
+                command: DebugCommand::Trace(_)
+            }
+        ));
+        assert!(matches!(upgraded(&["logs", "list"]), Command::Recordings { .. }));
     }
 
     #[test]
@@ -246,6 +319,11 @@ mod tests {
             vec!["debug", "memory", "read", "0x420", "--size", "0"],
             vec!["--reset", "--no-reset", "info"],
             vec!["firmware", "update", "image.mencrypt"],
+            vec!["watch", "--rate", "1000", "--no-adc"],
+            vec!["watch", "--every", "0"],
+            vec!["record", "a.km003c", "--quiet", "--json"],
+            vec!["inspect", "a.km003c", "--pd", "--json"],
+            vec!["measure", "extra"],
         ] {
             assert!(Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).is_err());
         }
@@ -255,8 +333,13 @@ mod tests {
             vec!["--interface", "hid", "cable"],
             vec!["--reset", "firmware", "check", "image.mencrypt"],
             vec!["logs", "download", "--latest", "-f", "csv", "-o", "recording.json"],
+            vec!["--interface", "hid", "watch"],
+            vec!["watch", "--no-adc", "--no-pd"],
+            vec!["record", "run.txt"],
         ] {
-            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
+            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments))
+                .unwrap()
+                .upgrade();
             assert!(cli.validate().is_err());
         }
     }

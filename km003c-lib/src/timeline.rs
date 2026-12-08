@@ -18,6 +18,7 @@ use std::ops::RangeInclusive;
 use crate::adcqueue::{AdcQueueSample, SampleRate};
 use crate::device_time::DeviceTime;
 use crate::measurement::{MeasurementAccumulator, MeasurementSample};
+use crate::message::{Packet, PayloadData};
 use crate::pd::{PdEvent, PdStatus};
 use crate::pd_contract::PdContract;
 use crate::pd_log::PdLogEntry;
@@ -35,6 +36,17 @@ pub struct Timed<T> {
     /// Milliseconds on the timeline's axis: the meter's clock, extended.
     pub time_ms: u64,
     pub value: T,
+}
+
+/// What [`Timeline::push_packet`] added: the newest of each kind, at the
+/// end of [`Timeline::samples`], [`Timeline::statuses`],
+/// [`Timeline::pd_entries`] and [`Timeline::trace_entries`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Pushed {
+    pub samples: usize,
+    pub statuses: usize,
+    pub pd_entries: usize,
+    pub trace_entries: usize,
 }
 
 /// How much a live timeline keeps; the oldest entries drop off.
@@ -152,6 +164,36 @@ impl Timeline {
         }
         self.version += 1;
         added
+    }
+
+    /// Add everything in a response to a stream poll: AdcQueue samples, PD
+    /// events with the status block before them, status blocks and the
+    /// firmware trace. Returns how many of each were added, all at the end.
+    pub fn push_packet(&mut self, packet: Packet, now: Instant) -> Pushed {
+        let mut pushed = Pushed::default();
+        for payload in packet.into_payloads() {
+            match payload {
+                PayloadData::AdcQueue(queue) => {
+                    pushed.samples += self.push_samples(&queue.samples, queue.rate).len();
+                }
+                PayloadData::PdEvents(stream) => {
+                    self.push_status(stream.preamble, now);
+                    pushed.statuses += 1;
+                    pushed.pd_entries += self.push_pd_events(&stream.events, now);
+                }
+                PayloadData::PdStatus(status) => {
+                    self.push_status(status, now);
+                    pushed.statuses += 1;
+                }
+                PayloadData::PdTrace(trace) => {
+                    let before = self.trace_entries_added;
+                    self.push_trace(&trace);
+                    pushed.trace_entries += (self.trace_entries_added - before) as usize;
+                }
+                _ => {}
+            }
+        }
+        pushed
     }
 
     fn note_time(&mut self, time_ms: u64) {

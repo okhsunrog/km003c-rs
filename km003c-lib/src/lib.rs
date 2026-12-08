@@ -26,6 +26,8 @@ pub mod pd_decode;
 pub mod pd_log;
 #[cfg(feature = "usbpd")]
 pub mod pd_monitor;
+#[cfg(feature = "usbpd")]
+pub mod pd_record;
 pub mod pd_trace;
 #[cfg(feature = "usbpd")]
 pub mod pd_tracks;
@@ -36,6 +38,7 @@ pub mod preferences;
 pub mod recording;
 pub mod session;
 pub mod settings;
+pub mod stream;
 pub mod time_view;
 #[cfg(feature = "usbpd")]
 pub mod timeline;
@@ -70,6 +73,8 @@ pub use pd_decode::{
 pub use pd_log::{PdLogCategory, PdLogEntry, PdLogKind, PdLogger, PdRequest};
 #[cfg(feature = "usbpd")]
 pub use pd_monitor::PdMonitor;
+#[cfg(feature = "usbpd")]
+pub use pd_record::{PD_RECORD_SCHEMA, PdRecord};
 pub use pd_trace::{
     PdProtocolTraceEventKind, PdTrace, PdTraceCategory, PdTraceEntry, PdTraceProtocolEvent, PdTraceStateEvent,
     PdTypeCState,
@@ -78,6 +83,7 @@ pub use pd_trace::{
 pub use polars;
 #[cfg(feature = "preferences")]
 pub use preferences::{AppearanceTheme, PlotScaleMode, Preferences, PreferencesError};
+pub use recording::{MeasurementRow, RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 pub use recording::{OfflineExport, OfflineExportEvent, Recorder, RecordingError, RecordingEvent};
 #[cfg(feature = "polars")]
@@ -86,14 +92,13 @@ pub use recording::{
     measurements_to_dataframe, read_recording, recording_schema, recover_interrupted, write_measurement_recording,
     write_offline_recording,
 };
-pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
     DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations, Settings,
     ThemeColor, setting_operations,
 };
 #[cfg(feature = "usbpd")]
-pub use timeline::{Timed, Timeline, TimelineCapacity};
+pub use timeline::{Pushed, Timed, Timeline, TimelineCapacity};
 pub use uom;
 #[cfg(feature = "usbpd")]
 pub use usbpd;

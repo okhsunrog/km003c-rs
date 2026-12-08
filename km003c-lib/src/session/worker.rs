@@ -3,14 +3,11 @@
 
 use super::*;
 
-/// Consecutive request failures that end a streaming session.
-const MAX_ERRORS: u32 = 10;
-
-/// How long streaming may go without AdcQueue samples before it is restarted.
-/// The firmware stops streaming on its own when it is not polled for a while,
-/// such as while a phone sleeps, yet keeps answering PD requests. At the
-/// slowest rate a sample is due every 0.5 s.
-const STALL_TIMEOUT: Duration = Duration::from_secs(3);
+// The policies `km003c watch` follows too. The firmware stops AdcQueue on
+// its own when it is not polled for a while, such as while a phone sleeps,
+// yet keeps answering PD requests; at the slowest rate a sample is due every
+// 0.5 s.
+use crate::stream::{MAX_FAILURES as MAX_ERRORS, STALL_TIMEOUT, decode_frame, poll_interval_ms};
 
 /// The session task, run by [`Session::spawn`]. It refuses to connect while
 /// `reserved` is set by a [`super::UsbReservation`].
@@ -423,9 +420,7 @@ pub(super) async fn stream(
                     rate: current_rate,
                 });
             }
-            let raw = RawPacket::try_from(frame)?;
-            raw.validate_correlation(mask)?;
-            Packet::from_raw_with_context(raw, device.parse_context())
+            decode_frame(frame, mask, device.parse_context())
         });
         match response {
             Ok(packet) => {
@@ -495,16 +490,7 @@ pub(super) async fn stream(
         }
 
         // Poll often enough that the device queue never overflows.
-        let delay_ms = if acquiring {
-            match current_rate {
-                SampleRate::Sps2 => 200,  // 5 requests/sec for 2 SPS
-                SampleRate::Sps10 => 50,  // 20 requests/sec for 10 SPS
-                SampleRate::Sps50 => 20,  // 50 requests/sec for 50 SPS
-                SampleRate::Sps1000 => 5, // 200 requests/sec for 1000 SPS
-            }
-        } else {
-            100
-        };
+        let delay_ms = if acquiring { poll_interval_ms(current_rate) } else { 100 };
         crate::runtime::sleep(Duration::from_millis(delay_ms)).await;
     }
 

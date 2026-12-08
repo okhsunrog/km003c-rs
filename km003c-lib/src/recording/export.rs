@@ -12,7 +12,7 @@ use polars::prelude::{
 };
 use uom::si::time::microsecond;
 
-use super::row::{COLUMNS, Cell, Cells, ColumnKind, RecordingOrigin, RecordingRow};
+use super::row::{COLUMNS, Cell, Cells, ColumnKind, MeasurementRow, RecordingOrigin};
 use super::{OfflineExportEvent, RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::measurement::MeasurementSample;
 use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
@@ -33,7 +33,7 @@ pub fn recording_schema() -> Schema {
 pub fn measurements_to_dataframe(samples: &[MeasurementSample]) -> PolarsResult<DataFrame> {
     let rows = samples
         .iter()
-        .map(|&sample| RecordingRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index))
+        .map(|&sample| MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index))
         .collect::<Vec<_>>();
     rows_to_dataframe(&rows)
 }
@@ -112,8 +112,8 @@ pub fn write_offline_recording(
     })
 }
 
-pub(crate) fn rows_to_dataframe(rows: &[RecordingRow]) -> PolarsResult<DataFrame> {
-    cells_to_dataframe(rows.iter().map(RecordingRow::cells))
+pub(crate) fn rows_to_dataframe(rows: &[MeasurementRow]) -> PolarsResult<DataFrame> {
+    cells_to_dataframe(rows.iter().map(MeasurementRow::cells))
 }
 
 /// A frame with one typed column per schema column, null where a cell is
@@ -226,10 +226,13 @@ pub(crate) fn write_atomically(
     if !parent.is_dir() {
         return Err(RecordingError::MissingDirectory(parent.to_path_buf()));
     }
-    let partial = tempfile::Builder::new()
-        .prefix(".km003c-")
-        .suffix(".partial")
-        .tempfile_in(parent)?;
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".km003c-").suffix(".partial");
+    // The file stays once renamed: give it the mode of an ordinarily
+    // created file, the umask applied, not a temporary file's 0600.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let partial = builder.tempfile_in(parent)?;
     write(partial.path())?;
     partial.as_file().sync_all()?;
     partial.persist(path).map_err(|error| error.error)?;
@@ -379,6 +382,23 @@ mod tests {
         assert!(result.is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "previous");
         std::fs::remove_file(path).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn exports_get_the_mode_of_an_ordinary_file() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = tempfile::tempdir().unwrap();
+        let ordinary = directory.path().join("ordinary");
+        std::fs::write(&ordinary, b"").unwrap();
+        let export = directory.path().join("recording.csv");
+        write_atomically(&export, |partial| {
+            std::fs::write(partial, b"rows")?;
+            Ok(())
+        })
+        .unwrap();
+        let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&export), mode(&ordinary));
     }
 
     #[test]

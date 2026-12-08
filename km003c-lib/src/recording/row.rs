@@ -1,14 +1,18 @@
 //! The recording schema: one table of columns, the row type it declares,
 //! and the row's fixed-size journal encoding.
 
-#[cfg(any(feature = "polars", target_arch = "wasm32"))]
+// Without a table writer only the row type is used, as by `watch --json`.
+#![cfg_attr(
+    not(any(feature = "polars", all(feature = "browser", any(target_arch = "wasm32", test)))),
+    allow(dead_code)
+)]
+
 use crate::measurement::MeasurementSample;
 use crate::offline_view::OfflineViewSample;
 
 /// Where a recording starts on the accumulator's timeline and totals.
 ///
 /// Rows are relative to it, so a capture started mid-stream begins at zero.
-#[cfg(any(feature = "polars", target_arch = "wasm32"))]
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct RecordingOrigin {
     elapsed_us: u64,
@@ -21,7 +25,6 @@ pub(crate) struct RecordingOrigin {
     cumulative_discarded_repeats: u64,
 }
 
-#[cfg(any(feature = "polars", target_arch = "wasm32"))]
 impl From<Option<MeasurementSample>> for RecordingOrigin {
     fn from(sample: Option<MeasurementSample>) -> Self {
         sample.map_or_else(Self::default, |sample| Self {
@@ -40,13 +43,19 @@ impl From<Option<MeasurementSample>> for RecordingOrigin {
 /// Declares the recording schema: each line is a column, in file order, with
 /// its Rust type, and `[offline]` for the columns an offline log stores.
 ///
-/// From the one list come [`RecordingRow`], [`COLUMNS`], the journal record
+/// From the one list come [`MeasurementRow`], [`COLUMNS`], the journal record
 /// size and encoding, and the cells a row or an offline sample fills in.
 macro_rules! recording_schema {
     ($($field:ident: $ty:ty $([$offline:ident])?),* $(,)?) => {
+        /// One measurement as a row of the recording schema: the columns of
+        /// Parquet and CSV recordings, by the same names, and with `serde`
+        /// the `sample` records of `km003c watch --json`. The units are in
+        /// the names: µV, µA, µW, µAh and µWh.
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
-        pub(crate) struct RecordingRow {
-            $(pub(crate) $field: $ty,)*
+        #[cfg_attr(feature = "serde", derive(serde::Serialize))]
+        #[allow(missing_docs)]
+        pub struct MeasurementRow {
+            $(pub $field: $ty,)*
         }
 
         /// The columns of the recording schema, in file order.
@@ -63,7 +72,7 @@ macro_rules! recording_schema {
         #[cfg(feature = "polars")]
         pub(crate) const ROW_SIZE: usize = 0 $(+ <$ty as ColumnValue>::SIZE)*;
 
-        impl RecordingRow {
+        impl MeasurementRow {
             pub(crate) fn cells(&self) -> Cells {
                 [$(Some(self.$field.into_cell())),*]
             }
@@ -225,8 +234,12 @@ impl ColumnValue for bool {
     }
 }
 
-impl RecordingRow {
-    #[cfg(any(feature = "polars", target_arch = "wasm32"))]
+impl MeasurementRow {
+    /// The row of a measurement, as a stream from its start has it.
+    pub fn new(sample: MeasurementSample) -> Self {
+        Self::from_sample(sample, RecordingOrigin::default(), sample.sample_index)
+    }
+
     pub(crate) fn from_sample(sample: MeasurementSample, origin: RecordingOrigin, sample_index: u64) -> Self {
         Self {
             elapsed_us: sample.elapsed_us.saturating_sub(origin.elapsed_us),
@@ -296,7 +309,7 @@ mod tests {
     #[test]
     fn rows_are_relative_to_the_start() {
         let origin = RecordingOrigin::from(Some(test_sample(1_000_000, 2, 40_000)));
-        let row = RecordingRow::from_sample(test_sample(2_000_000, 3, 60_000), origin, 0);
+        let row = MeasurementRow::from_sample(test_sample(2_000_000, 3, 60_000), origin, 0);
 
         assert_eq!(row.elapsed_us, 1_000_000);
         assert_eq!(row.sample_index, 0);
@@ -335,11 +348,11 @@ mod tests {
 
     #[test]
     fn journal_encoding_round_trips() {
-        let row = RecordingRow::from_sample(test_sample(20_000, 1, 20_000), RecordingOrigin::default(), 7);
+        let row = MeasurementRow::from_sample(test_sample(20_000, 1, 20_000), RecordingOrigin::default(), 7);
         let mut bytes = Vec::new();
         row.encode(&mut bytes);
 
         assert_eq!(bytes.len(), ROW_SIZE);
-        assert_eq!(RecordingRow::decode(bytes.as_slice().try_into().unwrap()), row);
+        assert_eq!(MeasurementRow::decode(bytes.as_slice().try_into().unwrap()), row);
     }
 }

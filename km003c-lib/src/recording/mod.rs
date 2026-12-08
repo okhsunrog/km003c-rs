@@ -20,7 +20,6 @@ use crate::device::DeviceState;
 mod export;
 #[cfg(feature = "polars")]
 mod journal;
-#[cfg(any(feature = "polars", all(feature = "browser", any(target_arch = "wasm32", test))))]
 mod row;
 #[cfg(feature = "polars")]
 mod writer;
@@ -37,6 +36,8 @@ pub use writer::{Recorder, RecoveryOutcome, recover_interrupted};
 mod event;
 #[cfg(any(feature = "polars", all(target_arch = "wasm32", feature = "browser")))]
 pub use event::{OfflineExportEvent, RecordingError, RecordingEvent};
+
+pub use row::MeasurementRow;
 
 /// Version of the column layout, stored in Parquet metadata.
 pub const RECORDING_SCHEMA_VERSION: &str = "2";

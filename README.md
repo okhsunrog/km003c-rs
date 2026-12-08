@@ -116,32 +116,56 @@ with the web app and the Android build.
 ## The CLI
 
 ```bash
+km003c watch                                  # measurements and PD messages as they come
+km003c watch --no-adc                         # PD only; --no-pd for measurements only
+km003c watch --json | jq 'select(.type == "pd")'
+km003c record --duration 60 --title "charger ↔ phone"
+km003c record run.parquet                     # records run.km003c, exports the table on stop
+km003c measure                                # one measurement
+km003c inspect capture.km003c --pd            # or --json
+km003c export capture.km003c -o power.parquet
+km003c recordings list                        # recordings stored on the meter
+km003c recordings download --latest --output recording.parquet
 km003c info                                   # model, firmware, serial, authentication
-km003c adc read                               # one measurement
-km003c adc stream --rate 1000 --duration 10   # AdcQueue streaming
-km003c pd capture                             # PD messages as they arrive
-km003c pd trace --polls 10                    # the firmware's PD state trace
 km003c cable                                  # the seated cable's e-marker, or --json
 km003c settings show                          # the meter's settings
 km003c settings set --brightness 60 --dim-after 30
-km003c logs list                              # recordings stored on the meter
-km003c logs download --latest --output recording.parquet
-km003c capture record --duration 60 --title "charger ↔ phone"
-km003c capture info capture.km003c --pd
-km003c capture export capture.km003c -o power.parquet
 km003c firmware list
 km003c firmware update KM003C_V2.0.7.mencrypt --yes
+km003c debug trace --polls 10                 # read the firmware's PD trace a few times
 ```
 
 `km003c --help` and `km003c <command> --help` list every option. Connection
 flags (`--interface`, `--serial`, `--no-reset`, `--reset`) and `--verbose`
-can stand before or after the subcommand. HID works for `adc read` only;
-everything else uses the vendor interface. Logs go to stderr, so
-`--json` output stays machine-readable.
+can stand before or after the subcommand. HID works for `measure` only;
+everything else uses the vendor interface. Data goes to stdout; logs,
+warnings and totals go to stderr.
+
+### Watching and recording
+
+`watch` and `record` stream the same way and take the same flags: AdcQueue
+samples (`--rate`, 1000 SPS by default; `--no-adc`), PD messages (`--no-pd`),
+the firmware's trace (`--trace`) and `--duration`. Text shows about ten
+samples a second (`--every N` changes it) and every PD message with its
+direction and what it answers, such as `+2 ms after Request`; `--good-crc`
+and `--hex` add acknowledgements and bytes. `record` shows the PD messages
+and a line every five seconds, or nothing with `--quiet`.
+
+`--json` prints JSON Lines for scripts: a `header`, then `sample` records
+with the columns of the Parquet and CSV recordings, `pd` records with the
+fields of the PD table (`sender`, `message_type`, `reply_to`,
+`reply_delay_ms`, VBUS and IBUS at the message, …), `status` records without
+AdcQueue, `trace` records, and a `summary` at the end.
+
+Ctrl+C, the time limit or a closed pipe (`watch --json | head`) stops the
+streams on the meter before the command ends; a second Ctrl+C quits at
+once. The commands before 0.5 (`adc read|stream`, `pd capture|trace`,
+`capture record|info|export`, `logs`) still work for one release, with a
+note naming their replacement.
 
 ### Captures
 
-`capture record` saves what the meter sends — PD event records, the PD status
+`record` saves what the meter sends — PD event records, the PD status
 block of every poll and AdcQueue samples (1000 SPS by default) — to a
 `.km003c` file: an [MCAP](https://mcap.dev) file in which the samples and
 status blocks are stored column by column with
@@ -156,7 +180,7 @@ files.
 
 ### Recordings
 
-Parquet and CSV recordings, from the app, from `capture export` and from the
+Parquet and CSV recordings, from the app, from `export` and from the
 meter's stored logs, share one 22-column schema: elapsed time, the meter's
 own time (`device_time_ms`), VBUS/IBUS/power, CC1/CC2/D+/D−, cumulative
 charge and energy, and sample quality. Integer electrical columns carry their
@@ -175,7 +199,7 @@ On the desktop a recording goes to a journal first, flushed after every
 batch, and becomes the Parquet or CSV file when it stops; after a crash the
 next start converts the journal it left.
 
-`logs download` picks a recording by `--index` or `--latest` (the highest
+`recordings download` picks a recording by `--index` or `--latest` (the highest
 numbered `A<number>.d`; the meter keeps no timestamps), and writes CSV,
 Parquet or JSON by the output's extension; an extension it does not know is
 refused rather than written as CSV.

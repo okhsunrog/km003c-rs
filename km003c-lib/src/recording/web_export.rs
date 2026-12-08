@@ -1,6 +1,6 @@
 //! Cooperative single-thread browser export in the desktop recording schema.
 #[cfg(target_arch = "wasm32")]
-use super::row::RecordingRow;
+use super::row::MeasurementRow;
 use super::row::{COLUMNS, Cell, Cells, ColumnKind};
 use super::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata};
 #[cfg(target_arch = "wasm32")]
@@ -55,7 +55,7 @@ pub(crate) async fn save_live(
     path: &Path,
     format: RecordingFormat,
     device: RecordingMetadata,
-    rows: &[RecordingRow],
+    rows: &[MeasurementRow],
 ) -> Result<(), String> {
     let bytes = encode(format, metadata(device, "live"), rows.len(), |i| rows[i].cells()).await?;
     crate::runtime::download(&path.to_string_lossy(), &bytes).await
@@ -186,7 +186,7 @@ mod tests {
 
     #[test]
     fn live_and_offline_export_use_the_shared_schema() {
-        let live = super::super::row::RecordingRow {
+        let live = super::super::row::MeasurementRow {
             device_time_ms: u32::MAX,
             interpolated: true,
             ..Default::default()

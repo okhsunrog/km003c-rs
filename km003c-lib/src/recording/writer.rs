@@ -10,7 +10,7 @@ use tracing::warn;
 
 use super::export::{OutputFile, parquet_metadata, rows_to_dataframe, write_atomically};
 use super::journal::{self, JournalHeader, JournalReader, JournalWriter};
-use super::row::{RecordingOrigin, RecordingRow};
+use super::row::{MeasurementRow, RecordingOrigin};
 use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::measurement::MeasurementSample;
 
@@ -25,7 +25,7 @@ const CHANNEL_CAPACITY: usize = 32;
 /// the capture finishes; see [`recover_interrupted`] for captures that never
 /// do.
 pub struct Recorder {
-    command_tx: Option<SyncSender<Vec<RecordingRow>>>,
+    command_tx: Option<SyncSender<Vec<MeasurementRow>>>,
     event_rx: Receiver<RecordingEvent>,
     handle: Option<JoinHandle<()>>,
     origin: RecordingOrigin,
@@ -62,7 +62,7 @@ impl Recorder {
         };
         let mut journal = JournalWriter::create(journal_dir, &header)?;
 
-        let (command_tx, command_rx) = mpsc::sync_channel::<Vec<RecordingRow>>(CHANNEL_CAPACITY);
+        let (command_tx, command_rx) = mpsc::sync_channel::<Vec<MeasurementRow>>(CHANNEL_CAPACITY);
         let (event_tx, event_rx) = mpsc::channel();
         let handle = thread::Builder::new()
             .name("km003c-recorder".to_string())
@@ -118,7 +118,7 @@ impl Recorder {
         let rows = samples
             .iter()
             .enumerate()
-            .map(|(offset, &sample)| RecordingRow::from_sample(sample, self.origin, first + offset as u64))
+            .map(|(offset, &sample)| MeasurementRow::from_sample(sample, self.origin, first + offset as u64))
             .collect::<Vec<_>>();
         let last = *rows.last().expect("samples is not empty");
         let behind = match command_tx.try_send(rows) {
@@ -267,7 +267,7 @@ fn convert(mut reader: JournalReader) -> Result<RecordingSummary, RecordingError
     Ok(summary)
 }
 
-fn update_summary(summary: &mut RecordingSummary, last: &RecordingRow) {
+fn update_summary(summary: &mut RecordingSummary, last: &MeasurementRow) {
     summary.rows = last.sample_index + 1;
     summary.elapsed_us = last.elapsed_us;
     summary.missing_samples = last.cumulative_missing_samples;
@@ -345,7 +345,7 @@ mod tests {
         let mut journal = JournalWriter::create(&journals, &header).unwrap();
         let rows = (0..3)
             .map(|index| {
-                RecordingRow::from_sample(test_sample(index * 20_000, 0, 0), RecordingOrigin::default(), index)
+                MeasurementRow::from_sample(test_sample(index * 20_000, 0, 0), RecordingOrigin::default(), index)
             })
             .collect::<Vec<_>>();
         journal.append(&rows).unwrap();

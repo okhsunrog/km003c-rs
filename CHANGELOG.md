@@ -9,6 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `km003c watch` and `km003c record`, one stream with one set of flags:
+  AdcQueue samples and PD messages together by default (`--no-adc`,
+  `--no-pd`, `--trace`, `--rate`, `--duration`). Text shows each PD message
+  with its direction and what it answers (`+2 ms after Request`); `--json`
+  prints JSON Lines whose `sample` records have the recording columns and
+  whose `pd` records have the PD table's fields. `record` shows the stream
+  as it records, and `record run.parquet` (or `.csv`) records `run.km003c`
+  and exports the table when it stops. `km003c inspect FILE --json` prints a
+  capture's summary and PD messages as one document.
+- `km003c_lib::stream`: `LiveStream` and `StreamPlan` run a stream from a
+  meter the caller holds, with the session's policies (poll interval,
+  failures in a row, AdcQueue restart after a stall), and stop it whole.
+  The session task now takes its policies from there.
+- `PdRecord`, a PD log entry as a row of the `pd/1` table: sender, message
+  type, ID and roles from the header, label, details, bytes, its exchange
+  and what it answers, and the nearest VBUS and IBUS.
+- `MeasurementRow` is public, with `serde`, and `Timeline::push_packet` adds
+  a whole stream response.
+
 - The Slint app's **Firmware** tab: a build from ChargerLAB's catalog or a
   `.mencrypt` file, checked against the meter, installed and read back, on
   the desktop, in the browser and on Android.
@@ -257,6 +276,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The CLI's commands follow what they do: `watch` and `record` replace `adc
+  stream`, `pd capture` and `capture record`; `measure` replaces `adc read`,
+  `inspect` and `export` replace `capture info` and `capture export`,
+  `recordings` replaces `logs` and `debug trace` replaces `pd trace`. The
+  old names still work for one release, with a note on stderr. Streaming
+  commands write data to stdout and everything else to stderr.
+
 - `PlotScaleMode::Stepped` is now `PlotScaleMode::Stable`; files saying
   `stepped` still load.
 - `km003c-slint` is a member of the main workspace instead of an experiment
@@ -492,6 +518,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- From the CLI review, through the new stream:
+  - A Ctrl+C while the meter connected or the streams started could leave
+    them running; it now stops the command once they run, after telling
+    the meter.
+  - `adc stream` retried failed requests without end; every stream now
+    ends after ten failures in a row, and at once when the meter goes away.
+  - Output into a closed pipe (`| head`) panicked; streams stop cleanly, and
+    other commands end quietly.
+- Parquet and CSV exports and recordings were readable by their owner only
+  (the 0600 of their temporary file); they now get the mode of an ordinary
+  file.
 
 - Firmware installation is harder to break:
   - Measuring refuses a meter in its bootloader with

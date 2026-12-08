@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use super::RecordingError;
-use super::row::{ROW_SIZE, RecordingRow};
+use super::row::{MeasurementRow, ROW_SIZE};
 use super::{RecordingFormat, RecordingMetadata};
 
 const MAGIC: &[u8; 8] = b"KM3CJRN2";
@@ -146,7 +146,7 @@ impl JournalWriter {
     }
 
     /// Append rows and hand them to the OS, so a crash of the app loses none.
-    pub(crate) fn append(&mut self, rows: &[RecordingRow]) -> io::Result<()> {
+    pub(crate) fn append(&mut self, rows: &[MeasurementRow]) -> io::Result<()> {
         self.buffer.clear();
         for row in rows {
             row.encode(&mut self.buffer);
@@ -184,12 +184,12 @@ impl JournalReader {
     }
 
     /// Up to `max` rows; empty once the complete records are read.
-    pub(crate) fn next_chunk(&mut self, max: usize) -> io::Result<Vec<RecordingRow>> {
+    pub(crate) fn next_chunk(&mut self, max: usize) -> io::Result<Vec<MeasurementRow>> {
         let mut rows = Vec::new();
         let mut record = [0; ROW_SIZE];
         while !self.finished && rows.len() < max {
             match read_record(&mut self.reader, &mut record)? {
-                true => rows.push(RecordingRow::decode(&record)),
+                true => rows.push(MeasurementRow::decode(&record)),
                 false => self.finished = true,
             }
         }
@@ -230,7 +230,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("km003c-journal-test-{}", std::process::id()));
         let rows = (0..3)
             .map(|index| {
-                RecordingRow::from_sample(test_sample(index * 20_000, 0, 0), RecordingOrigin::default(), index)
+                MeasurementRow::from_sample(test_sample(index * 20_000, 0, 0), RecordingOrigin::default(), index)
             })
             .collect::<Vec<_>>();
         let mut writer = JournalWriter::create(&dir, &header()).unwrap();

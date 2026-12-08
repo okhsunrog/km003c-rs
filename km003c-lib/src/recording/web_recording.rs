@@ -1,18 +1,18 @@
 //! Browser recording: bounded memory, cooperative encoding, browser download.
-use super::row::{RecordingOrigin, RecordingRow};
+use super::row::{MeasurementRow, RecordingOrigin};
 use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::MeasurementSample;
 use std::path::{Path, PathBuf};
 
 use tokio::sync::mpsc;
 
-const MAX_ROWS: usize = 128 * 1024 * 1024 / std::mem::size_of::<RecordingRow>();
+const MAX_ROWS: usize = 128 * 1024 * 1024 / std::mem::size_of::<MeasurementRow>();
 
 /// A browser capture held in memory until it is downloaded.
 pub struct Recorder {
     summary: RecordingSummary,
     origin: RecordingOrigin,
-    data: Vec<RecordingRow>,
+    data: Vec<MeasurementRow>,
     format: RecordingFormat,
     metadata: RecordingMetadata,
     finishing: bool,
@@ -60,7 +60,7 @@ impl Recorder {
             return Err(RecordingError::MemoryLimit);
         }
         for sample in samples {
-            let row = RecordingRow::from_sample(*sample, self.origin, self.summary.rows);
+            let row = MeasurementRow::from_sample(*sample, self.origin, self.summary.rows);
             self.summary.rows += 1;
             self.summary.elapsed_us = row.elapsed_us;
             self.summary.missing_samples = row.cumulative_missing_samples;

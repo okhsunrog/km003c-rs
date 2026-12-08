@@ -21,8 +21,8 @@ use tracing::{debug, error, info, warn};
 
 use crate::device::{PID, VID};
 use crate::error::KMError;
-use crate::message::{Packet, PayloadData};
-use crate::packet::{Attribute, AttributeSet, RawPacket};
+use crate::message::PayloadData;
+use crate::packet::{Attribute, AttributeSet};
 use crate::pd::{PdEvent, PdStatus};
 use crate::{
     AdcQueueSample, DeviceConfig, DeviceSelector, DeviceState, KM003C, LogMetadata, OfflineLog, PdTrace, SampleRate,
