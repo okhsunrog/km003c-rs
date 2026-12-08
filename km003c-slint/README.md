@@ -83,8 +83,25 @@ On desktop, **Open capture** (the folder in the top bar) or a positional
 capture; **Back to the meter** returns to the live data. Opening a file at
 launch skips device discovery.
 
-Not yet ported from `km003c-egui`: firmware updates, charge and energy on
-the chart, and live data in the browser.
+The **Firmware** tab installs a newer firmware, an older one, or the same
+again: choose a build from ChargerLAB's catalog (or open a `.mencrypt` file
+on the desktop and in the browser), check the meter against it, then
+install. The meter is read back and verified at the end, and measuring
+resumes on its own. A backup of the installed firmware can be saved first.
+While the tab uses the meter, the session does not connect to it.
+
+## To do
+
+- A cursor on the chart that shows the values under it.
+- Y-axis scale modes: stable, fit to the visible data, manual.
+- Copying PD messages as text.
+- The UI scale, on the Settings tab.
+- Keeping the preferences in the browser.
+- Selecting and exporting a part of the data, with formats shared with the
+  CLI (to be designed).
+- A phone layout: back gesture handling, a compact chart toolbar, a
+  landscape mode, PD packets in their own pane.
+- Low priority: charge and energy on the chart, as `km003c-egui` shows them.
 
 ## Desktop
 

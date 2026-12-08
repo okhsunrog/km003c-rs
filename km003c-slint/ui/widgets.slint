@@ -18,6 +18,7 @@ export global AppIcons {
     out property <image> stop: @image-url("icons/stop.svg");
     out property <image> folder: @image-url("icons/folder.svg");
     out property <image> settings: @image-url("icons/settings.svg");
+    out property <image> firmware: @image-url("icons/system_update_alt.svg");
 }
 
 // Dims its content and swallows its input while disabled, for components such
@@ -188,5 +189,28 @@ export component OfflineRowView inherits Rectangle {
         y: parent.height - 1px;
         height: 1px;
         background: MaterialPalette.outline_variant;
+    }
+}
+
+// A dialog over the page: a scrim and a card.
+export component Dialog inherits Rectangle {
+    in property <string> title;
+    background: #00000066;
+    TouchArea { }
+    Rectangle {
+        width: min(parent.width - 32px, 520px);
+        height: card.preferred-height;
+        background: MaterialPalette.surface_container_high;
+        border-radius: 16px;
+        card := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text {
+                text: root.title;
+                font-size: 18px;
+                color: MaterialPalette.on_surface;
+            }
+            @children
+        }
     }
 }

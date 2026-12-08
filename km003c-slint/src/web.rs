@@ -364,23 +364,27 @@ impl Host for BrowserHost {
     }
 
     fn reconnect(&mut self, session: &Session, rate: SampleRate) {
-        if RECONNECTING.replace(true) {
-            return;
-        }
-        let session = session.clone();
-        // Wait for the meter among those the page may use; replugging it
-        // needs no new permission.
-        wasm_bindgen_futures::spawn_local(async move {
-            loop {
-                km003c_lib::runtime::sleep(Duration::from_secs(1)).await;
-                if let Some(device) = open_permitted().await {
-                    let _ = session.connect_device(device, rate);
-                    break;
-                }
-            }
-            RECONNECTING.set(false);
-        });
+        wait_for_meter(session, rate);
     }
+}
+
+/// Wait for the meter among those the page may use and connect to it;
+/// replugging it needs no new permission.
+fn wait_for_meter(session: &Session, rate: SampleRate) {
+    if RECONNECTING.replace(true) {
+        return;
+    }
+    let session = session.clone();
+    wasm_bindgen_futures::spawn_local(async move {
+        loop {
+            km003c_lib::runtime::sleep(Duration::from_secs(1)).await;
+            if let Some(device) = open_permitted().await {
+                let _ = session.connect_device(device, rate);
+                break;
+            }
+        }
+        RECONNECTING.set(false);
+    });
 }
 
 thread_local! {
@@ -488,6 +492,25 @@ pub fn start() -> Result<(), JsValue> {
             let _ = session.disconnect();
             choose_meter(session.clone(), rate, weak.clone());
         });
+    }
+    {
+        let session = session.clone();
+        let weak = app.as_weak();
+        crate::firmware::install(
+            &app,
+            &session.clone(),
+            std::rc::Rc::new(move || {
+                let rate = weak
+                    .upgrade()
+                    .and_then(|app| {
+                        SampleRate::ALL
+                            .get(app.global::<Meter>().get_rate_index().max(0) as usize)
+                            .copied()
+                    })
+                    .unwrap_or(SampleRate::Sps50);
+                wait_for_meter(&session, rate);
+            }),
+        );
     }
     // A meter the page was allowed to use before connects without asking.
     {

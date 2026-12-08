@@ -140,7 +140,7 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
 }
 
 fn progress(p: FirmwareInstallProgress) {
-    eprint!("\r{:?}: {}/{} bytes           ", p.stage, p.bytes_done, p.total_bytes);
+    eprint!("\r{}: {}/{} bytes           ", p.stage, p.bytes_done, p.total_bytes);
 }
 fn describe_device(check: &FirmwareDeviceCheck, target: &str) {
     println!(

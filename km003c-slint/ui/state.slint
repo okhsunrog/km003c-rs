@@ -2,6 +2,7 @@
 // the pages only bind to them.
 
 import { InfoRow, OfflineRow } from "widgets.slint";
+import { MenuItem } from "@material";
 
 // The meter: its connection, its readings and its stream.
 export global Meter {
@@ -88,4 +89,42 @@ export global MeterSettings {
     callback refresh();
     // Change one: language, brightness, dim, saver, theme or orientation.
     callback change(string, int);
+}
+
+// The Firmware tab: a package, the meter it goes to, and the installation.
+export global FirmwareTab {
+    // The catalog's builds, newest first; empty until loaded.
+    in property <[MenuItem]> releases;
+    in-out property <int> release-index: -1;
+    in property <string> release-notes;
+    // Packages open from files and backups save to files; not on Android.
+    in property <bool> files-available: true;
+    // A download, a check or an installation runs.
+    in property <bool> busy;
+    in property <bool> installing;
+    // The package chosen; the title is empty without one.
+    in property <string> package-title;
+    in property <string> package-details;
+    in property <string> package-notes;
+    // The meter, checked against the package.
+    in property <bool> checked;
+    in property <string> meter-text;
+    // The installed firmware and the package's: "2.0.7 (…) → 1.9.7 (…)".
+    in property <string> change-text;
+    // The meter runs an application that can be saved before flashing.
+    in property <bool> backup-possible;
+    in-out property <bool> save-backup;
+    // The installation is being reviewed.
+    in-out property <bool> confirm;
+    in property <bool> has-progress;
+    in property <string> stage;
+    in property <float> progress;
+    in property <string> progress-text;
+    in property <string> status;
+    callback load-catalog();
+    callback release-selected(int);
+    callback download();
+    callback open-file();
+    callback check();
+    callback install();
 }

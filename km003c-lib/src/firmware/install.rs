@@ -83,6 +83,47 @@ pub struct FirmwareDeviceCheck {
     pub installed: Option<InstalledFirmwareInfo>,
 }
 
+impl FirmwareDeviceCheck {
+    /// The serial number the meter reports over USB, or "unavailable".
+    pub fn serial(&self) -> &str {
+        self.usb.serial_number.as_deref().unwrap_or("unavailable")
+    }
+
+    /// The installed firmware as "version (date)", or "DFU recovery" for a
+    /// meter in its bootloader.
+    pub fn installed_label(&self) -> String {
+        self.installed
+            .as_ref()
+            .map_or_else(|| "DFU recovery".into(), |f| format!("{} ({})", f.version, f.date))
+    }
+
+    /// The change an installation makes: "2.0.7 (2026.9.29) → 1.9.7 (2025.9.1)".
+    pub fn change_label(&self, target: &FirmwareMetadata) -> String {
+        format!("{} → {} ({})", self.installed_label(), target.version, target.date)
+    }
+
+    /// A file name for a backup of the installed application, naming the
+    /// meter, the version and its CRC; `None` in DFU, where there is none.
+    pub fn backup_file_name(&self) -> Option<String> {
+        let installed = self.installed.as_ref()?;
+        Some(format!(
+            "KM003C-{}-{}-{}-{:08X}.bin",
+            self.usb.serial_number.as_deref().unwrap_or("backup"),
+            installed.version,
+            installed.date,
+            installed.crc32
+        ))
+    }
+
+    /// Whether `other` found the same meter with the same firmware, so an
+    /// installation reviewed against this check may go ahead.
+    pub fn same_meter(&self, other: &FirmwareDeviceCheck) -> bool {
+        self.installed == other.installed
+            && self.usb.serial_number == other.usb.serial_number
+            && self.info.hw_version == other.info.hw_version
+    }
+}
+
 /// Verified installed application bytes; no filesystem or UI policy is imposed.
 #[derive(Debug, Clone)]
 pub struct FirmwareBackup {
@@ -116,6 +157,27 @@ pub enum FirmwareInstallStage {
     StartingApplication,
     ReadingBack,
     Complete,
+}
+
+impl std::fmt::Display for FirmwareInstallStage {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use super::FirmwareUpdateStage as Transfer;
+        f.write_str(match self {
+            Self::CheckingDevice => "Checking the meter",
+            Self::BackingUp => "Reading and validating the application backup",
+            Self::SavingBackup => "Saving the application backup",
+            Self::SwitchingToDfu => "Switching to the bootloader",
+            Self::Transfer(Transfer::Connecting) => "Opening the bootloader",
+            Self::Transfer(Transfer::CheckingStatus) => "Checking the bootloader status",
+            Self::Transfer(Transfer::Erasing) => "Erasing the application flash",
+            Self::Transfer(Transfer::Writing) => "Writing the firmware",
+            Self::Transfer(Transfer::Verifying) => "Bootloader verification",
+            Self::Transfer(Transfer::Complete) => "Transfer complete",
+            Self::StartingApplication => "Starting the application",
+            Self::ReadingBack => "Verifying the installed application",
+            Self::Complete => "Installation complete",
+        })
+    }
 }
 
 /// Shared progress events for CLI, desktop GUI and other frontends.
@@ -165,6 +227,24 @@ impl PreparedFirmwareUpdate {
         progress: impl FnMut(FirmwareInstallProgress),
     ) -> Result<Self, KMError> {
         Self::prepare_with(image, selector, true, progress).await
+    }
+
+    /// Prepare an installation the user reviewed against `check`: fails when
+    /// the meter found now is another one or runs other firmware. Reads a
+    /// backup when `read_backup` is set and the meter runs an application.
+    pub async fn prepare_reviewed(
+        image: FirmwareImage,
+        check: &FirmwareDeviceCheck,
+        read_backup: bool,
+        progress: impl FnMut(FirmwareInstallProgress),
+    ) -> Result<Self, KMError> {
+        let prepared = Self::prepare_with(image, check.selector.clone(), read_backup, progress).await?;
+        if !check.same_meter(prepared.device()) {
+            return Err(invalid(
+                "the meter changed since the check; check it again before installing",
+            ));
+        }
+        Ok(prepared)
     }
 
     /// Like [`Self::prepare`], but without reading the installed application,

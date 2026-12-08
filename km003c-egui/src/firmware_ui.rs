@@ -5,8 +5,7 @@ use km003c_lib::{
     DeviceSelector,
     error::KMError,
     firmware::{
-        FirmwareDeviceCheck, FirmwareImage, FirmwareInstallProgress, FirmwareInstallResult, FirmwareInstallStage,
-        PreparedFirmwareUpdate,
+        FirmwareDeviceCheck, FirmwareImage, FirmwareInstallProgress, FirmwareInstallResult, PreparedFirmwareUpdate,
         catalog::{FirmwareCatalog, FirmwareDownload, FirmwareRelease},
         check_firmware_device,
     },
@@ -277,12 +276,12 @@ impl PowerMonitorApp {
                         .firmware
                         .selected
                         .and_then(|i| self.firmware.releases.get(i))
-                        .map_or_else(|| "Select a build".into(), build_label);
+                        .map_or_else(|| "Select a build".into(), FirmwareRelease::label);
                     egui::ComboBox::from_id_salt("firmware_build")
                         .selected_text(label)
                         .show_ui(ui, |ui| {
                             for (index, release) in self.firmware.releases.iter().enumerate() {
-                                ui.selectable_value(&mut self.firmware.selected, Some(index), build_label(release));
+                                ui.selectable_value(&mut self.firmware.selected, Some(index), release.label());
                             }
                         });
                     if previous != self.firmware.selected {
@@ -313,11 +312,7 @@ impl PowerMonitorApp {
                     metadata.model, metadata.version, metadata.date
                 ));
                 ui.label(format!("{} bytes · CRC32 {:08X}", metadata.size, metadata.crc32));
-                let notes = if metadata.notes_en.trim().is_empty() {
-                    &metadata.notes_zh
-                } else {
-                    &metadata.notes_en
-                };
+                let notes = metadata.notes();
                 if !notes.trim().is_empty() {
                     ui.label(notes);
                 }
@@ -349,7 +344,7 @@ impl PowerMonitorApp {
                 }
             }
             if let Some(progress) = self.firmware.progress {
-                ui.label(stage_label(progress.stage));
+                ui.label(progress.stage.to_string());
                 let fraction = if progress.total_bytes == 0 {
                     0.0
                 } else {
@@ -399,25 +394,13 @@ impl PowerMonitorApp {
     }
 }
 
-fn build_label(release: &FirmwareRelease) -> String {
-    format!("{} · {} · {}", release.version, release.date, release.id)
-}
-
 fn preview(ui: &mut egui::Ui, check: &FirmwareDeviceCheck, image: &FirmwareImage) {
     ui.label(format!(
         "Meter: {} · hardware {}",
-        check.usb.serial_number.as_deref().unwrap_or("unavailable"),
+        check.serial(),
         check.info.hw_version
     ));
-    let current = check
-        .installed
-        .as_ref()
-        .map_or_else(|| "DFU recovery".into(), |f| format!("{} ({})", f.version, f.date));
-    ui.label(format!(
-        "{current} → {} ({})",
-        image.metadata().version,
-        image.metadata().date
-    ));
+    ui.label(check.change_label(image.metadata()));
     if let Some(installed) = &check.installed {
         ui.small(format!(
             "Current: {} bytes · CRC32 {:08X}",
@@ -431,26 +414,6 @@ fn preview(ui: &mut egui::Ui, check: &FirmwareDeviceCheck, image: &FirmwareImage
     ));
 }
 
-fn stage_label(stage: FirmwareInstallStage) -> &'static str {
-    match stage {
-        FirmwareInstallStage::CheckingDevice => "Checking meter",
-        FirmwareInstallStage::BackingUp => "Reading and validating application backup",
-        FirmwareInstallStage::SavingBackup => "Saving application backup",
-        FirmwareInstallStage::SwitchingToDfu => "Switching to bootloader",
-        FirmwareInstallStage::Transfer(stage) => match stage {
-            km003c_lib::firmware::FirmwareUpdateStage::Connecting => "Opening bootloader",
-            km003c_lib::firmware::FirmwareUpdateStage::CheckingStatus => "Checking bootloader status",
-            km003c_lib::firmware::FirmwareUpdateStage::Erasing => "Erasing application flash",
-            km003c_lib::firmware::FirmwareUpdateStage::Writing => "Writing firmware",
-            km003c_lib::firmware::FirmwareUpdateStage::Verifying => "Bootloader verification",
-            km003c_lib::firmware::FirmwareUpdateStage::Complete => "Transfer complete",
-        },
-        FirmwareInstallStage::StartingApplication => "Starting application",
-        FirmwareInstallStage::ReadingBack => "Verifying installed application",
-        FirmwareInstallStage::Complete => "Installation complete",
-    }
-}
-
 async fn install(
     image: Arc<FirmwareImage>,
     check: FirmwareDeviceCheck,
@@ -458,14 +421,7 @@ async fn install(
     session: Session,
     tx: mpsc::UnboundedSender<Event>,
 ) -> Result<Option<FirmwareInstallResult>, String> {
-    let destination = if let Some(installed) = check.installed.as_ref().filter(|_| save_backup) {
-        let filename = format!(
-            "KM003C-{}-{}-{}-{:08X}.bin",
-            check.usb.serial_number.as_deref().unwrap_or("backup"),
-            installed.version,
-            installed.date,
-            installed.crc32
-        );
+    let destination = if let Some(filename) = check.backup_file_name().filter(|_| save_backup) {
         let Some(destination) = firmware_io::pick_backup(&filename).await? else {
             return Ok(None);
         };
@@ -477,19 +433,9 @@ async fn install(
     let progress = |value| {
         let _ = tx.send(Event::Progress(value));
     };
-    let prepared = if save_backup {
-        PreparedFirmwareUpdate::prepare((*image).clone(), check.selector.clone(), progress).await
-    } else {
-        PreparedFirmwareUpdate::prepare_without_backup((*image).clone(), check.selector.clone(), progress).await
-    }
-    .map_err(|e| e.to_string())?;
-    let actual = prepared.device();
-    if actual.installed != check.installed
-        || actual.usb.serial_number != check.usb.serial_number
-        || actual.info.hw_version != check.info.hw_version
-    {
-        return Err("Meter changed since the check. Check it again before installing.".into());
-    }
+    let prepared = PreparedFirmwareUpdate::prepare_reviewed((*image).clone(), &check, save_backup, progress)
+        .await
+        .map_err(|e| e.to_string())?;
     prepared
         .install(
             move |backup| async move {
@@ -510,7 +456,7 @@ mod tests {
     use super::*;
     use km003c_lib::{
         auth::DeviceInfo,
-        firmware::{FirmwareUsbDevice, FirmwareUsbMode, InstalledFirmwareInfo},
+        firmware::{FirmwareInstallStage, FirmwareUsbDevice, FirmwareUsbMode, InstalledFirmwareInfo},
     };
 
     fn image() -> FirmwareImage {

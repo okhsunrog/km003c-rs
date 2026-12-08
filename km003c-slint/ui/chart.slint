@@ -2,6 +2,7 @@ import { Palette, ListView } from "std-widgets.slint";
 import { FilledButton, FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
 
 import { Icons } from "../material/ui/icons/icons.slint";
+import { Dialog } from "widgets.slint";
 
 export enum PacketOrigin { neutral, source, sink, cable }
 
@@ -110,29 +111,6 @@ export global Chart {
     callback share-confirm();
     callback share-close();
     callback open-link(string);
-}
-
-// A dialog over the page: a scrim and a card.
-component Dialog inherits Rectangle {
-    in property <string> title;
-    background: #00000066;
-    TouchArea { }
-    Rectangle {
-        width: min(parent.width - 32px, 520px);
-        height: card.preferred-height;
-        background: MaterialPalette.surface_container_high;
-        border-radius: 16px;
-        card := VerticalLayout {
-            padding: 20px;
-            spacing: 12px;
-            Text {
-                text: root.title;
-                font-size: 18px;
-                color: MaterialPalette.on_surface;
-            }
-            @children
-        }
-    }
 }
 
 component PlotInput inherits TouchArea {

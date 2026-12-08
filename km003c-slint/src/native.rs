@@ -208,6 +208,28 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
             let _ = session.connect(rate, USB_RESET);
         });
     }
+    crate::firmware::set_runtime(runtime.handle().clone());
+    {
+        let weak = app.as_weak();
+        crate::firmware::install(
+            &app,
+            &session,
+            Rc::new(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.global::<Meter>().invoke_reconnect();
+                }
+            }),
+        );
+    }
+    // Closing the window during an installation could leave the meter in
+    // its bootloader.
+    app.window().on_close_requested(|| {
+        if crate::firmware::installing() {
+            slint::CloseRequestResponse::KeepWindowShown
+        } else {
+            slint::CloseRequestResponse::HideWindow
+        }
+    });
     // Settings are written when they change, checked on a timer so a pinch
     // zoom does not write the file on every frame.
     let saved_preferences = Rc::new(RefCell::new(preferences));

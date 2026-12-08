@@ -301,6 +301,27 @@ impl FirmwareDownload {
     }
 }
 impl FirmwareRelease {
+    /// "version · date · build ID", with the latest and stable marks.
+    pub fn label(&self) -> String {
+        let mut label = format!("{} · {} · {}", self.version, self.date, self.id);
+        if self.latest {
+            label.push_str(" · latest");
+        }
+        if self.stable {
+            label.push_str(" · stable");
+        }
+        label
+    }
+
+    /// The release notes, in English when they have them.
+    pub fn notes(&self) -> &str {
+        if self.notes_en.trim().is_empty() {
+            &self.notes_zh
+        } else {
+            &self.notes_en
+        }
+    }
+
     pub fn source(&self) -> FirmwareSource {
         if self.mirror.is_some() {
             FirmwareSource::Mirror

@@ -12,12 +12,29 @@ const MAX_ERRORS: u32 = 10;
 /// slowest rate a sample is due every 0.5 s.
 const STALL_TIMEOUT: Duration = Duration::from_secs(3);
 
-/// The session task. [`Session::spawn`] runs it; call it directly to run the
-/// session on an executor of your choice.
-pub async fn run(tx: mpsc::UnboundedSender<SessionEvent>, mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>) {
+/// The session task, run by [`Session::spawn`]. It refuses to connect while
+/// `reserved` is set by a [`super::UsbReservation`].
+pub(super) async fn run(
+    tx: mpsc::UnboundedSender<SessionEvent>,
+    mut cmd_rx: mpsc::UnboundedReceiver<SessionCommand>,
+    reserved: Arc<AtomicBool>,
+) {
     info!("Session task started, waiting for a connect command");
 
     while let Some(command) = cmd_rx.recv().await {
+        let connects = matches!(
+            command,
+            SessionCommand::Connect { .. }
+                | SessionCommand::ConnectSelected { .. }
+                | SessionCommand::ConnectDevice { .. }
+        );
+        if connects && reserved.load(Ordering::Acquire) {
+            let _ = tx.send(SessionEvent::ConnectionFailed {
+                error: "the meter is reserved for maintenance, such as a firmware update".to_string(),
+                retry_when_present: false,
+            });
+            continue;
+        }
         match command {
             SessionCommand::Connect { rate, usb_reset } => {
                 debug!("Connect command received, rate={rate:?}, reset={usb_reset}");

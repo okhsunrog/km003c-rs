@@ -111,12 +111,22 @@ export component DropDownMenu {
     }
 
     function update_text(index: int) {
-        if index < 0 || root.current_index >= root.items.length {
+        if index < 0 || index >= root.items.length {
             text_field.text = "";
             return;
         }
 
         text_field.text = root.items[index].text;
+    }
+
+    // A menu created with an index already set, or given new items, shows
+    // its current item too.
+    init => {
+        root.update_text(root.current_index);
+    }
+
+    changed items => {
+        root.update_text(root.current_index);
     }
 
     changed current_index => {

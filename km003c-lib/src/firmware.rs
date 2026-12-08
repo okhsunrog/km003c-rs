@@ -143,6 +143,17 @@ pub struct FirmwareMetadata {
     pub notes_en: String,
 }
 
+impl FirmwareMetadata {
+    /// The release notes, in English when the package has them.
+    pub fn notes(&self) -> &str {
+        if self.notes_en.trim().is_empty() {
+            &self.notes_zh
+        } else {
+            &self.notes_en
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct FirmwareImage {
     metadata: FirmwareMetadata,

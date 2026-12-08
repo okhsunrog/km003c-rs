@@ -10,6 +10,7 @@
 
 use crate::runtime::Instant;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -29,7 +30,7 @@ use crate::{
 
 mod worker;
 
-pub use worker::{is_device_disconnect, run};
+pub use worker::is_device_disconnect;
 
 /// What the session task reports to the front end.
 #[derive(Debug, Clone)]
@@ -117,10 +118,41 @@ pub enum SessionCommand {
 #[error("the KM003C session task has stopped")]
 pub struct SessionClosed;
 
+/// The meter is reserved by [`Session::reserve_usb`] already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum ReserveError {
+    #[error("the KM003C session task has stopped")]
+    Closed,
+    #[error("the meter is reserved for another operation already")]
+    Reserved,
+}
+
+impl From<SessionClosed> for ReserveError {
+    fn from(_: SessionClosed) -> Self {
+        Self::Closed
+    }
+}
+
+/// Keeps a session from connecting while something else, such as a firmware
+/// update, uses the meter; see [`Session::reserve_usb`]. Dropping it lets
+/// the session connect again.
+#[derive(Debug)]
+pub struct UsbReservation {
+    reserved: Arc<AtomicBool>,
+}
+
+impl Drop for UsbReservation {
+    fn drop(&mut self) {
+        self.reserved.store(false, Ordering::Release);
+    }
+}
+
 /// Handle for sending commands to a session task.
 #[derive(Debug, Clone)]
 pub struct Session {
     commands: mpsc::UnboundedSender<SessionCommand>,
+    /// Set while a [`UsbReservation`] exists; the task refuses to connect.
+    reserved: Arc<AtomicBool>,
 }
 
 impl Session {
@@ -132,8 +164,15 @@ impl Session {
     pub fn spawn() -> (Self, mpsc::UnboundedReceiver<SessionEvent>) {
         let (event_tx, event_rx) = mpsc::unbounded_channel();
         let (command_tx, command_rx) = mpsc::unbounded_channel();
-        crate::runtime::spawn(run(event_tx, command_rx));
-        (Self { commands: command_tx }, event_rx)
+        let reserved = Arc::new(AtomicBool::new(false));
+        crate::runtime::spawn(worker::run(event_tx, command_rx, reserved.clone()));
+        (
+            Self {
+                commands: command_tx,
+                reserved,
+            },
+            event_rx,
+        )
     }
 
     /// A handle with no task behind it; commands go to the returned receiver.
@@ -141,7 +180,13 @@ impl Session {
     /// Use it to drive a front end in tests without a device.
     pub fn detached() -> (Self, mpsc::UnboundedReceiver<SessionCommand>) {
         let (commands, receiver) = mpsc::unbounded_channel();
-        (Self { commands }, receiver)
+        (
+            Self {
+                commands,
+                reserved: Arc::default(),
+            },
+            receiver,
+        )
     }
 
     fn send(&self, command: SessionCommand) -> Result<(), SessionClosed> {
@@ -222,6 +267,27 @@ impl Session {
         self.disconnect()?;
         self.send(SessionCommand::AwaitIdle(tx))?;
         rx.await.map_err(|_| SessionClosed)
+    }
+
+    /// Disconnect, wait until USB is released, and keep the session from
+    /// connecting until the returned reservation drops. Connection commands
+    /// sent meanwhile fail with [`SessionEvent::ConnectionFailed`] and no
+    /// retry, so a pending reconnection cannot take the meter during a
+    /// firmware update.
+    pub async fn reserve_usb(&self) -> Result<UsbReservation, ReserveError> {
+        if self.reserved.swap(true, Ordering::AcqRel) {
+            return Err(ReserveError::Reserved);
+        }
+        let reservation = UsbReservation {
+            reserved: self.reserved.clone(),
+        };
+        self.disconnect_and_wait().await?;
+        Ok(reservation)
+    }
+
+    /// Whether a [`UsbReservation`] keeps the session from connecting.
+    pub fn is_reserved(&self) -> bool {
+        self.reserved.load(Ordering::Acquire)
     }
 }
 
@@ -307,7 +373,7 @@ mod tests {
         let (session, commands) = Session::detached();
         session.disconnect().unwrap();
         drop(session);
-        run(tx, commands).await;
+        run(tx, commands, Arc::default()).await;
         assert!(matches!(
             events.recv().await,
             Some(SessionEvent::Disconnected {
@@ -315,6 +381,31 @@ mod tests {
             })
         ));
         assert!(events.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_reserved_session_refuses_to_connect_until_released() {
+        let (session, mut events) = Session::spawn();
+        let reservation = session.reserve_usb().await.unwrap();
+        assert!(session.is_reserved());
+        assert_eq!(session.reserve_usb().await.unwrap_err(), ReserveError::Reserved);
+        assert!(matches!(
+            events.recv().await,
+            Some(SessionEvent::Disconnected {
+                retry_when_present: false
+            })
+        ));
+        session.connect(SampleRate::Sps1000, false).unwrap();
+        assert!(matches!(
+            events.recv().await,
+            Some(SessionEvent::ConnectionFailed {
+                retry_when_present: false,
+                ..
+            })
+        ));
+        drop(reservation);
+        assert!(!session.is_reserved());
+        drop(session.reserve_usb().await.unwrap());
     }
 
     #[test]

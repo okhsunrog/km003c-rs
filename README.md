@@ -156,8 +156,11 @@ adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`
   the device session, measurements, PD log and contract, recording, export
   and preferences. On the desktop both apps read the same preferences file.
 
-It cannot update the meter's firmware yet. See
-[`km003c-slint/README.md`](km003c-slint/README.md) for the Android build.
+- Updates the meter's firmware on the **Firmware** tab: a build from
+  ChargerLAB's catalog or a `.mencrypt` file, checked against the meter
+  before anything is written and read back after.
+
+See [`km003c-slint/README.md`](km003c-slint/README.md) for the Android build.
 
 <p align="center">
   <img alt="km003c-slint on Android, charts in the light theme" src="assets/km003c-slint-android-light.png" width="30%">

@@ -2,11 +2,12 @@ import { Chart, ChartPage, DataColors } from "chart.slint";
 export { Chart, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { Palette } from "std-widgets.slint";
 import { AppIcons, Disableable } from "widgets.slint";
-import { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+import { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
 import { MeterHeader, MeterReadouts } from "header.slint";
 import { FilesPage } from "pages/files.slint";
 import { SettingsPage } from "pages/settings.slint";
-export { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+import { FirmwarePage } from "pages/firmware.slint";
+export { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
 export { InfoRow, OfflineRow } from "widgets.slint";
 import {
     FilledButton,
@@ -28,12 +29,12 @@ import {
 
 // Re-exported so Rust can install the system's dynamic colours on Android.
 export { Palette } from "std-widgets.slint";
-export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
+export { MaterialPalette, MaterialScheme, MaterialSchemes, MenuItem } from "@material";
 
 
 export component App inherits MaterialWindow {
     in property <bool> gpu-charts-available: true;
-    // 0: chart, 1: files, 2: settings.
+    // 0: chart, 1: files, 2: settings, 3: firmware.
     in-out property <int> tab: 0;
     private property <bool> wide: root.width >= 1100px;
     private property <bool> tall: root.height >= 520px;
@@ -54,6 +55,7 @@ export component App inherits MaterialWindow {
     changed tab => {
         if root.tab == 1 { FilesTab.captures-refresh(); }
         if root.tab == 2 { MeterSettings.refresh(); }
+        if root.tab == 3 && FirmwareTab.releases.length == 0 && !FirmwareTab.busy { FirmwareTab.load-catalog(); }
     }
 
     Timer {
@@ -89,6 +91,7 @@ export component App inherits MaterialWindow {
                 { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                 { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
                 { icon: AppIcons.settings, selected_icon: AppIcons.settings, text: "Settings" },
+                { icon: AppIcons.firmware, selected_icon: AppIcons.firmware, text: "Firmware" },
             ];
             current_index <=> root.tab;
         }
@@ -121,6 +124,7 @@ export component App inherits MaterialWindow {
 
                 if root.tab == 1: FilesPage { width: parent.width; height: parent.height; }
                 if root.tab == 2: SettingsPage { width: parent.width; height: parent.height; }
+                if root.tab == 3: FirmwarePage { width: parent.width; height: parent.height; }
             }
 
             if !root.wide && root.tall: NavigationBar {
@@ -128,11 +132,12 @@ export component App inherits MaterialWindow {
                     { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                     { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
                     { icon: AppIcons.settings, selected_icon: AppIcons.settings, text: "Settings" },
+                    { icon: AppIcons.firmware, selected_icon: AppIcons.firmware, text: "Firmware" },
                 ];
                 current_index <=> root.tab;
             }
             if !root.wide && !root.tall: SecondaryTabBar {
-                items: [{ text: "Chart" }, { text: "Files" }, { text: "Settings" }];
+                items: [{ text: "Chart" }, { text: "Files" }, { text: "Settings" }, { text: "Firmware" }];
                 current_index <=> root.tab;
             }
 

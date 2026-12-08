@@ -87,7 +87,7 @@ pub use recording::{
     write_offline_recording,
 };
 pub use recording::{RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
-pub use session::{Session, SessionClosed, SessionCommand, SessionEvent};
+pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
     DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, Settings, ThemeColor,
     setting_operations,

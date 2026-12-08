@@ -1,0 +1,196 @@
+import { Dialog, Surface } from "../widgets.slint";
+import { FilesTab, FirmwareTab } from "../state.slint";
+import {
+    CheckBox,
+    CheckState,
+    DropDownMenu,
+    FilledButton,
+    LinearProgressIndicator,
+    MaterialPalette,
+    MaterialText,
+    MaterialTypography,
+    ScrollView,
+    TextButton,
+    TonalButton,
+} from "@material";
+
+component Hint inherits MaterialText {
+    style: MaterialTypography.body_medium;
+    color: MaterialPalette.on_surface_variant;
+    wrap: word-wrap;
+}
+
+// Install a newer firmware on the meter, go back to an older one, or
+// reinstall it: choose a package, check the meter, then install.
+export component FirmwarePage inherits Rectangle {
+    // The meter is busy with something else that a check would interrupt.
+    private property <bool> meter-busy: FilesTab.recording || FilesTab.offline-busy;
+
+    ScrollView {
+        horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+        content-width: self.visible-width;
+        content-height: max(self.visible-height, firmware-page.min-height);
+        firmware-page := VerticalLayout {
+            x: (parent.content-width - self.width) / 2;
+            width: min(parent.content-width, 760px);
+            padding: 16px;
+            spacing: 12px;
+            alignment: start;
+
+            Surface {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    MaterialText { text: "1 · Package"; style: MaterialTypography.title_medium; }
+                    Hint {
+                        text: "Choose a build from ChargerLAB's catalog"
+                            + (FirmwareTab.files-available ? ", or open a .mencrypt package." : ".");
+                    }
+                    if FirmwareTab.releases.length > 0: DropDownMenu {
+                        label: "Build";
+                        enabled: !FirmwareTab.busy;
+                        items: FirmwareTab.releases;
+                        current_index <=> FirmwareTab.release-index;
+                        selected(index) => { FirmwareTab.release-selected(index); }
+                    }
+                    if FirmwareTab.release-notes != "": MaterialText {
+                        text: FirmwareTab.release-notes;
+                        style: MaterialTypography.body_small;
+                        color: MaterialPalette.on_surface_variant;
+                        wrap: word-wrap;
+                    }
+                    HorizontalLayout {
+                        spacing: 8px;
+                        alignment: start;
+                        if FirmwareTab.releases.length > 0: TonalButton {
+                            text: "Download";
+                            enabled: !FirmwareTab.busy && FirmwareTab.release-index >= 0;
+                            clicked => { FirmwareTab.download(); }
+                        }
+                        TextButton {
+                            text: FirmwareTab.releases.length > 0 ? "Reload the catalog" : "Load the catalog";
+                            enabled: !FirmwareTab.busy;
+                            clicked => { FirmwareTab.load-catalog(); }
+                        }
+                        if FirmwareTab.files-available: TextButton {
+                            text: "Open a file…";
+                            enabled: !FirmwareTab.busy;
+                            clicked => { FirmwareTab.open-file(); }
+                        }
+                    }
+                    if FirmwareTab.package-title != "": VerticalLayout {
+                        spacing: 4px;
+                        MaterialText {
+                            text: FirmwareTab.package-title;
+                            style: MaterialTypography.title_small;
+                        }
+                        MaterialText {
+                            text: FirmwareTab.package-details;
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                            wrap: word-wrap;
+                        }
+                        if FirmwareTab.package-notes != "": MaterialText {
+                            text: FirmwareTab.package-notes;
+                            style: MaterialTypography.body_small;
+                            wrap: word-wrap;
+                        }
+                    }
+                }
+            }
+
+            Surface {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    MaterialText { text: "2 · Meter"; style: MaterialTypography.title_medium; }
+                    Hint {
+                        text: "Check that the meter takes the package. Measuring pauses for a moment; nothing is written.";
+                    }
+                    if root.meter-busy: Hint {
+                        text: "Finish the recording or the download from the meter first.";
+                        color: MaterialPalette.error;
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        TonalButton {
+                            text: "Check the meter";
+                            enabled: !FirmwareTab.busy && !root.meter-busy && FirmwareTab.package-title != "";
+                            clicked => { FirmwareTab.check(); }
+                        }
+                    }
+                    if FirmwareTab.checked: VerticalLayout {
+                        spacing: 4px;
+                        MaterialText { text: FirmwareTab.change-text; style: MaterialTypography.title_small; }
+                        MaterialText {
+                            text: FirmwareTab.meter-text;
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                        }
+                    }
+                }
+            }
+
+            Surface {
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+                    MaterialText { text: "3 · Install"; style: MaterialTypography.title_medium; }
+                    Hint {
+                        text: "Keep the meter connected until the installed firmware is read back and verified.";
+                    }
+                    HorizontalLayout {
+                        alignment: start;
+                        FilledButton {
+                            text: "Install…";
+                            enabled: FirmwareTab.checked && !FirmwareTab.busy && !root.meter-busy;
+                            clicked => { FirmwareTab.confirm = true; }
+                        }
+                    }
+                    if FirmwareTab.has-progress: VerticalLayout {
+                        spacing: 6px;
+                        MaterialText { text: FirmwareTab.stage; style: MaterialTypography.body_medium; }
+                        LinearProgressIndicator { progress: FirmwareTab.progress; }
+                        MaterialText {
+                            text: FirmwareTab.progress-text;
+                            style: MaterialTypography.body_small;
+                            color: MaterialPalette.on_surface_variant;
+                        }
+                    }
+                }
+            }
+
+            if FirmwareTab.status != "": MaterialText {
+                text: FirmwareTab.status;
+                style: MaterialTypography.body_medium;
+                wrap: word-wrap;
+            }
+        }
+    }
+
+    if FirmwareTab.confirm: Dialog {
+        title: "Install firmware?";
+        MaterialText { text: FirmwareTab.change-text; style: MaterialTypography.title_small; }
+        Hint { text: FirmwareTab.meter-text; }
+        Hint {
+            text: "Measuring stops while the firmware is written. Keep the meter connected until the installation is verified.";
+        }
+        if FirmwareTab.backup-possible: HorizontalLayout {
+            spacing: 8px;
+            CheckBox {
+                check_state: FirmwareTab.save-backup ? CheckState.checked : CheckState.unchecked;
+                checked_state_changed(state) => { FirmwareTab.save-backup = state == CheckState.checked; }
+            }
+            Hint {
+                vertical-alignment: center;
+                text: "Save a backup of the installed firmware first. Official releases can be downloaded again.";
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { FirmwareTab.confirm = false; } }
+            FilledButton { text: "Install"; clicked => { FirmwareTab.install(); } }
+        }
+    }
+}

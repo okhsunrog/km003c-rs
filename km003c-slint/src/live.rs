@@ -482,9 +482,11 @@ fn show_meter_info(app: &slint::Weak<App>, device: &DeviceState) {
         row("Hardware ID", device.hardware_id.to_string()),
         row("Authorization level", device.auth_level.to_string()),
     ];
+    let serial = info.serial_id.clone();
     let _ = app.upgrade_in_event_loop(move |app| {
         app.global::<MeterSettings>()
             .set_info(Rc::new(VecModel::from(rows)).into());
+        crate::firmware::set_meter_serial(&serial);
     });
 }
 
