@@ -1,0 +1,144 @@
+import { Chart, DataColors } from "../chart.slint";
+import { AppIcons, Disableable, InfoRowView, OfflineRowView, Readout, SettingRow, Surface } from "../widgets.slint";
+import { AppSettings, FilesTab, Meter, MeterSettings } from "../state.slint";
+import { ListView } from "std-widgets.slint";
+import {
+    FilledButton,
+    FilterChip,
+    IconButton,
+    MaterialPalette,
+    MaterialText,
+    MaterialTypography,
+    ScrollView,
+    SegmentedButton,
+    Slider,
+    TextButton,
+} from "@material";
+
+// Recording, the captures in the recordings folder and the recordings stored
+// on the meter.
+export component FilesPage inherits ScrollView {
+    horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
+    content-width: self.visible-width;
+    content-height: max(self.visible-height, files.min-height);
+    files := VerticalLayout {
+        x: (parent.content-width - self.width) / 2;
+        width: min(parent.content-width, 960px);
+        height: parent.content-height;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 8px;
+
+        Surface {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                MaterialText {
+                    text: "Live recording";
+                    style: MaterialTypography.title_medium;
+                }
+
+                if FilesTab.tables-available: Disableable {
+                    enabled: !FilesTab.recording;
+                    SegmentedButton {
+                        items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
+                        current_index <=> FilesTab.recording-format-index;
+                        index_changed(index) => {
+                            FilesTab.recording-format-selected(index);
+                        }
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    FilledButton {
+                        text: FilesTab.recording ? "Stop recording" : "Start recording";
+                        icon: FilesTab.recording ? AppIcons.stop : AppIcons.record;
+                        clicked => {
+                            if (FilesTab.recording) {
+                                FilesTab.stop-recording();
+                            } else {
+                                FilesTab.start-recording();
+                            }
+                        }
+                    }
+                }
+
+                if FilesTab.recording-progress != "": MaterialText {
+                    text: FilesTab.recording-progress;
+                    style: MaterialTypography.body_medium;
+                }
+                if FilesTab.recording-status != "": MaterialText {
+                    text: FilesTab.recording-status;
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+                MaterialText {
+                    text: Chart.browser ? "Recordings download when they stop." : "Saved to " + FilesTab.recordings-dir;
+                    style: MaterialTypography.label_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if !Chart.browser: MaterialText {
+            text: "Captures";
+            style: MaterialTypography.title_medium;
+        }
+        if !Chart.browser && FilesTab.capture-rows.length == 0: MaterialText {
+            text: "Recorded and saved captures appear here.";
+            style: MaterialTypography.body_small;
+            color: MaterialPalette.on_surface_variant;
+        }
+        for row[index] in FilesTab.capture-rows: OfflineRowView {
+            entry: row;
+            enabled: true;
+            action: "Open";
+            act => { FilesTab.capture-open(index); }
+        }
+
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                MaterialText {
+                    text: "Stored on the meter";
+                    style: MaterialTypography.title_medium;
+                }
+
+                MaterialText {
+                    text: FilesTab.offline-status;
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+            }
+
+            TextButton {
+                text: "Load";
+                // Loading pauses the live stream, which a
+                // recording cannot have.
+                enabled: !FilesTab.offline-busy && !FilesTab.recording;
+                clicked => {
+                    FilesTab.offline-load();
+                }
+            }
+        }
+
+        ListView {
+            min-height: 120px;
+            vertical-stretch: 1;
+            for row[index] in FilesTab.offline-rows: OfflineRowView {
+                entry: row;
+                enabled: !FilesTab.offline-busy && !FilesTab.recording;
+                action: "Open";
+                other-action: "Export";
+                act => { FilesTab.offline-open(index); }
+                other => { FilesTab.offline-export(index); }
+            }
+        }
+    }
+}

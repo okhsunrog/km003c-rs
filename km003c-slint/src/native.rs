@@ -1,4 +1,4 @@
-use crate::{App, CAPACITY, Chart, backend, chart, files};
+use crate::{App, AppSettings, CAPACITY, Chart, FilesTab, Meter, backend, chart, files};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -67,26 +67,26 @@ fn desktop_dirs() -> Dirs {
 /// The UI's settings as preferences, keeping the fields it has no control for.
 fn current_preferences(app: &App, chart: &chart::Shared, saved: &Preferences) -> Preferences {
     let mut preferences = saved.clone();
-    preferences.theme = match app.get_theme_index() {
+    preferences.theme = match app.global::<AppSettings>().get_theme_index() {
         1 => AppearanceTheme::Light,
         2 => AppearanceTheme::Dark,
         _ => AppearanceTheme::System,
     };
-    if let Some(&rate) = SampleRate::ALL.get(app.get_rate_index().max(0) as usize) {
+    if let Some(&rate) = SampleRate::ALL.get(app.global::<Meter>().get_rate_index().max(0) as usize) {
         preferences.sample_rate = rate;
     }
     preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));
     preferences.chart_series = chart.borrow().shown_series();
-    match record_at(app.get_recording_format_index()) {
+    match record_at(app.global::<FilesTab>().get_recording_format_index()) {
         RecordAs::Capture => preferences.record_captures = true,
         RecordAs::Table(format) => {
             preferences.record_captures = false;
             preferences.recording_format = format;
         }
     }
-    preferences.pd_hide_good_crc = app.get_pd_hide_good_crc();
-    preferences.pd_trace_enabled = app.get_pd_trace_enabled();
-    preferences.identify_in_captures = app.get_identify_in_captures();
+    preferences.pd_hide_good_crc = app.global::<AppSettings>().get_pd_hide_good_crc();
+    preferences.pd_trace_enabled = app.global::<AppSettings>().get_pd_trace_enabled();
+    preferences.identify_in_captures = app.global::<AppSettings>().get_identify_in_captures();
     preferences
 }
 
@@ -118,20 +118,25 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let app = App::new().expect("failed to create the window");
     app.set_gpu_charts_available(!headless);
     customize(&app);
-    app.set_theme_index(match preferences.theme {
+    app.global::<AppSettings>().set_theme_index(match preferences.theme {
         AppearanceTheme::System => 0,
         AppearanceTheme::Light => 1,
         AppearanceTheme::Dark => 2,
     });
-    app.set_rate_index(rate_index(initial_rate) as i32);
+    app.global::<Meter>().set_rate_index(rate_index(initial_rate) as i32);
     if let Some(seconds) = preferences.time_window_seconds {
         app.global::<Chart>().set_time_window(seconds as f32);
     }
-    app.set_recording_format_index(record_index(&preferences));
-    app.set_pd_hide_good_crc(preferences.pd_hide_good_crc);
-    app.set_pd_trace_enabled(preferences.pd_trace_enabled);
-    app.set_identify_in_captures(preferences.identify_in_captures);
-    app.set_recordings_dir(dirs.recordings.display().to_string().into());
+    app.global::<FilesTab>()
+        .set_recording_format_index(record_index(&preferences));
+    app.global::<AppSettings>()
+        .set_pd_hide_good_crc(preferences.pd_hide_good_crc);
+    app.global::<AppSettings>()
+        .set_pd_trace_enabled(preferences.pd_trace_enabled);
+    app.global::<AppSettings>()
+        .set_identify_in_captures(preferences.identify_in_captures);
+    app.global::<FilesTab>()
+        .set_recordings_dir(dirs.recordings.display().to_string().into());
 
     let live = Timeline::live(TimelineCapacity {
         samples: chart::LIVE_SAMPLES,
@@ -182,17 +187,22 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
         let _ = session.connect(initial_rate, USB_RESET);
     } else {
-        app.set_status("Connect the KM003C to start measuring".into());
+        app.global::<Meter>()
+            .set_status("Connect the KM003C to start measuring".into());
     }
 
     live::install_controls(&app, &session, &commands, &chart);
     {
         let session = session.clone();
         let weak = app.as_weak();
-        app.on_reconnect(move || {
+        app.global::<Meter>().on_reconnect(move || {
             let rate = weak
                 .upgrade()
-                .and_then(|app| SampleRate::ALL.get(app.get_rate_index().max(0) as usize).copied())
+                .and_then(|app| {
+                    SampleRate::ALL
+                        .get(app.global::<Meter>().get_rate_index().max(0) as usize)
+                        .copied()
+                })
                 .unwrap_or(initial_rate);
             let _ = session.disconnect();
             let _ = session.connect(rate, USB_RESET);
@@ -247,16 +257,17 @@ fn install_capture_list(app: &App, recordings: &std::path::Path, open: chart::Op
         let weak = app.as_weak();
         let paths = paths.clone();
         let recordings = recordings.to_path_buf();
-        app.on_captures_refresh(move || {
+        app.global::<FilesTab>().on_captures_refresh(move || {
             let Some(app) = weak.upgrade() else { return };
             let captures = files::captures(&recordings);
             let rows: Vec<_> = captures.iter().map(|capture| capture.row.clone()).collect();
             *paths.borrow_mut() = captures.into_iter().map(|capture| capture.path).collect();
-            app.set_capture_rows(Rc::new(VecModel::from(rows)).into());
+            app.global::<FilesTab>()
+                .set_capture_rows(Rc::new(VecModel::from(rows)).into());
         });
     }
     let weak = app.as_weak();
-    app.on_capture_open(move |index| {
+    app.global::<FilesTab>().on_capture_open(move |index| {
         let path = paths.borrow().get(index.max(0) as usize).cloned();
         if let (Some(path), Some(app)) = (path, weak.upgrade()) {
             app.set_tab(0);

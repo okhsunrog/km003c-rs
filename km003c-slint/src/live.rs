@@ -21,7 +21,7 @@ use slint::{ComponentHandle, VecModel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{App, InfoRow, OfflineRow, chart};
+use crate::{App, AppSettings, FilesTab, InfoRow, Meter, MeterSettings, OfflineRow, chart};
 
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
 /// PD status arrives with every poll; the CC readout does not need that rate.
@@ -157,14 +157,14 @@ pub fn install_controls(
 ) {
     {
         let commands = commands.clone();
-        app.on_settings_refresh(move || {
+        app.global::<MeterSettings>().on_refresh(move || {
             let _ = commands.send(UiCommand::ReadSettings);
         });
     }
     {
         let session = session.clone();
         let weak = app.as_weak();
-        app.on_meter_setting(move |name, value| {
+        app.global::<MeterSettings>().on_change(move |name, value| {
             if let Some(change) = setting_change(&name, value) {
                 let _ = session.write_settings(vec![change]);
                 show_settings(&weak, None, Some("Saving on the meter…".to_string()));
@@ -173,7 +173,7 @@ pub fn install_controls(
     }
     {
         let session = session.clone();
-        app.on_rate_selected(move |index| {
+        app.global::<Meter>().on_rate_selected(move |index| {
             if let Some(&rate) = SampleRate::ALL.get(index as usize) {
                 let _ = session.set_sample_rate(rate);
             }
@@ -182,61 +182,61 @@ pub fn install_controls(
     {
         let session = session.clone();
         let weak = app.as_weak();
-        app.on_toggle_streaming(move || {
+        app.global::<Meter>().on_toggle_streaming(move || {
             if let Some(app) = weak.upgrade() {
-                let _ = session.set_streaming(!app.get_streaming());
+                let _ = session.set_streaming(!app.global::<Meter>().get_streaming());
             }
         });
     }
     {
         let commands = commands.clone();
         let weak = app.as_weak();
-        app.on_start_recording(move || {
+        app.global::<FilesTab>().on_start_recording(move || {
             if let Some(app) = weak.upgrade() {
-                let record_as = RecordAs::at(app.get_recording_format_index());
+                let record_as = RecordAs::at(app.global::<FilesTab>().get_recording_format_index());
                 let _ = commands.send(UiCommand::StartRecording(record_as));
             }
         });
     }
     {
         let commands = commands.clone();
-        app.on_stop_recording(move || {
+        app.global::<FilesTab>().on_stop_recording(move || {
             let _ = commands.send(UiCommand::StopRecording);
         });
     }
     // The format applies when the next recording or export starts.
-    app.on_recording_format_selected(|_| {});
+    app.global::<FilesTab>().on_recording_format_selected(|_| {});
     {
         let commands = commands.clone();
-        app.on_offline_load(move || {
+        app.global::<FilesTab>().on_offline_load(move || {
             let _ = commands.send(UiCommand::LoadCatalog);
         });
     }
     {
         let commands = commands.clone();
         let weak = app.as_weak();
-        app.on_offline_export(move |index| {
+        app.global::<FilesTab>().on_offline_export(move |index| {
             if let Some(app) = weak.upgrade() {
-                let format = export_format_at(app.get_recording_format_index());
+                let format = export_format_at(app.global::<FilesTab>().get_recording_format_index());
                 let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, Some(format)));
             }
         });
     }
     {
         let commands = commands.clone();
-        app.on_offline_open(move |index| {
+        app.global::<FilesTab>().on_offline_open(move |index| {
             let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, None));
         });
     }
     {
         let commands = commands.clone();
-        app.on_pd_trace_changed(move |enabled| {
+        app.global::<AppSettings>().on_pd_trace_changed(move |enabled| {
             let _ = commands.send(UiCommand::SetPdTrace(enabled));
         });
     }
     {
         let commands = commands.clone();
-        app.on_identify_changed(move |identify| {
+        app.global::<AppSettings>().on_identify_changed(move |identify| {
             let _ = commands.send(UiCommand::SetIdentify(identify));
         });
     }
@@ -244,7 +244,7 @@ pub fn install_controls(
     {
         let weak = app.as_weak();
         let chart = chart.clone();
-        app.on_pd_filter_changed(move |_| {
+        app.global::<AppSettings>().on_pd_filter_changed(move |_| {
             if let Some(app) = weak.upgrade() {
                 chart::set_entry_filter(&app, &chart);
             }
@@ -253,7 +253,7 @@ pub fn install_controls(
     {
         let weak = app.as_weak();
         let chart = chart.clone();
-        app.on_clear_live(move || {
+        app.global::<Meter>().on_clear_live(move || {
             if let Some(app) = weak.upgrade() {
                 chart::clear_live(&app, &chart);
             }
@@ -318,35 +318,35 @@ struct Readout {
 fn update_ui(app: &slint::Weak<App>, readout: Readout) {
     let _ = app.upgrade_in_event_loop(move |app| {
         if let Some(status) = readout.status {
-            app.set_status(status.into());
+            app.global::<Meter>().set_status(status.into());
         }
         if let Some(live) = readout.live {
-            app.set_measurement_live(live);
+            app.global::<Meter>().set_measurement_live(live);
         }
         if let Some(device) = readout.device {
-            app.set_device(device.into());
+            app.global::<Meter>().set_device(device.into());
         }
         if let Some(index) = readout.rate_index {
-            app.set_rate_index(index);
+            app.global::<Meter>().set_rate_index(index);
         }
         if let Some(streaming) = readout.streaming {
-            app.set_streaming(streaming);
+            app.global::<Meter>().set_streaming(streaming);
         }
         if let Some(connected) = readout.connected {
-            app.set_connected(connected);
+            app.global::<Meter>().set_connected(connected);
             if !connected {
-                app.set_streaming(false);
+                app.global::<Meter>().set_streaming(false);
             }
         }
         if let Some(sample) = readout.measurement {
-            app.set_has_reading(true);
-            app.set_measurement_live(true);
-            app.set_sample_age_seconds(0.0);
+            app.global::<Meter>().set_has_reading(true);
+            app.global::<Meter>().set_measurement_live(true);
+            app.global::<Meter>().set_sample_age_seconds(0.0);
             let [voltage, current, power] = READOUT_METRICS.map(|metric| metric.value(&sample));
-            app.set_voltage_text(format!("{voltage:.3}").into());
-            app.set_current_text(format!("{current:.3}").into());
-            app.set_power_text(format!("{power:.3}").into());
-            app.set_quality_text(
+            app.global::<Meter>().set_voltage_text(format!("{voltage:.3}").into());
+            app.global::<Meter>().set_current_text(format!("{current:.3}").into());
+            app.global::<Meter>().set_power_text(format!("{power:.3}").into());
+            app.global::<Meter>().set_quality_text(
                 format!(
                     "{:.1} s · {} samples · {} missing · {} discarded",
                     sample.elapsed_seconds(),
@@ -405,28 +405,29 @@ pub fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
     }
     let _ = app.upgrade_in_event_loop(move |app| {
         if let Some(recording) = recording {
-            app.set_recording(recording);
+            app.global::<FilesTab>().set_recording(recording);
             if !recording {
-                app.invoke_captures_refresh();
+                app.global::<FilesTab>().invoke_captures_refresh();
             }
         }
         if let Some(progress) = progress {
-            app.set_recording_progress(progress.into());
+            app.global::<FilesTab>().set_recording_progress(progress.into());
         }
         if let Some(seconds) = elapsed_seconds {
-            app.set_recording_seconds(seconds);
+            app.global::<FilesTab>().set_recording_seconds(seconds);
         }
         if let Some(status) = status {
-            app.set_recording_status(status.into());
+            app.global::<FilesTab>().set_recording_status(status.into());
         }
         if let Some(busy) = offline_busy {
-            app.set_offline_busy(busy);
+            app.global::<FilesTab>().set_offline_busy(busy);
         }
         if let Some(status) = offline_status {
-            app.set_offline_status(status.into());
+            app.global::<FilesTab>().set_offline_status(status.into());
         }
         if let Some(rows) = offline_rows {
-            app.set_offline_rows(Rc::new(VecModel::from(rows)).into());
+            app.global::<FilesTab>()
+                .set_offline_rows(Rc::new(VecModel::from(rows)).into());
         }
     });
 }
@@ -438,7 +439,7 @@ fn feed(app: &slint::Weak<App>, pd_summary: bool, feed: impl FnOnce(&mut Timelin
         with_chart(|chart| {
             chart::feed_live(&app, chart, feed);
             if pd_summary && let Some(summary) = chart::with_live(chart, summarize_pd) {
-                app.set_pd_summary(summary.into());
+                app.global::<Meter>().set_pd_summary(summary.into());
             }
         });
     });
@@ -481,16 +482,20 @@ fn show_meter_info(app: &slint::Weak<App>, device: &DeviceState) {
         row("Hardware ID", device.hardware_id.to_string()),
         row("Authorization level", device.auth_level.to_string()),
     ];
-    let _ = app.upgrade_in_event_loop(move |app| app.set_meter_info(Rc::new(VecModel::from(rows)).into()));
+    let _ = app.upgrade_in_event_loop(move |app| {
+        app.global::<MeterSettings>()
+            .set_info(Rc::new(VecModel::from(rows)).into());
+    });
 }
 
 fn show_settings(app: &slint::Weak<App>, rows: Option<Vec<InfoRow>>, status: Option<String>) {
     let _ = app.upgrade_in_event_loop(move |app| {
         if let Some(rows) = rows {
-            app.set_meter_settings(Rc::new(VecModel::from(rows)).into());
+            app.global::<MeterSettings>()
+                .set_rows(Rc::new(VecModel::from(rows)).into());
         }
         if let Some(status) = status {
-            app.set_meter_settings_status(status.into());
+            app.global::<MeterSettings>().set_status(status.into());
         }
     });
 }
@@ -522,14 +527,14 @@ fn show_changeable_settings(app: &slint::Weak<App>, settings: &km003c_lib::Setti
     let orientation = settings.screen_orientation() as i32;
     let auto_rotate = settings.auto_rotate();
     let _ = app.upgrade_in_event_loop(move |app| {
-        app.set_meter_language(language);
-        app.set_meter_brightness(brightness);
-        app.set_meter_dim(dim);
-        app.set_meter_saver(saver);
-        app.set_meter_theme(theme);
-        app.set_meter_orientation(orientation);
-        app.set_meter_auto_rotate(auto_rotate);
-        app.set_meter_settings_known(true);
+        app.global::<MeterSettings>().set_language(language);
+        app.global::<MeterSettings>().set_brightness(brightness);
+        app.global::<MeterSettings>().set_dim(dim);
+        app.global::<MeterSettings>().set_saver(saver);
+        app.global::<MeterSettings>().set_theme(theme);
+        app.global::<MeterSettings>().set_orientation(orientation);
+        app.global::<MeterSettings>().set_auto_rotate(auto_rotate);
+        app.global::<MeterSettings>().set_known(true);
     });
 }
 
@@ -786,13 +791,16 @@ impl<H: Host> Pump<H> {
                 self.device = None;
                 show_settings(&self.app, Some(Vec::new()), Some(String::new()));
                 let _ = self.app.upgrade_in_event_loop(|app| {
-                    app.set_meter_info(Rc::new(VecModel::default()).into());
-                    app.set_meter_settings_known(false);
+                    app.global::<MeterSettings>()
+                        .set_info(Rc::new(VecModel::default()).into());
+                    app.global::<MeterSettings>().set_known(false);
                 });
                 apply_files(&self.app, self.host.device_disconnected());
                 // The data and the contract stay: the sink may still be plugged in.
                 feed(&self.app, false, Timeline::device_disconnected);
-                let _ = self.app.upgrade_in_event_loop(|app| app.set_pd_summary("".into()));
+                let _ = self
+                    .app
+                    .upgrade_in_event_loop(|app| app.global::<Meter>().set_pd_summary("".into()));
                 if retry_when_present {
                     self.host.reconnect(&self.session, self.rate);
                 }

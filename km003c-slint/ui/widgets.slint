@@ -1,0 +1,192 @@
+// Small pieces the pages share.
+
+import {
+    MaterialPalette,
+    MaterialText,
+    MaterialTypography,
+    TonalButton,
+    TextButton,
+} from "@material";
+
+// Icons the Material library does not ship; see icons/README.md.
+export global AppIcons {
+    out property <image> chart: @image-url("icons/show_chart.svg");
+    out property <image> refresh: @image-url("icons/refresh.svg");
+    out property <image> pause: @image-url("icons/pause.svg");
+    out property <image> play: @image-url("icons/play_arrow.svg");
+    out property <image> record: @image-url("icons/fiber_manual_record.svg");
+    out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> folder: @image-url("icons/folder.svg");
+    out property <image> settings: @image-url("icons/settings.svg");
+}
+
+// Dims its content and swallows its input while disabled, for components such
+// as SegmentedButton that have no enabled property.
+export component Disableable inherits Rectangle {
+    in property <bool> enabled: true;
+
+    min-height: content.min-height;
+    preferred-height: content.preferred-height;
+    opacity: root.enabled ? 1 : 0.38;
+
+    content := VerticalLayout {
+        @children
+    }
+
+    if !root.enabled: TouchArea { }
+}
+
+// A Material surface that sizes to its content; the library's cards fill
+// their parent instead.
+export component Surface inherits Rectangle {
+    background: MaterialPalette.surface_container_high;
+    border-radius: 12px;
+}
+
+// One live reading: a label over a large coloured value.
+export component Readout inherits Surface {
+    in property <string> label;
+    in property <string> value;
+    in property <string> unit;
+    in property <color> accent;
+    in property <bool> live;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    min-height: 64px;
+    preferred-height: 72px;
+    max-height: 80px;
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: parent.width;
+        height: parent.height;
+        padding: 8px;
+        spacing: 4px;
+        HorizontalLayout {
+            MaterialText {
+                text: root.label;
+                style: MaterialTypography.label_medium;
+                color: MaterialPalette.on_surface_variant;
+            }
+
+            MaterialText {
+                text: root.unit;
+                style: MaterialTypography.label_medium;
+                color: MaterialPalette.on_surface_variant;
+                horizontal-alignment: right;
+            }
+        }
+
+        Text {
+            text: root.value;
+            font-family: "monospace";
+            font-size: clamp((root.width - 16px) / 5, 14px, 32px);
+            font-weight: 600;
+            color: root.live ? root.accent : MaterialPalette.on_surface_variant;
+            overflow: clip;
+            wrap: no-wrap;
+        }
+    }
+}
+
+// One line of information: a label and its value.
+export struct InfoRow {
+    label: string,
+    value: string,
+}
+
+// A setting's name beside its control.
+export component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    MaterialText {
+        text: root.label;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface_variant;
+        width: 40%;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    @children
+}
+
+export component InfoRowView inherits HorizontalLayout {
+    in property <InfoRow> entry;
+    spacing: 12px;
+    MaterialText {
+        text: root.entry.label;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface_variant;
+        width: 40%;
+        wrap: word-wrap;
+    }
+    MaterialText {
+        text: root.entry.value;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface;
+        horizontal-stretch: 1;
+        wrap: word-wrap;
+    }
+}
+
+// One recording in the meter's own memory.
+export struct OfflineRow {
+    name: string,
+    detail: string,
+}
+
+export component OfflineRowView inherits Rectangle {
+    in property <OfflineRow> entry;
+    in property <bool> enabled;
+    in property <string> action: "Export";
+    // A second, lesser action, when not empty.
+    in property <string> other-action;
+    callback act();
+    callback other();
+
+    height: layout.preferred-height;
+
+    layout := HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        padding-top: 6px;
+        padding-bottom: 6px;
+        spacing: 8px;
+
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            MaterialText {
+                text: root.entry.name;
+                style: MaterialTypography.title_small;
+                color: MaterialPalette.on_surface;
+            }
+
+            MaterialText {
+                text: root.entry.detail;
+                style: MaterialTypography.body_small;
+                color: MaterialPalette.on_surface_variant;
+                wrap: word-wrap;
+            }
+        }
+
+        if root.other-action != "": TextButton {
+            text: root.other-action;
+            enabled: root.enabled;
+            clicked => { root.other(); }
+        }
+        TonalButton {
+            text: root.action;
+            enabled: root.enabled;
+            clicked => {
+                root.act();
+            }
+        }
+    }
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        background: MaterialPalette.outline_variant;
+    }
+}

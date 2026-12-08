@@ -1,0 +1,147 @@
+import { Chart, DataColors } from "chart.slint";
+import { AppIcons, Disableable, InfoRowView, OfflineRowView, Readout, SettingRow, Surface } from "widgets.slint";
+import { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+import { ListView } from "std-widgets.slint";
+import {
+    FilledButton,
+    FilterChip,
+    IconButton,
+    MaterialPalette,
+    MaterialText,
+    MaterialTypography,
+    ScrollView,
+    SegmentedButton,
+    Slider,
+    TextButton,
+} from "@material";
+
+// The status, the meter's details and the buttons that act on it.
+export component MeterHeader inherits HorizontalLayout {
+    // Where the View menu opens, below its button.
+    callback view-requested(length, length);
+    padding-left: 16px;
+    padding-right: 4px;
+    padding-top: 4px;
+    padding-bottom: 4px;
+    spacing: 4px;
+
+    VerticalLayout {
+        alignment: center;
+        horizontal-stretch: 1;
+        MaterialText {
+            text: Meter.status;
+            style: MaterialTypography.title_medium;
+        }
+
+        MaterialText {
+            text: Meter.device;
+            style: MaterialTypography.body_small;
+            color: MaterialPalette.on_surface_variant;
+        }
+    }
+
+    if Chart.desktop: IconButton {
+        icon: AppIcons.folder; tooltip: "Open capture…";
+        clicked => { Chart.open(); }
+    }
+    TextButton {
+        text: "View";
+        clicked => { root.view-requested(self.absolute-position.x, self.absolute-position.y + self.height); }
+    }
+
+    if FilesTab.recording: MaterialText {
+        text: "REC " + FilesTab.recording-seconds + " s";
+        style: MaterialTypography.label_medium;
+        color: MaterialPalette.error;
+        vertical-alignment: center;
+    }
+    if Meter.connected: IconButton {
+        icon: Meter.streaming ? AppIcons.pause : AppIcons.play;
+        tooltip: Meter.streaming ? "Pause the measurements; a recording continues in the same file" : "Resume the measurements";
+        clicked => { Meter.toggle-streaming(); }
+    }
+    // Recording goes on whichever tab is open.
+    IconButton {
+        icon: FilesTab.recording ? AppIcons.stop : AppIcons.record;
+        tooltip: FilesTab.recording ? "Stop recording" : "Start recording";
+        has_error: FilesTab.recording;
+        clicked => {
+            if (FilesTab.recording) {
+                FilesTab.stop-recording();
+            } else {
+                FilesTab.start-recording();
+            }
+        }
+    }
+
+    // The browser lets a page reach a meter only once the user
+    // picks it in the browser's dialog.
+    if Chart.browser && !Meter.connected: TextButton {
+        text: "Connect…";
+        clicked => { Meter.reconnect(); }
+    }
+    IconButton {
+        icon: AppIcons.refresh;
+        tooltip: Chart.browser ? "Choose a KM003C" : "Reconnect";
+        clicked => {
+            Meter.reconnect();
+        }
+    }
+}
+
+// The meter's readings, its sample rate and its PD line, above the chart.
+export component MeterReadouts inherits VerticalLayout {
+    in property <bool> tall;
+    vertical-stretch: 0;
+    padding-left: 16px;
+    padding-right: 16px;
+    spacing: 6px;
+
+    HorizontalLayout {
+        spacing: 8px;
+        Readout {
+            label: "Voltage";
+            value: Meter.voltage-text;
+            unit: "V";
+            live: Meter.measurement-live;
+            accent: DataColors.voltage;
+        }
+
+        Readout {
+            label: "Current";
+            value: Meter.current-text;
+            unit: "A";
+            live: Meter.measurement-live;
+            accent: DataColors.current;
+        }
+
+        Readout {
+            label: "Power";
+            value: Meter.power-text;
+            unit: "W";
+            live: Meter.measurement-live;
+            accent: DataColors.power;
+        }
+    }
+
+    // A recording keeps one rate from start to end.
+    if root.tall: Disableable {
+        enabled: !FilesTab.recording;
+        SegmentedButton {
+            items: [{ text: "2 SPS" }, { text: "10 SPS" }, { text: "50 SPS" }, { text: "1k SPS" }];
+            current_index <=> Meter.rate-index;
+            index_changed(index) => {
+                Meter.rate-selected(index);
+            }
+        }
+    }
+
+    MaterialText {
+        text: !Meter.measurement-live
+            ? (Meter.has-reading ? "Last reading · " + Meter.reading-age : "Waiting for the first measurement")
+            : Meter.pd-summary != "" ? Meter.pd-summary : Meter.quality-text;
+        style: MaterialTypography.label_medium;
+        color: MaterialPalette.on_surface_variant;
+        overflow: elide;
+    }
+}

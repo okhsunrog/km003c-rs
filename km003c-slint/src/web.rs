@@ -4,7 +4,7 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
-use crate::{App, CAPACITY, Chart, chart};
+use crate::{App, AppSettings, CAPACITY, Chart, FilesTab, Meter, chart};
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
 use km003c_lib::runtime::{Instant, SystemTime};
@@ -440,8 +440,8 @@ pub fn start() -> Result<(), JsValue> {
         .select()
         .map_err(|e| e.to_string())?;
     let app = App::new().map_err(|e| e.to_string())?;
-    app.set_pd_hide_good_crc(true);
-    app.set_theme_index(2);
+    app.global::<AppSettings>().set_pd_hide_good_crc(true);
+    app.global::<AppSettings>().set_theme_index(2);
     app.set_gpu_charts_available(true);
     let ui = app.global::<Chart>();
     ui.set_browser(true);
@@ -456,8 +456,9 @@ pub fn start() -> Result<(), JsValue> {
     install_downloads(&state);
     chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
-    app.set_tables_available(false);
-    app.set_rate_index(live::rate_index(preferences.sample_rate) as i32);
+    app.global::<FilesTab>().set_tables_available(false);
+    app.global::<Meter>()
+        .set_rate_index(live::rate_index(preferences.sample_rate) as i32);
 
     // The meter: the session runs on the page's own executor.
     let (session, events) = Session::spawn();
@@ -475,10 +476,14 @@ pub fn start() -> Result<(), JsValue> {
     {
         let session = session.clone();
         let weak = app.as_weak();
-        app.on_reconnect(move || {
+        app.global::<Meter>().on_reconnect(move || {
             let rate = weak
                 .upgrade()
-                .and_then(|app| SampleRate::ALL.get(app.get_rate_index().max(0) as usize).copied())
+                .and_then(|app| {
+                    SampleRate::ALL
+                        .get(app.global::<Meter>().get_rate_index().max(0) as usize)
+                        .copied()
+                })
                 .unwrap_or(SampleRate::Sps50);
             let _ = session.disconnect();
             choose_meter(session.clone(), rate, weak.clone());

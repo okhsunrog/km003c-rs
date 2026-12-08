@@ -17,7 +17,7 @@ use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, Sa
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, Axis, CAPACITY, Chart, DataColors, Packet, PacketMark, PacketOrigin, Tick};
+use crate::{App, AppSettings, Axis, CAPACITY, Chart, DataColors, Packet, PacketMark, PacketOrigin, Tick};
 
 /// The series the chart can show, in the order of its chips.
 pub const SERIES: [Metric; 7] = [
@@ -1130,7 +1130,7 @@ impl State {
 
     fn entry_filter(app: &App) -> EntryFilter {
         EntryFilter {
-            good_crc: !app.get_pd_hide_good_crc(),
+            good_crc: !app.global::<AppSettings>().get_pd_hide_good_crc(),
             diagnostics: false,
         }
     }
@@ -1694,7 +1694,7 @@ fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio:
             };
             app.global::<Chart>()
                 .set_status(result.unwrap_or_else(|error| format!("Could not save: {error}")).into());
-            app.invoke_captures_refresh();
+            app.global::<crate::FilesTab>().invoke_captures_refresh();
         })
         .expect("called on the Slint event loop");
     });

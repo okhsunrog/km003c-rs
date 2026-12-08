@@ -1,0 +1,91 @@
+// What the app shows and does, grouped by area. Rust sets and reads these;
+// the pages only bind to them.
+
+import { InfoRow, OfflineRow } from "widgets.slint";
+
+// The meter: its connection, its readings and its stream.
+export global Meter {
+    in property <string> status: "Starting...";
+    in property <string> device;
+    in property <string> voltage-text: "—";
+    in property <string> current-text: "—";
+    in property <string> power-text: "—";
+    in property <string> quality-text;
+    // The sink, its CC lines and the power contract, on one line.
+    in property <string> pd-summary;
+    // Index into the rate list: 2, 10, 50, 1000 SPS.
+    in-out property <int> rate-index: 2;
+    // The meter streams; pausing keeps the connection and a recording's file.
+    in property <bool> streaming;
+    in property <bool> connected;
+    in-out property <bool> measurement-live;
+    in property <bool> has-reading;
+    in-out property <float> sample-age-seconds;
+    out property <string> reading-age: root.sample-age-seconds.to-fixed(1) + " s ago";
+    callback rate-selected(int);
+    callback reconnect();
+    callback toggle-streaming();
+    // Forget the meter's data shown so far.
+    callback clear-live();
+}
+
+// The Files tab: recording, the captures in the recordings folder and the
+// recordings stored on the meter.
+export global FilesTab {
+    in property <bool> recording;
+    in-out property <int> recording-seconds;
+    // Parquet and CSV need the desktop app; the browser records captures only.
+    in property <bool> tables-available: true;
+    // 0: .km003c capture, 1: Parquet, 2: CSV.
+    in-out property <int> recording-format-index;
+    in property <string> recording-progress;
+    in property <string> recording-status;
+    in property <string> recordings-dir;
+    // Newest first.
+    in property <[OfflineRow]> capture-rows;
+    in property <[OfflineRow]> offline-rows;
+    in property <bool> offline-busy;
+    in property <string> offline-status: "Not loaded";
+    callback recording-format-selected(int);
+    callback start-recording();
+    callback stop-recording();
+    callback captures-refresh();
+    callback capture-open(int);
+    callback offline-load();
+    callback offline-open(int);
+    callback offline-export(int);
+}
+
+// The app's own settings.
+export global AppSettings {
+    // 0: system, 1: light, 2: dark.
+    in-out property <int> theme-index;
+    in-out property <bool> pd-hide-good-crc: true;
+    in-out property <bool> pd-trace-enabled;
+    // Captures include the meter's serial number and UUID.
+    in-out property <bool> identify-in-captures;
+    callback pd-filter-changed(bool);
+    callback pd-trace-changed(bool);
+    callback identify-changed(bool);
+}
+
+// What the meter tells about itself, and its settings.
+export global MeterSettings {
+    in property <[InfoRow]> info;
+    // The settings without a control.
+    in property <[InfoRow]> rows;
+    in property <string> status;
+    // The settings the meter takes over USB, as it last reported them.
+    in property <bool> known;
+    in-out property <int> language;
+    in-out property <float> brightness: 50;
+    // Indices into the meter's menus of delays.
+    in-out property <int> dim;
+    in-out property <int> saver;
+    in-out property <int> theme;
+    in-out property <int> orientation;
+    in property <bool> auto-rotate;
+    callback refresh();
+    // Change one: language, brightness, dim, saver, theme or orientation.
+    callback change(string, int);
+}

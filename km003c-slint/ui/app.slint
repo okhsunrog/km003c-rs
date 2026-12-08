@@ -1,6 +1,13 @@
 import { Chart, ChartPage, DataColors } from "chart.slint";
 export { Chart, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
-import { ListView, Palette } from "std-widgets.slint";
+import { Palette } from "std-widgets.slint";
+import { AppIcons, Disableable } from "widgets.slint";
+import { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+import { MeterHeader, MeterReadouts } from "header.slint";
+import { FilesPage } from "pages/files.slint";
+import { SettingsPage } from "pages/settings.slint";
+export { AppSettings, FilesTab, Meter, MeterSettings } from "state.slint";
+export { InfoRow, OfflineRow } from "widgets.slint";
 import {
     FilledButton,
     FilterChip,
@@ -23,293 +30,40 @@ import {
 export { Palette } from "std-widgets.slint";
 export { MaterialPalette, MaterialScheme, MaterialSchemes } from "@material";
 
-// Icons the Material library does not ship; see icons/README.md.
-global AppIcons {
-    out property <image> chart: @image-url("icons/show_chart.svg");
-    out property <image> refresh: @image-url("icons/refresh.svg");
-    out property <image> pause: @image-url("icons/pause.svg");
-    out property <image> play: @image-url("icons/play_arrow.svg");
-    out property <image> record: @image-url("icons/fiber_manual_record.svg");
-    out property <image> stop: @image-url("icons/stop.svg");
-    out property <image> folder: @image-url("icons/folder.svg");
-    out property <image> settings: @image-url("icons/settings.svg");
-}
-
-// Dims its content and swallows its input while disabled, for components such
-// as SegmentedButton that have no enabled property.
-component Disableable inherits Rectangle {
-    in property <bool> enabled: true;
-
-    min-height: content.min-height;
-    preferred-height: content.preferred-height;
-    opacity: root.enabled ? 1 : 0.38;
-
-    content := VerticalLayout {
-        @children
-    }
-
-    if !root.enabled: TouchArea { }
-}
-
-// A Material surface that sizes to its content; the library's cards fill
-// their parent instead.
-component Surface inherits Rectangle {
-    background: MaterialPalette.surface_container_high;
-    border-radius: 12px;
-}
-
-// One live reading: a label over a large coloured value.
-component Readout inherits Surface {
-    in property <string> label;
-    in property <string> value;
-    in property <string> unit;
-    in property <color> accent;
-    in property <bool> live;
-    horizontal-stretch: 1;
-    min-width: 0px;
-    min-height: 64px;
-    preferred-height: 72px;
-    max-height: 80px;
-    VerticalLayout {
-        x: 0;
-        y: 0;
-        width: parent.width;
-        height: parent.height;
-        padding: 8px;
-        spacing: 4px;
-        HorizontalLayout {
-            MaterialText {
-                text: root.label;
-                style: MaterialTypography.label_medium;
-                color: MaterialPalette.on_surface_variant;
-            }
-
-            MaterialText {
-                text: root.unit;
-                style: MaterialTypography.label_medium;
-                color: MaterialPalette.on_surface_variant;
-                horizontal-alignment: right;
-            }
-        }
-
-        Text {
-            text: root.value;
-            font-family: "monospace";
-            font-size: clamp((root.width - 16px) / 5, 14px, 32px);
-            font-weight: 600;
-            color: root.live ? root.accent : MaterialPalette.on_surface_variant;
-            overflow: clip;
-            wrap: no-wrap;
-        }
-    }
-}
-
-// One line of information: a label and its value.
-export struct InfoRow {
-    label: string,
-    value: string,
-}
-
-// A setting's name beside its control.
-component SettingRow inherits HorizontalLayout {
-    in property <string> label;
-    spacing: 12px;
-    MaterialText {
-        text: root.label;
-        style: MaterialTypography.body_medium;
-        color: MaterialPalette.on_surface_variant;
-        width: 40%;
-        vertical-alignment: center;
-        wrap: word-wrap;
-    }
-    @children
-}
-
-component InfoRowView inherits HorizontalLayout {
-    in property <InfoRow> entry;
-    spacing: 12px;
-    MaterialText {
-        text: root.entry.label;
-        style: MaterialTypography.body_medium;
-        color: MaterialPalette.on_surface_variant;
-        width: 40%;
-        wrap: word-wrap;
-    }
-    MaterialText {
-        text: root.entry.value;
-        style: MaterialTypography.body_medium;
-        color: MaterialPalette.on_surface;
-        horizontal-stretch: 1;
-        wrap: word-wrap;
-    }
-}
-
-// One recording in the meter's own memory.
-export struct OfflineRow {
-    name: string,
-    detail: string,
-}
-
-component OfflineRowView inherits Rectangle {
-    in property <OfflineRow> entry;
-    in property <bool> enabled;
-    in property <string> action: "Export";
-    // A second, lesser action, when not empty.
-    in property <string> other-action;
-    callback act();
-    callback other();
-
-    height: layout.preferred-height;
-
-    layout := HorizontalLayout {
-        width: parent.width;
-        height: parent.height;
-        padding-top: 6px;
-        padding-bottom: 6px;
-        spacing: 8px;
-
-        VerticalLayout {
-            alignment: center;
-            horizontal-stretch: 1;
-            MaterialText {
-                text: root.entry.name;
-                style: MaterialTypography.title_small;
-                color: MaterialPalette.on_surface;
-            }
-
-            MaterialText {
-                text: root.entry.detail;
-                style: MaterialTypography.body_small;
-                color: MaterialPalette.on_surface_variant;
-                wrap: word-wrap;
-            }
-        }
-
-        if root.other-action != "": TextButton {
-            text: root.other-action;
-            enabled: root.enabled;
-            clicked => { root.other(); }
-        }
-        TonalButton {
-            text: root.action;
-            enabled: root.enabled;
-            clicked => {
-                root.act();
-            }
-        }
-    }
-
-    Rectangle {
-        y: parent.height - 1px;
-        height: 1px;
-        background: MaterialPalette.outline_variant;
-    }
-}
 
 export component App inherits MaterialWindow {
     in property <bool> gpu-charts-available: true;
-
-    in property <string> status: "Starting...";
-    in property <string> device: "";
-    in property <string> voltage-text: "—";
-    in property <string> current-text: "—";
-    in property <string> power-text: "—";
-    in property <string> quality-text: "";
-    // The sink, its CC lines and the power contract, on one line.
-    in property <string> pd-summary: "";
-
-    // Index into the rate list: 2, 10, 50, 1000 SPS.
-    in-out property <int> rate-index: 2;
-    callback rate-selected(int);
-    callback reconnect();
-    // The meter streams; pausing keeps the connection and a recording's file.
-    in property <bool> streaming;
-    in property <bool> connected;
-    callback toggle-streaming();
-
     // 0: chart, 1: files, 2: settings.
     in-out property <int> tab: 0;
-
-    // Settings tab: what the meter tells about itself, and its settings.
-    in property <[InfoRow]> meter-info;
-    in property <[InfoRow]> meter-settings;
-    in property <string> meter-settings-status;
-    callback settings-refresh();
-    // The settings the meter takes over USB, as it last reported them.
-    in property <bool> meter-settings-known;
-    in-out property <int> meter-language;
-    in-out property <float> meter-brightness: 50;
-    // Indices into the meter's menus of delays.
-    in-out property <int> meter-dim;
-    in-out property <int> meter-saver;
-    in-out property <int> meter-theme;
-    in-out property <int> meter-orientation;
-    in property <bool> meter-auto-rotate;
-    // Change one: language, brightness, dim, saver, theme or orientation.
-    callback meter-setting(string, int);
     private property <bool> wide: root.width >= 1100px;
     private property <bool> tall: root.height >= 520px;
-    in-out property <int> theme-index: 0;
-    in-out property <bool> measurement-live: false;
-    in property <bool> has-reading: false;
-    in-out property <float> sample-age-seconds: 0;
-    out property <string> reading-age: root.sample-age-seconds.to-fixed(1) + " s ago";
-    in-out property <int> recording-seconds: 0;
 
-    changed theme-index => {
-        Palette.color-scheme = root.theme-index == 1 ? ColorScheme.light : root.theme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
+    // Act on changes made in the pages.
+    private property <int> theme: AppSettings.theme-index;
+    changed theme => {
+        Palette.color-scheme = root.theme == 1 ? ColorScheme.light : root.theme == 2 ? ColorScheme.dark : ColorScheme.unknown;
     }
-    changed recording => { if root.recording { root.recording-seconds = 0; } }
+    private property <bool> recording: FilesTab.recording;
+    changed recording => { if root.recording { FilesTab.recording-seconds = 0; } }
+    private property <bool> hide-good-crc: AppSettings.pd-hide-good-crc;
+    changed hide-good-crc => { AppSettings.pd-filter-changed(root.hide-good-crc); }
+    private property <bool> pd-trace: AppSettings.pd-trace-enabled;
+    changed pd-trace => { AppSettings.pd-trace-changed(root.pd-trace); }
+    private property <bool> identify: AppSettings.identify-in-captures;
+    changed identify => { AppSettings.identify-changed(root.identify); }
     changed tab => {
-        if root.tab == 1 { root.captures-refresh(); }
-        if root.tab == 2 { root.settings-refresh(); }
+        if root.tab == 1 { FilesTab.captures-refresh(); }
+        if root.tab == 2 { MeterSettings.refresh(); }
     }
 
     Timer {
         interval: 500ms;
-        running: root.has-reading;
+        running: Meter.has-reading;
         triggered => {
-            root.sample-age-seconds += 0.5;
-            if root.sample-age-seconds >= 2 { root.measurement-live = false; }
+            Meter.sample-age-seconds += 0.5;
+            if Meter.sample-age-seconds >= 2 { Meter.measurement-live = false; }
         }
     }
-
-    // PD settings; the packets themselves are on the chart.
-    in-out property <bool> pd-hide-good-crc: true;
-    callback pd-filter-changed(bool);
-    in-out property <bool> pd-trace-enabled: false;
-    callback pd-trace-changed(bool);
-    // Forget the meter's data shown so far.
-    callback clear-live();
-    // Captures include the meter's serial number and UUID.
-    in-out property <bool> identify-in-captures: false;
-    callback identify-changed(bool);
-
-    // Files tab: the live recording.
-    in property <bool> recording: false;
-    // Parquet and CSV need the desktop app; the browser records captures only.
-    in property <bool> tables-available: true;
-    // 0: .km003c capture, 1: Parquet, 2: CSV.
-    in-out property <int> recording-format-index: 0;
-    callback recording-format-selected(int);
-    callback start-recording();
-    callback stop-recording();
-    in property <string> recording-progress: "";
-    in property <string> recording-status: "";
-    in property <string> recordings-dir: "";
-
-    // Files tab: the captures in the recordings folder, newest first.
-    in property <[OfflineRow]> capture-rows;
-    callback captures-refresh();
-    callback capture-open(int);
-
-    // Files tab: recordings stored on the meter.
-    in property <[OfflineRow]> offline-rows;
-    in property <bool> offline-busy: false;
-    in property <string> offline-status: "Not loaded";
-    callback offline-load();
-    callback offline-open(int);
-    callback offline-export(int);
 
     title: Chart.name == "" ? "POWER-Z KM003C" : Chart.name + " · POWER-Z KM003C";
     icon: @image-url("../../assets/km003c-logo.svg");
@@ -317,16 +71,6 @@ export component App inherits MaterialWindow {
     min-height: 240px;
     preferred-width: 1000px;
     preferred-height: 800px;
-
-    changed pd-hide-good-crc => {
-        root.pd-filter-changed(root.pd-hide-good-crc);
-    }
-    changed pd-trace-enabled => {
-        root.pd-trace-changed(root.pd-trace-enabled);
-    }
-    changed identify-in-captures => {
-        root.identify-changed(root.identify-in-captures);
-    }
 
     private property <length> menu-x;
     private property <length> menu-y;
@@ -351,136 +95,17 @@ export component App inherits MaterialWindow {
         VerticalLayout {
             min-width: 0px;
             // The status replaces an app title to save a row on a phone.
-            HorizontalLayout {
-                padding-left: 16px;
-                padding-right: 4px;
-                padding-top: 4px;
-                padding-bottom: 4px;
-                spacing: 4px;
-
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    MaterialText {
-                        text: root.status;
-                        style: MaterialTypography.title_medium;
-                    }
-
-                    MaterialText {
-                        text: root.device;
-                        style: MaterialTypography.body_small;
-                        color: MaterialPalette.on_surface_variant;
-                    }
-                }
-
-                if Chart.desktop: IconButton {
-                    icon: AppIcons.folder; tooltip: "Open capture…";
-                    clicked => { Chart.open(); }
-                }
-                TextButton {
-                    text: "View";
-                    clicked => {
-                        root.menu-x = self.absolute-position.x;
-                        root.menu-y = self.absolute-position.y + self.height;
-                        view-menu.show();
-                    }
-                }
-
-                if root.recording: MaterialText {
-                    text: "REC " + root.recording-seconds + " s";
-                    style: MaterialTypography.label_medium;
-                    color: MaterialPalette.error;
-                    vertical-alignment: center;
-                }
-                if root.connected: IconButton {
-                    icon: root.streaming ? AppIcons.pause : AppIcons.play;
-                    tooltip: root.streaming ? "Pause the measurements; a recording continues in the same file" : "Resume the measurements";
-                    clicked => { root.toggle-streaming(); }
-                }
-                // Recording goes on whichever tab is open.
-                IconButton {
-                    icon: root.recording ? AppIcons.stop : AppIcons.record;
-                    tooltip: root.recording ? "Stop recording" : "Start recording";
-                    has_error: root.recording;
-                    clicked => {
-                        if (root.recording) {
-                            root.stop-recording();
-                        } else {
-                            root.start-recording();
-                        }
-                    }
-                }
-
-                // The browser lets a page reach a meter only once the user
-                // picks it in the browser's dialog.
-                if Chart.browser && !root.connected: TextButton {
-                    text: "Connect…";
-                    clicked => { root.reconnect(); }
-                }
-                IconButton {
-                    icon: AppIcons.refresh;
-                    tooltip: Chart.browser ? "Choose a KM003C" : "Reconnect";
-                    clicked => {
-                        root.reconnect();
-                    }
+            MeterHeader {
+                view-requested(x, y) => {
+                    root.menu-x = x;
+                    root.menu-y = y;
+                    view-menu.show();
                 }
             }
+
 
             // The meter's readings, above its chart.
-            if Chart.name == "" && root.tab == 0: VerticalLayout {
-                vertical-stretch: 0;
-                padding-left: 16px;
-                padding-right: 16px;
-                spacing: 6px;
-
-                HorizontalLayout {
-                    spacing: 8px;
-                    Readout {
-                        label: "Voltage";
-                        value: root.voltage-text;
-                        unit: "V";
-                        live: root.measurement-live;
-                        accent: DataColors.voltage;
-                    }
-
-                    Readout {
-                        label: "Current";
-                        value: root.current-text;
-                        unit: "A";
-                        live: root.measurement-live;
-                        accent: DataColors.current;
-                    }
-
-                    Readout {
-                        label: "Power";
-                        value: root.power-text;
-                        unit: "W";
-                        live: root.measurement-live;
-                        accent: DataColors.power;
-                    }
-                }
-
-                // A recording keeps one rate from start to end.
-                if root.tall: Disableable {
-                    enabled: !root.recording;
-                    SegmentedButton {
-                        items: [{ text: "2 SPS" }, { text: "10 SPS" }, { text: "50 SPS" }, { text: "1k SPS" }];
-                        current_index <=> root.rate-index;
-                        index_changed(index) => {
-                            root.rate-selected(index);
-                        }
-                    }
-                }
-
-                MaterialText {
-                    text: !root.measurement-live
-                        ? (root.has-reading ? "Last reading · " + root.reading-age : "Waiting for the first measurement")
-                        : root.pd-summary != "" ? root.pd-summary : root.quality-text;
-                    style: MaterialTypography.label_medium;
-                    color: MaterialPalette.on_surface_variant;
-                    overflow: elide;
-                }
-            }
+            if Chart.name == "" && root.tab == 0: MeterReadouts { tall: root.tall; }
 
             Rectangle {
                 vertical-stretch: 1;
@@ -494,301 +119,8 @@ export component App inherits MaterialWindow {
                     gpu-available: root.gpu-charts-available;
                 }
 
-                if root.tab == 1: ScrollView {
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
-                    content-width: self.visible-width;
-                    content-height: max(self.visible-height, files.min-height);
-                    files := VerticalLayout {
-                        x: (parent.content-width - self.width) / 2;
-                        width: min(parent.content-width, 960px);
-                        height: parent.content-height;
-                        padding-left: 16px;
-                        padding-right: 16px;
-                        spacing: 8px;
-
-                        Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                MaterialText {
-                                    text: "Live recording";
-                                    style: MaterialTypography.title_medium;
-                                }
-
-                                if root.tables-available: Disableable {
-                                    enabled: !root.recording;
-                                    SegmentedButton {
-                                        items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
-                                        current_index <=> root.recording-format-index;
-                                        index_changed(index) => {
-                                            root.recording-format-selected(index);
-                                        }
-                                    }
-                                }
-
-                                HorizontalLayout {
-                                    alignment: start;
-                                    FilledButton {
-                                        text: root.recording ? "Stop recording" : "Start recording";
-                                        icon: root.recording ? AppIcons.stop : AppIcons.record;
-                                        clicked => {
-                                            if (root.recording) {
-                                                root.stop-recording();
-                                            } else {
-                                                root.start-recording();
-                                            }
-                                        }
-                                    }
-                                }
-
-                                if root.recording-progress != "": MaterialText {
-                                    text: root.recording-progress;
-                                    style: MaterialTypography.body_medium;
-                                }
-                                if root.recording-status != "": MaterialText {
-                                    text: root.recording-status;
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word-wrap;
-                                }
-                                MaterialText {
-                                    text: Chart.browser ? "Recordings download when they stop." : "Saved to " + root.recordings-dir;
-                                    style: MaterialTypography.label_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word-wrap;
-                                }
-                            }
-                        }
-
-                        if !Chart.browser: MaterialText {
-                            text: "Captures";
-                            style: MaterialTypography.title_medium;
-                        }
-                        if !Chart.browser && root.capture-rows.length == 0: MaterialText {
-                            text: "Recorded and saved captures appear here.";
-                            style: MaterialTypography.body_small;
-                            color: MaterialPalette.on_surface_variant;
-                        }
-                        for row[index] in root.capture-rows: OfflineRowView {
-                            entry: row;
-                            enabled: true;
-                            action: "Open";
-                            act => { root.capture-open(index); }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            VerticalLayout {
-                                alignment: center;
-                                horizontal-stretch: 1;
-                                MaterialText {
-                                    text: "Stored on the meter";
-                                    style: MaterialTypography.title_medium;
-                                }
-
-                                MaterialText {
-                                    text: root.offline-status;
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word-wrap;
-                                }
-                            }
-
-                            TextButton {
-                                text: "Load";
-                                // Loading pauses the live stream, which a
-                                // recording cannot have.
-                                enabled: !root.offline-busy && !root.recording;
-                                clicked => {
-                                    root.offline-load();
-                                }
-                            }
-                        }
-
-                        ListView {
-                            min-height: 120px;
-                            vertical-stretch: 1;
-                            for row[index] in root.offline-rows: OfflineRowView {
-                                entry: row;
-                                enabled: !root.offline-busy && !root.recording;
-                                action: "Open";
-                                other-action: "Export";
-                                act => { root.offline-open(index); }
-                                other => { root.offline-export(index); }
-                            }
-                        }
-                    }
-                }
-
-                if root.tab == 2: ScrollView {
-                    width: parent.width;
-                    height: parent.height;
-                    horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
-                    content-width: self.visible-width;
-                    content-height: max(self.visible-height, settings-page.min-height);
-                    settings-page := VerticalLayout {
-                        x: (parent.content-width - self.width) / 2;
-                        width: min(parent.content-width, 760px);
-                        padding: 16px;
-                        spacing: 12px;
-                        alignment: start;
-
-                        Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                MaterialText { text: "Appearance"; style: MaterialTypography.title_medium; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    for name[index] in ["System", "Light", "Dark"]: FilterChip {
-                                        toggle-on-click: false;
-                                        text: name;
-                                        checked: root.theme-index == index;
-                                        clicked => { root.theme-index = index; }
-                                    }
-                                }
-                            }
-                        }
-
-                        Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                MaterialText { text: "USB PD"; style: MaterialTypography.title_medium; }
-                                HorizontalLayout {
-                                    spacing: 8px;
-                                    alignment: start;
-                                    FilterChip { text: "Hide GoodCRC"; checked <=> root.pd-hide-good-crc; }
-                                    FilterChip {
-                                        text: "Firmware trace";
-                                        tooltip: "Also read the Type-C and protocol-engine trace of the KM003C firmware";
-                                        checked <=> root.pd-trace-enabled;
-                                    }
-                                }
-                            }
-                        }
-
-                        Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                MaterialText { text: "Captures"; style: MaterialTypography.title_medium; }
-                                HorizontalLayout {
-                                    alignment: start;
-                                    FilterChip {
-                                        text: "Include the meter's serial";
-                                        tooltip: "Store the meter's serial number and UUID in the captures recorded and saved from now on";
-                                        checked <=> root.identify-in-captures;
-                                    }
-                                }
-                            }
-                        }
-
-                        Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                MaterialText { text: "Meter"; style: MaterialTypography.title_medium; }
-                                if root.meter-info.length == 0: MaterialText {
-                                    text: "Connect the KM003C to see what it is and how it is set up.";
-                                    style: MaterialTypography.body_medium;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word-wrap;
-                                }
-                                for row in root.meter-info: InfoRowView { entry: row; }
-                            }
-                        }
-
-                        if root.connected: Surface {
-                            VerticalLayout {
-                                padding: 12px;
-                                spacing: 8px;
-                                HorizontalLayout {
-                                    MaterialText {
-                                        text: "Meter settings";
-                                        style: MaterialTypography.title_medium;
-                                        horizontal-stretch: 1;
-                                        vertical-alignment: center;
-                                    }
-                                    TextButton { text: "Read again"; clicked => { root.settings-refresh(); } }
-                                }
-                                if root.meter-settings-status != "": MaterialText {
-                                    text: root.meter-settings-status;
-                                    style: MaterialTypography.body_small;
-                                    color: MaterialPalette.on_surface_variant;
-                                    wrap: word-wrap;
-                                }
-                                if root.meter-settings-known: VerticalLayout {
-                                    spacing: 10px;
-                                    SettingRow {
-                                        label: "Language";
-                                        SegmentedButton {
-                                            items: [{ text: "Chinese" }, { text: "English" }];
-                                            current_index <=> root.meter-language;
-                                            index_changed(index) => { root.meter-setting("language", index); }
-                                        }
-                                    }
-                                    SettingRow {
-                                        label: "Brightness · " + Math.round(root.meter-brightness) + " %";
-                                        Slider {
-                                            minimum: 10;
-                                            maximum: 100;
-                                            enabled: true;
-                                            value <=> root.meter-brightness;
-                                            released(value) => { root.meter-setting("brightness", Math.round(value)); }
-                                        }
-                                    }
-                                    SettingRow {
-                                        label: "Dim the screen after";
-                                        SegmentedButton {
-                                            items: [{ text: "Never" }, { text: "15 s" }, { text: "30 s" }, { text: "60 s" }];
-                                            current_index <=> root.meter-dim;
-                                            index_changed(index) => { root.meter-setting("dim", index); }
-                                        }
-                                    }
-                                    SettingRow {
-                                        label: "Screen saver after";
-                                        SegmentedButton {
-                                            items: [{ text: "Never" }, { text: "30 s" }, { text: "60 s" }, { text: "120 s" }];
-                                            current_index <=> root.meter-saver;
-                                            index_changed(index) => { root.meter-setting("saver", index); }
-                                        }
-                                    }
-                                    SettingRow {
-                                        label: "Colour theme";
-                                        FlexboxLayout {
-                                            spacing: 6px;
-                                            for name[index] in ["Blue", "Green", "Pink", "Orange", "Yellow", "Dark green", "Cyan"]: FilterChip {
-                                                toggle-on-click: false;
-                                                text: name;
-                                                checked: root.meter-theme == index;
-                                                clicked => { root.meter-setting("theme", index); }
-                                            }
-                                        }
-                                    }
-                                    SettingRow {
-                                        label: root.meter-auto-rotate ? "Saved orientation (auto-rotate is on)" : "Screen orientation";
-                                        SegmentedButton {
-                                            items: [{ text: "0°" }, { text: "90°" }, { text: "180°" }, { text: "270°" }];
-                                            current_index <=> root.meter-orientation;
-                                            index_changed(index) => { root.meter-setting("orientation", index); }
-                                        }
-                                    }
-                                    MaterialText {
-                                        text: "Changes are saved on the meter at once; its screen shows them when that menu item is drawn again.";
-                                        style: MaterialTypography.body_small;
-                                        color: MaterialPalette.on_surface_variant;
-                                        wrap: word-wrap;
-                                    }
-                                }
-                                for row in root.meter-settings: InfoRowView { entry: row; }
-                            }
-                        }
-                    }
-                }
+                if root.tab == 1: FilesPage { width: parent.width; height: parent.height; }
+                if root.tab == 2: SettingsPage { width: parent.width; height: parent.height; }
             }
 
             if !root.wide && root.tall: NavigationBar {
@@ -832,18 +164,18 @@ export component App inherits MaterialWindow {
             }
             TextButton {
                 text: "Clear the meter's data";
-                clicked => { root.clear-live(); }
+                clicked => { Meter.clear-live(); }
             }
             if !root.tall: MaterialText {
                 text: "Sample rate";
                 style: MaterialTypography.title_medium;
             }
             if !root.tall: Disableable {
-                enabled: !root.recording;
+                enabled: !FilesTab.recording;
                 SegmentedButton {
                     items: [{ text: "2" }, { text: "10" }, { text: "50" }, { text: "1k" }];
-                    current_index <=> root.rate-index;
-                    index_changed(index) => { root.rate-selected(index); }
+                    current_index <=> Meter.rate-index;
+                    index_changed(index) => { Meter.rate-selected(index); }
                 }
             }
         }
