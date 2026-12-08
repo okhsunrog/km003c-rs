@@ -4,6 +4,7 @@ import { ListView, Palette } from "std-widgets.slint";
 import {
     FilledButton,
     FilterChip,
+    Slider,
     IconButton,
     MaterialPalette,
     MaterialText,
@@ -107,6 +108,21 @@ component Readout inherits Surface {
 export struct InfoRow {
     label: string,
     value: string,
+}
+
+// A setting's name beside its control.
+component SettingRow inherits HorizontalLayout {
+    in property <string> label;
+    spacing: 12px;
+    MaterialText {
+        text: root.label;
+        style: MaterialTypography.body_medium;
+        color: MaterialPalette.on_surface_variant;
+        width: 40%;
+        vertical-alignment: center;
+        wrap: word-wrap;
+    }
+    @children
 }
 
 component InfoRowView inherits HorizontalLayout {
@@ -219,6 +235,18 @@ export component App inherits MaterialWindow {
     in property <[InfoRow]> meter-settings;
     in property <string> meter-settings-status;
     callback settings-refresh();
+    // The settings the meter takes over USB, as it last reported them.
+    in property <bool> meter-settings-known;
+    in-out property <int> meter-language;
+    in-out property <float> meter-brightness: 50;
+    // Indices into the meter's menus of delays.
+    in-out property <int> meter-dim;
+    in-out property <int> meter-saver;
+    in-out property <int> meter-theme;
+    in-out property <int> meter-orientation;
+    in property <bool> meter-auto-rotate;
+    // Change one: language, brightness, dim, saver, theme or orientation.
+    callback meter-setting(string, int);
     private property <bool> wide: root.width >= 1100px;
     private property <bool> tall: root.height >= 520px;
     in-out property <int> theme-index: 0;
@@ -692,6 +720,69 @@ export component App inherits MaterialWindow {
                                     style: MaterialTypography.body_small;
                                     color: MaterialPalette.on_surface_variant;
                                     wrap: word-wrap;
+                                }
+                                if root.meter-settings-known: VerticalLayout {
+                                    spacing: 10px;
+                                    SettingRow {
+                                        label: "Language";
+                                        SegmentedButton {
+                                            items: [{ text: "Chinese" }, { text: "English" }];
+                                            current_index <=> root.meter-language;
+                                            index_changed(index) => { root.meter-setting("language", index); }
+                                        }
+                                    }
+                                    SettingRow {
+                                        label: "Brightness · " + Math.round(root.meter-brightness) + " %";
+                                        Slider {
+                                            minimum: 10;
+                                            maximum: 100;
+                                            enabled: true;
+                                            value <=> root.meter-brightness;
+                                            released(value) => { root.meter-setting("brightness", Math.round(value)); }
+                                        }
+                                    }
+                                    SettingRow {
+                                        label: "Dim the screen after";
+                                        SegmentedButton {
+                                            items: [{ text: "Never" }, { text: "15 s" }, { text: "30 s" }, { text: "60 s" }];
+                                            current_index <=> root.meter-dim;
+                                            index_changed(index) => { root.meter-setting("dim", index); }
+                                        }
+                                    }
+                                    SettingRow {
+                                        label: "Screen saver after";
+                                        SegmentedButton {
+                                            items: [{ text: "Never" }, { text: "30 s" }, { text: "60 s" }, { text: "120 s" }];
+                                            current_index <=> root.meter-saver;
+                                            index_changed(index) => { root.meter-setting("saver", index); }
+                                        }
+                                    }
+                                    SettingRow {
+                                        label: "Colour theme";
+                                        FlexboxLayout {
+                                            spacing: 6px;
+                                            for name[index] in ["Blue", "Green", "Pink", "Orange", "Yellow", "Dark green", "Cyan"]: FilterChip {
+                                                toggle-on-click: false;
+                                                text: name;
+                                                checked: root.meter-theme == index;
+                                                clicked => { root.meter-setting("theme", index); }
+                                            }
+                                        }
+                                    }
+                                    SettingRow {
+                                        label: root.meter-auto-rotate ? "Saved orientation (auto-rotate is on)" : "Screen orientation";
+                                        SegmentedButton {
+                                            items: [{ text: "0°" }, { text: "90°" }, { text: "180°" }, { text: "270°" }];
+                                            current_index <=> root.meter-orientation;
+                                            index_changed(index) => { root.meter-setting("orientation", index); }
+                                        }
+                                    }
+                                    MaterialText {
+                                        text: "Changes are saved on the meter at once; its screen shows them when that menu item is drawn again.";
+                                        style: MaterialTypography.body_small;
+                                        color: MaterialPalette.on_surface_variant;
+                                        wrap: word-wrap;
+                                    }
                                 }
                                 for row in root.meter-settings: InfoRowView { entry: row; }
                             }

@@ -163,6 +163,16 @@ pub fn install_controls(
     }
     {
         let session = session.clone();
+        let weak = app.as_weak();
+        app.on_meter_setting(move |name, value| {
+            if let Some(change) = setting_change(&name, value) {
+                let _ = session.write_settings(vec![change]);
+                show_settings(&weak, None, Some("Saving on the meter…".to_string()));
+            }
+        });
+    }
+    {
+        let session = session.clone();
         app.on_rate_selected(move |index| {
             if let Some(&rate) = SampleRate::ALL.get(index as usize) {
                 let _ = session.set_sample_rate(rate);
@@ -488,10 +498,79 @@ fn show_settings(app: &slint::Weak<App>, rows: Option<Vec<InfoRow>>, status: Opt
 /// The meter's settings as the Settings tab lists them.
 fn settings_rows(settings: &km003c_lib::Settings) -> Vec<InfoRow> {
     settings
-        .described()
+        .described_fixed()
         .into_iter()
         .map(|(label, value)| row(label, value))
         .collect()
+}
+
+/// Set the Settings tab's controls to the meter's settings.
+fn show_changeable_settings(app: &slint::Weak<App>, settings: &km003c_lib::Settings) {
+    use km003c_lib::uom::si::ratio::percent;
+    let seconds = |time: Option<km003c_lib::uom::si::f64::Time>| time.map(|time| time.get::<second>().round() as u16);
+    let index_of = |table: [Option<u16>; 4], value: Option<u16>| {
+        table.iter().position(|&entry| entry == value).unwrap_or(0) as i32
+    };
+    let language = settings.language() as i32;
+    let brightness = settings.brightness().get::<percent>() as f32;
+    let dim = index_of(km003c_lib::DIM_DELAYS, seconds(settings.auto_dim_timeout()));
+    let saver = index_of(
+        km003c_lib::SCREEN_SAVER_DELAYS,
+        seconds(settings.screen_saver_timeout()),
+    );
+    let theme = settings.theme() as i32;
+    let orientation = settings.screen_orientation() as i32;
+    let auto_rotate = settings.auto_rotate();
+    let _ = app.upgrade_in_event_loop(move |app| {
+        app.set_meter_language(language);
+        app.set_meter_brightness(brightness);
+        app.set_meter_dim(dim);
+        app.set_meter_saver(saver);
+        app.set_meter_theme(theme);
+        app.set_meter_orientation(orientation);
+        app.set_meter_auto_rotate(auto_rotate);
+        app.set_meter_settings_known(true);
+    });
+}
+
+/// The change the Settings tab asks for with `name` and `value`.
+fn setting_change(name: &str, value: i32) -> Option<km003c_lib::SettingChange> {
+    use km003c_lib::{Language, ScreenOrientation, SettingChange, ThemeColor};
+    let index = usize::try_from(value).ok()?;
+    Some(match name {
+        "language" => SettingChange::Language(if value == 0 {
+            Language::Chinese
+        } else {
+            Language::English
+        }),
+        "brightness" => SettingChange::Brightness(u8::try_from(value).ok()?),
+        "dim" => SettingChange::DimAfter(*km003c_lib::DIM_DELAYS.get(index)?),
+        "saver" => SettingChange::ScreenSaverAfter(*km003c_lib::SCREEN_SAVER_DELAYS.get(index)?),
+        "theme" => SettingChange::Theme(
+            [
+                ThemeColor::Blue,
+                ThemeColor::Green,
+                ThemeColor::Pink,
+                ThemeColor::Orange,
+                ThemeColor::Yellow,
+                ThemeColor::DarkGreen,
+                ThemeColor::Cyan,
+            ]
+            .get(index)
+            .copied()?,
+        ),
+        "orientation" => SettingChange::ScreenOrientation(
+            [
+                ScreenOrientation::Up,
+                ScreenOrientation::Right,
+                ScreenOrientation::Down,
+                ScreenOrientation::Left,
+            ]
+            .get(index)
+            .copied()?,
+        ),
+        _ => return None,
+    })
 }
 
 pub fn rate_index(rate: SampleRate) -> usize {
@@ -706,9 +785,10 @@ impl<H: Host> Pump<H> {
                 );
                 self.device = None;
                 show_settings(&self.app, Some(Vec::new()), Some(String::new()));
-                let _ = self
-                    .app
-                    .upgrade_in_event_loop(|app| app.set_meter_info(Rc::new(VecModel::default()).into()));
+                let _ = self.app.upgrade_in_event_loop(|app| {
+                    app.set_meter_info(Rc::new(VecModel::default()).into());
+                    app.set_meter_settings_known(false);
+                });
                 apply_files(&self.app, self.host.device_disconnected());
                 // The data and the contract stay: the sink may still be plugged in.
                 feed(&self.app, false, Timeline::device_disconnected);
@@ -724,6 +804,7 @@ impl<H: Host> Pump<H> {
             SessionEvent::OfflineOperationFailed(error) => apply_files(&self.app, self.host.offline_failed(error)),
             SessionEvent::Settings(settings) => {
                 show_settings(&self.app, Some(settings_rows(&settings)), Some(String::new()));
+                show_changeable_settings(&self.app, &settings);
             }
             SessionEvent::SettingsFailed(error) => show_settings(&self.app, None, Some(error)),
             SessionEvent::Error(error) => {

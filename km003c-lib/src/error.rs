@@ -81,6 +81,10 @@ pub enum KMError {
     #[error("{command} was rejected by the meter")]
     Rejected { command: &'static str },
 
+    /// A setting change outside what the meter offers.
+    #[error("{setting} cannot be set to {value}")]
+    InvalidSetting { setting: &'static str, value: String },
+
     /// The meter refused a memory read of this address.
     #[error("memory at 0x{address:08X} is not readable")]
     NotReadable { address: u32 },

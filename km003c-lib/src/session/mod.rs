@@ -102,6 +102,9 @@ pub enum SessionCommand {
     DownloadOfflineLog(LogMetadata),
     /// Read the meter's settings; answered with [`SessionEvent::Settings`].
     RequestSettings,
+    /// Change settings; answered with [`SessionEvent::Settings`] as the
+    /// meter stored them.
+    WriteSettings(Vec<crate::settings::SettingChange>),
     /// Stop streaming and disconnect.
     Disconnect,
     /// An idle-loop barrier used after Disconnect. Never acknowledges an open session.
@@ -173,6 +176,11 @@ impl Session {
     /// Read the meter's settings, between polls without pausing the stream.
     pub fn request_settings(&self) -> Result<(), SessionClosed> {
         self.send(SessionCommand::RequestSettings)
+    }
+
+    /// Change settings of the meter, between polls without pausing the stream.
+    pub fn write_settings(&self, changes: Vec<crate::settings::SettingChange>) -> Result<(), SessionClosed> {
+        self.send(SessionCommand::WriteSettings(changes))
     }
 
     pub fn set_sample_rate(&self, rate: SampleRate) -> Result<(), SessionClosed> {

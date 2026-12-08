@@ -3,7 +3,7 @@
 use uom::si::electric_current::milliampere;
 use uom::si::f64::{ElectricCurrent, Ratio, Time};
 use uom::si::ratio::percent;
-use uom::si::time::{millisecond, second};
+use uom::si::time::second;
 
 use crate::adcqueue::SampleRate;
 use crate::error::KMError;
@@ -27,8 +27,12 @@ const RECORD_FILE_LETTER_OFFSET: usize = 0x0a;
 const RECORD_DATA_OFFSET_OFFSET: usize = 0x0c;
 const CLOCK_BASE_OFFSET: usize = 0x10;
 // Timeout tables at V1.9.9 image offsets 0x6a5cc and 0x6a5dc, in ms.
-const AUTO_DIM_TIMEOUTS_MS: [u32; 4] = [0, 15_000, 30_000, 60_000];
-const SCREEN_SAVER_TIMEOUTS_MS: [u32; 4] = [0, 30_000, 60_000, 120_000];
+/// The delays before the screen dims that the meter offers, in seconds, in
+/// the order of its menu; `None` is off.
+pub const DIM_DELAYS: [Option<u16>; 4] = [None, Some(15), Some(30), Some(60)];
+/// The delays before the screen saver starts that the meter offers, in
+/// seconds, in the order of its menu; `None` is off.
+pub const SCREEN_SAVER_DELAYS: [Option<u16>; 4] = [None, Some(30), Some(60), Some(120)];
 const DEVICE_NAME_OFFSET: usize = 0x70;
 const DEVICE_NAME_END: usize = 0xb0;
 
@@ -73,6 +77,91 @@ mod fields {
 }
 
 use fields::{SettingsAFields, SettingsBFields};
+
+/// A change to one of the meter's settings, among those it takes over USB
+/// without authentication (`SET_DATA`, packet 0x48). The operations come
+/// from the V1.9.9 firmware handler and match open-powerz's, which writes
+/// them over the serial port on firmware 2.0.6 and 2.0.7.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingChange {
+    Language(Language),
+    /// Screen brightness in percent, 10 to 100 as the meter's menu offers.
+    Brightness(u8),
+    /// Dim the screen after this many seconds: 15, 30 or 60; `None` turns it off.
+    DimAfter(Option<u16>),
+    /// Start the screen saver after this many seconds: 30, 60 or 120; `None`
+    /// turns it off.
+    ScreenSaverAfter(Option<u16>),
+    /// One of the seven colours the meter's menu offers.
+    Theme(ThemeColor),
+    /// The saved orientation, used while auto-rotate is off.
+    ScreenOrientation(ScreenOrientation),
+}
+
+/// `SET_DATA` operations; each stores one field.
+mod operation {
+    pub const LANGUAGE: u16 = 0x01;
+    pub const BRIGHTNESS: u16 = 0x03;
+    pub const DIM_AFTER: u16 = 0x04;
+    pub const SCREEN_SAVER_AFTER: u16 = 0x05;
+    pub const THEME: u16 = 0x07;
+    /// Stores settings-B itself.
+    pub const SCREEN_ORIENTATION: u16 = 0x14;
+    /// Stores settings-A, with a fresh checksum, changing nothing.
+    pub const SAVE_SETTINGS_A: u16 = 0x7FFF;
+    pub const SAVE_SETTINGS_A_VALUE: i32 = 0x1234;
+}
+
+impl SettingChange {
+    /// The operation and value that make the change.
+    fn operation(self) -> Result<(u16, i32), KMError> {
+        let invalid = |setting: &'static str, value: String| KMError::InvalidSetting { setting, value };
+        let delay = |setting, table: [Option<u16>; 4], seconds: Option<u16>| {
+            table
+                .iter()
+                .position(|&entry| entry == seconds)
+                .map(|index| index as i32)
+                .ok_or_else(|| invalid(setting, format!("{seconds:?} s")))
+        };
+        Ok(match self {
+            Self::Language(language) => (
+                operation::LANGUAGE,
+                match language {
+                    Language::Chinese => 0,
+                    Language::English => 1,
+                },
+            ),
+            Self::Brightness(level @ 10..=100) => (operation::BRIGHTNESS, i32::from(level)),
+            Self::Brightness(level) => return Err(invalid("brightness", format!("{level} %"))),
+            Self::DimAfter(seconds) => (operation::DIM_AFTER, delay("dim delay", DIM_DELAYS, seconds)?),
+            Self::ScreenSaverAfter(seconds) => (
+                operation::SCREEN_SAVER_AFTER,
+                delay("screen saver delay", SCREEN_SAVER_DELAYS, seconds)?,
+            ),
+            Self::Theme(ThemeColor::Unnamed) => return Err(invalid("theme", "the unnamed palette entry".into())),
+            Self::Theme(theme) => (operation::THEME, theme as i32),
+            Self::ScreenOrientation(orientation) => (operation::SCREEN_ORIENTATION, orientation as i32),
+        })
+    }
+
+    /// Whether the change is in settings-A, which a separate operation saves.
+    const fn in_settings_a(self) -> bool {
+        !matches!(self, Self::ScreenOrientation(_))
+    }
+}
+
+/// The `SET_DATA` operations for `changes`, then saving settings-A when any
+/// of them is in it. The meter computes the checksum when it saves.
+pub fn setting_operations(changes: &[SettingChange]) -> Result<Vec<(u16, i32)>, KMError> {
+    let mut operations = changes
+        .iter()
+        .map(|change| change.operation())
+        .collect::<Result<Vec<_>, _>>()?;
+    if changes.iter().any(|change| change.in_settings_a()) {
+        operations.push((operation::SAVE_SETTINGS_A, operation::SAVE_SETTINGS_A_VALUE));
+    }
+    Ok(operations)
+}
 
 /// The language of the meter's screen (0 Chinese, 1 English, as checked on a
 /// meter by open-powerz).
@@ -292,15 +381,12 @@ impl Settings {
     /// Delay before the display dims to 10 % ("Reduce brightness"); `None`
     /// when off.
     pub fn auto_dim_timeout(&self) -> Option<Time> {
-        timeout(AUTO_DIM_TIMEOUTS_MS, self.settings_a_fields().auto_dim_timeout())
+        delay(DIM_DELAYS, self.settings_a_fields().auto_dim_timeout())
     }
 
     /// Delay before the screen saver starts; `None` when off.
     pub fn screen_saver_timeout(&self) -> Option<Time> {
-        timeout(
-            SCREEN_SAVER_TIMEOUTS_MS,
-            self.settings_a_fields().screen_saver_timeout(),
-        )
+        delay(SCREEN_SAVER_DELAYS, self.settings_a_fields().screen_saver_timeout())
     }
 
     /// The colour theme of the meter's screen.
@@ -359,10 +445,17 @@ impl Settings {
     /// The settings for people to read, each a name and its value, in the
     /// order of the meter's own menu. Every front end lists them alike.
     pub fn described(&self) -> Vec<(&'static str, String)> {
+        let mut lines = self.described_changeable();
+        lines.extend(self.described_fixed());
+        lines
+    }
+
+    /// The settings a [`SettingChange`] changes, described.
+    pub fn described_changeable(&self) -> Vec<(&'static str, String)> {
         let off_or_seconds = |time: Option<Time>| {
             time.map_or_else(|| "off".to_string(), |time| format!("{:.0} s", time.get::<second>()))
         };
-        let mut lines = vec![
+        vec![
             ("Language", self.language().to_string()),
             ("Brightness", format!("{:.0} %", self.brightness().get::<percent>())),
             ("Dim the screen after", off_or_seconds(self.auto_dim_timeout())),
@@ -371,11 +464,17 @@ impl Settings {
             (
                 "Screen orientation",
                 if self.auto_rotate() {
-                    "follows the meter's position".to_string()
+                    format!("follows the meter's position (saved: {})", self.screen_orientation())
                 } else {
                     self.screen_orientation().to_string()
                 },
             ),
+        ]
+    }
+
+    /// The settings the meter does not take over USB, described.
+    pub fn described_fixed(&self) -> Vec<(&'static str, String)> {
+        let mut lines = vec![
             ("Sample rate at start", self.saved_sample_rate().to_string()),
             (
                 "Recording on the meter",
@@ -446,11 +545,8 @@ fn checksum_matches(block: &[u8], checksum_offset: usize) -> bool {
     read_u32(block, checksum_offset) == crc32fast::hash(&block[..checksum_offset])
 }
 
-fn timeout(table_ms: [u32; 4], index: u8) -> Option<Time> {
-    match table_ms[usize::from(index)] {
-        0 => None,
-        ms => Some(Time::new::<millisecond>(f64::from(ms))),
-    }
+fn delay(table: [Option<u16>; 4], index: u8) -> Option<Time> {
+    table[usize::from(index)].map(|seconds| Time::new::<second>(f64::from(seconds)))
 }
 
 fn read_u16(bytes: &[u8], offset: usize) -> u16 {

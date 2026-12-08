@@ -71,6 +71,11 @@ pub enum Command {
     StreamingAuth {
         credential: AuthCredential,
     },
+    /// Change settings: each an operation and its value; see
+    /// [`crate::settings::setting_operations`].
+    SetData {
+        operations: Vec<(u16, i32)>,
+    },
 }
 
 impl Command {
@@ -86,6 +91,7 @@ impl Command {
             Self::DisablePdMonitor => "DisablePdMonitor",
             Self::MemoryRead { .. } => "MemoryRead",
             Self::StreamingAuth { .. } => "StreamingAuth",
+            Self::SetData { .. } => "SetData",
         }
     }
 
@@ -107,6 +113,7 @@ impl From<Command> for Packet {
             Command::DisablePdMonitor => Self::DisablePdMonitor,
             Command::MemoryRead { address, size } => Self::MemoryRead { address, size },
             Command::StreamingAuth { credential } => Self::StreamingAuth { credential },
+            Command::SetData { operations } => Self::SetData { operations },
         }
     }
 }
@@ -159,6 +166,8 @@ pub enum Packet {
     },
     /// StreamingAuth response (0x4C) - authentication result
     StreamingAuthResponse(StreamingAuthResult),
+    /// SetData command (0x48): settings operations, each with its value.
+    SetData { operations: Vec<(u16, i32)> },
     /// Generic packet for types we haven't specifically implemented yet
     Generic(RawPacket),
 }
@@ -559,6 +568,36 @@ impl Packet {
                     logical_packets,
                 }
             }
+            Packet::SetData { operations } => {
+                let count = operations.len();
+                let logical_packets: Vec<_> = operations
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (operation, value))| LogicalPacket {
+                        attribute: Attribute::from(operation),
+                        next: index + 1 < count,
+                        chunk: 0,
+                        size: 4,
+                        payload: Bytes::copy_from_slice(&value.to_le_bytes()),
+                    })
+                    .collect();
+                // The length of the whole frame in words, as open-powerz
+                // sends SetData to meters with firmware 2.0.6 and 2.0.7.
+                let words = 1 + 2 * count;
+                let header = DataHeader::new()
+                    .with_packet_type(PacketType::SetData.into())
+                    .with_id(id)
+                    .with_obj_count_words_checked(u16::try_from(words).unwrap_or(u16::MAX))
+                    .map_err(|_| KMError::FieldOverflow {
+                        field: "SetData word count",
+                        value: words as u64,
+                        max: 0x3ff,
+                    })?;
+                RawPacket::Data {
+                    header,
+                    logical_packets,
+                }
+            }
             Packet::GetData { attributes } => RawPacket::Ctrl {
                 header: CtrlHeader::new()
                     .with_packet_type(PacketType::GetData.into())
@@ -697,6 +736,11 @@ impl<'py> pyo3::IntoPyObject<'py> for Packet {
                 let inner = PyDict::new(py);
                 inner.set_item("attribute_mask", attributes.raw())?;
                 dict.set_item("GetData", inner)?;
+            }
+            Packet::SetData { operations } => {
+                let inner = PyDict::new(py);
+                inner.set_item("operations", operations)?;
+                dict.set_item("SetData", inner)?;
             }
             Packet::StartGraph { rate } => {
                 let inner = PyDict::new(py);

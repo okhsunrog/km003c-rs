@@ -83,7 +83,10 @@ pub enum PacketType {
     DisablePdMonitor = 0x11,
 
     // Authentication commands
-    MemoryRead = 0x44,    // 68 - Read memory; response header flags its encoding
+    MemoryRead = 0x44, // 68 - Read memory; response header flags its encoding
+    /// Change settings: a list of operations, each an extended header and
+    /// its value; answered with Finished.
+    SetData = 0x48,
     StreamingAuth = 0x4C, // 76 - Authenticate for AdcQueue streaming
 
     // Error responses

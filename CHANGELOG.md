@@ -273,6 +273,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   setting as a name and a value for front ends to show alike. The Python
   dictionary has `language`, `theme_color` as names and
   `screen_orientation_degrees`.
+- Settings of the meter can be changed over the vendor bulk interface, with
+  the `SET_DATA` packet (0x48) and no authentication: language, brightness,
+  dim and screen-saver delays, colour theme and saved orientation
+  (`SettingChange`, `setting_operations`, `KM003C::write_settings`, which
+  reads them back; `Session::write_settings`). Checked on firmware 2.0.7,
+  where saving also repairs a stale settings-A checksum. `km003c settings
+  show` and `km003c settings set` use it, and the Slint Settings tab has a
+  control for each. `DIM_DELAYS` and `SCREEN_SAVER_DELAYS` list the delays
+  the meter offers; `Settings::described_changeable` and `described_fixed`
+  split `described`.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

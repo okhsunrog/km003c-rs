@@ -61,7 +61,7 @@ pub async fn run(tx: mpsc::UnboundedSender<SessionEvent>, mut cmd_rx: mpsc::Unbo
                     "the meter is not connected".to_string(),
                 ));
             }
-            SessionCommand::RequestSettings => {
+            SessionCommand::RequestSettings | SessionCommand::WriteSettings(_) => {
                 let _ = tx.send(SessionEvent::SettingsFailed("the meter is not connected".to_string()));
             }
             command => debug!("Ignoring command while disconnected: {command:?}"),
@@ -163,7 +163,7 @@ pub(super) async fn discover_and_open(
                         "the meter is not connected yet".to_string(),
                     ));
                 }
-                Some(SessionCommand::RequestSettings) => {
+                Some(SessionCommand::RequestSettings | SessionCommand::WriteSettings(_)) => {
                     let _ = tx.send(SessionEvent::SettingsFailed("the meter is not connected yet".to_string()));
                 }
                 Some(_) => {}
@@ -302,6 +302,13 @@ pub(super) async fn stream(
                 let _ = tx.send(match device.request_settings().await {
                     Ok(settings) => SessionEvent::Settings(Box::new(settings)),
                     Err(error) => SessionEvent::SettingsFailed(format!("Could not read the settings: {error}")),
+                });
+            }
+            Ok(SessionCommand::WriteSettings(changes)) => {
+                info!(?changes, "Changing settings");
+                let _ = tx.send(match device.write_settings(&changes).await {
+                    Ok(settings) => SessionEvent::Settings(Box::new(settings)),
+                    Err(error) => SessionEvent::SettingsFailed(format!("Could not change the settings: {error}")),
                 });
             }
             Ok(SessionCommand::RequestOfflineCatalog) => {

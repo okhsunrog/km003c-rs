@@ -6,6 +6,7 @@ mod firmware;
 mod logs;
 mod memory;
 mod pd;
+mod settings;
 
 use std::process::ExitCode;
 
@@ -70,6 +71,7 @@ async fn run(args: Cli) -> Result {
             pd::Command::Capture(args) => pd::capture(&mut device, args).await,
             pd::Command::Trace(args) => pd::trace(&mut device, args).await,
         },
+        Command::Settings { command } => settings::run(&mut device, command).await,
         Command::Cable(args) => cable::identify(&mut device, args).await,
         Command::Debug { command } => match command {
             DebugCommand::Memory { command } => match command {

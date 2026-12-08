@@ -92,3 +92,51 @@ fn reports_checksums_without_rejecting_live_settings() {
             .settings_b_checksum_matches()
     );
 }
+
+#[test]
+fn setting_changes_become_set_data_frames_as_meters_take_them() {
+    use km003c_lib::message::Command;
+    use km003c_lib::{ScreenOrientation, SettingChange, ThemeColor, setting_operations};
+
+    // open-powerz's frame for operation 0x1C = 2, sent to meters with
+    // firmware 2.0.6 and 2.0.7.
+    let frame = bytes::Bytes::from(
+        Command::SetData {
+            operations: vec![(0x1C, 2)],
+        }
+        .to_raw_packet(1)
+        .unwrap(),
+    );
+    assert_eq!(
+        frame.as_ref(),
+        [0x48, 0x01, 0xC0, 0x00, 0x1C, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00]
+    );
+
+    // Changes in settings-A end with saving it; the orientation saves itself.
+    assert_eq!(
+        setting_operations(&[SettingChange::Brightness(50), SettingChange::DimAfter(Some(30))]).unwrap(),
+        [(0x03, 50), (0x04, 2), (0x7FFF, 0x1234)]
+    );
+    assert_eq!(
+        setting_operations(&[SettingChange::ScreenOrientation(ScreenOrientation::Down)]).unwrap(),
+        [(0x14, 2)]
+    );
+    assert_eq!(
+        setting_operations(&[
+            SettingChange::Theme(ThemeColor::Cyan),
+            SettingChange::ScreenSaverAfter(None)
+        ])
+        .unwrap(),
+        [(0x07, 6), (0x05, 0), (0x7FFF, 0x1234)]
+    );
+    // Nothing the meter's menu would not offer.
+    for change in [
+        SettingChange::Brightness(5),
+        SettingChange::Brightness(101),
+        SettingChange::DimAfter(Some(20)),
+        SettingChange::ScreenSaverAfter(Some(15)),
+        SettingChange::Theme(ThemeColor::Unnamed),
+    ] {
+        assert!(setting_operations(&[change]).is_err(), "{change:?}");
+    }
+}

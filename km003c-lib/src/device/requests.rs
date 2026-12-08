@@ -37,6 +37,25 @@ impl KM003C {
         })
     }
 
+    /// Change settings of the meter and read them back, so the caller sees
+    /// what it stored. The meter answers Finished and saves at once, without a
+    /// restart; its screen shows a new value once that menu item is redrawn.
+    pub async fn write_settings(&mut self, changes: &[crate::settings::SettingChange]) -> Result<Settings, KMError> {
+        let operations = crate::settings::setting_operations(changes)?;
+        let id = self.send_tracked(Command::SetData { operations }).await?;
+        match self.receive_control_response(id).await? {
+            Packet::Generic(raw) if raw.packet_type() == PacketType::Finished => {}
+            Packet::Reject { .. } => return Err(KMError::Rejected { command: "SetData" }),
+            other => {
+                return Err(KMError::UnexpectedResponse {
+                    expected: "Finished",
+                    got: format!("{other:?}"),
+                });
+            }
+        }
+        self.request_settings().await
+    }
+
     /// Request and drain the internal USB PD state-machine trace queues.
     pub async fn request_pd_trace(&mut self) -> Result<crate::pd_trace::PdTrace, KMError> {
         let packet = self.request_data(AttributeSet::single(Attribute::PdTrace)).await?;

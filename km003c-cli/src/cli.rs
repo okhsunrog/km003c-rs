@@ -1,7 +1,7 @@
 use clap::{Args, CommandFactory, Parser, Subcommand, ValueEnum, error::ErrorKind};
 use km003c_lib::{DeviceConfig, DeviceSelector};
 
-use crate::{adc, cable, capture, firmware, logs, memory, pd};
+use crate::{adc, cable, capture, firmware, logs, memory, pd, settings};
 
 /// Read measurements, download recordings, and inspect a POWER-Z KM003C.
 #[derive(Debug, Parser)]
@@ -89,6 +89,11 @@ pub enum Command {
     Pd {
         #[command(subcommand)]
         command: pd::Command,
+    },
+    /// Show or change the meter's settings.
+    Settings {
+        #[command(subcommand)]
+        command: settings::Command,
     },
     /// Read the seated cable's e-marker identity while the meter's USB-C eMarker module runs.
     Cable(cable::CableArgs),
