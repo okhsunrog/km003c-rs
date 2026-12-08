@@ -88,6 +88,10 @@ java_sources = ["java"]
 name = "android.hardware.usb.host"
 required = true
 
+# Sharing captures and the firmware catalog.
+[[package.metadata.android.uses_permission]]
+name = "android.permission.INTERNET"
+
 # The Java compiles against the target SDK's android.jar, and the dynamic colour
 # roles appeared in API 34.
 [package.metadata.android.sdk]

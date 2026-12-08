@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leaving the app, and never leaves it during a firmware installation.
   Dialogs cover the whole window and stay above an on-screen keyboard.
   Checked on a Pixel 8 Pro with a KM003C, upright and on its side.
+- On Android the firmware catalog and sharing reach the network: the app
+  declares the INTERNET permission, and the catalog client uses Mozilla's
+  roots (`webpki-root-certs`) there instead of rustls-platform-verifier,
+  which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
 - The Slint chart's cursor, showing the time and the value of every shown

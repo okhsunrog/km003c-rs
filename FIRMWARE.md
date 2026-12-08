@@ -37,9 +37,10 @@ In the browser the page may only use a meter the browser allowed, so connect
 it once first. Saving a backup there needs the File System Access API
 (Chromium), so the file is written and closed before flash is erased.
 
-On a KM003C with hardware 2.1 the desktop tab reinstalled 2.0.7 from the
-official catalog, verified all 456,896 bytes and reconnected. The browser
-and Android flows have not been run on a meter yet.
+On a KM003C with hardware 2.1 the tab reinstalled 2.0.7 from the official
+catalog on the desktop and on a Pixel 8 Pro, each time verifying all
+456,896 bytes and reconnecting; on the phone the whole installation took
+about ten seconds. The browser flow has not been run on a meter yet.
 
 ## Shared library API
 

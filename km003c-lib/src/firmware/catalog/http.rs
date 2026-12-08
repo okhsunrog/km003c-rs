@@ -82,13 +82,32 @@ impl PlatformFirmwareHttp {
     pub fn new() -> Result<Self> {
         Ok(Self {
             #[cfg(not(target_arch = "wasm32"))]
-            client: reqwest::Client::builder()
-                .https_only(true)
-                .timeout(std::time::Duration::from_secs(30))
-                .redirect(reqwest::redirect::Policy::none())
-                .build()?,
+            client: roots(
+                reqwest::Client::builder()
+                    .https_only(true)
+                    .timeout(std::time::Duration::from_secs(30))
+                    .redirect(reqwest::redirect::Policy::none()),
+            )?
+            .build()?,
         })
     }
+}
+
+/// The certificate roots: the system's through rustls-platform-verifier, but
+/// on Android, where that verifier needs the app to hand it the JVM first,
+/// Mozilla's roots bundled with the library.
+#[cfg(all(not(target_arch = "wasm32"), not(target_os = "android")))]
+fn roots(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
+    Ok(builder)
+}
+
+#[cfg(target_os = "android")]
+fn roots(builder: reqwest::ClientBuilder) -> Result<reqwest::ClientBuilder> {
+    let roots = webpki_root_certs::TLS_SERVER_ROOT_CERTS
+        .iter()
+        .map(|der| reqwest::Certificate::from_der(der))
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(builder.tls_certs_only(roots))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

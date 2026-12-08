@@ -69,7 +69,7 @@ capture = ["dep:mcap", "dep:pco", "dep:prost"]
 # Front-end preferences saved as JSON.
 preferences = ["serde", "dep:serde_json"]
 # Official-first release catalog, validated archive fallback and platform HTTP.
-firmware-catalog = ["dep:reqwest", "dep:hmac", "dep:sha1", "dep:sha2", "dep:base64", "dep:httpdate", "dep:percent-encoding", "dep:roxmltree", "dep:serde", "dep:serde_json"]
+firmware-catalog = ["dep:reqwest", "dep:webpki-root-certs", "dep:hmac", "dep:sha1", "dep:sha2", "dep:base64", "dep:httpdate", "dep:percent-encoding", "dep:roxmltree", "dep:serde", "dep:serde_json"]
 
 [package.metadata.docs.rs]
 features = ["usbpd", "serde", "polars", "preferences", "firmware-catalog", "capture"]
@@ -78,6 +78,11 @@ features = ["usbpd", "serde", "polars", "preferences", "firmware-catalog", "capt
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls"], optional = true }
 tempfile = { version = "3.27.0", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+# Android has no system roots reqwest's platform verifier can reach without a
+# JNI setup, so the catalog client brings Mozilla's roots there.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = { version = "1.0.11", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen-futures = "0.4"
