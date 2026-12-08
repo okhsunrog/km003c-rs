@@ -1,7 +1,6 @@
 import { Chart, DataColors } from "../chart.slint";
 import { AppIcons, Disableable, InfoRowView, OfflineRowView, Readout, SettingRow, Surface } from "../widgets.slint";
 import { AppSettings, FilesTab, Meter, MeterSettings } from "../state.slint";
-import { ListView } from "std-widgets.slint";
 import {
     FilledButton,
     FilterChip,
@@ -27,7 +26,11 @@ export component FilesPage inherits ScrollView {
         height: parent.content-height;
         padding-left: 16px;
         padding-right: 16px;
+        padding-top: 8px;
+        padding-bottom: 16px;
         spacing: 8px;
+        // Rows from the top; the rest of the page stays empty below them.
+        alignment: start;
 
         Surface {
             VerticalLayout {
