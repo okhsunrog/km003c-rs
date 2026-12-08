@@ -608,6 +608,10 @@ export component App inherits MaterialWindow {
                 checked <=> root.identify-in-captures;
             }
             TextButton {
+                text: "Open a shared link…";
+                clicked => { Viewer.link-dialog = true; }
+            }
+            TextButton {
                 text: "Clear the meter's data";
                 clicked => { root.clear-live(); }
             }

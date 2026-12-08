@@ -778,12 +778,67 @@ pub struct State {
     /// Saves a part of the shown data, as the platform does: a file dialog,
     /// the recordings folder or a browser download.
     save: Option<Saver>,
+    /// Talks to the sharing service, as the platform does.
+    sharer: Option<Rc<dyn Sharer>>,
+    /// The file being shared and its name, between asking and uploading.
+    pending_share: Option<(Vec<u8>, String)>,
+    /// The terms version the service showed for it.
+    share_terms: Option<String>,
 }
 
 pub type Shared = Rc<RefCell<State>>;
 
 /// Saves a part of the shown data.
 type Saver = Rc<dyn Fn(&App, Capture)>;
+
+/// Called back on the UI thread with a request's outcome.
+pub type Done<T> = Box<dyn FnOnce(&App, Result<T, String>)>;
+
+/// The requests to the sharing service, made the platform's way. Each
+/// answers on the UI thread.
+pub trait Sharer {
+    /// The service's address, shown to the user.
+    fn server(&self) -> String;
+    fn info(&self, app: &App, done: Done<crate::share::Info>);
+    fn upload(
+        &self,
+        app: &App,
+        capture: Vec<u8>,
+        terms_version: String,
+        name: String,
+        done: Done<crate::share::Shared>,
+    );
+    fn download(&self, app: &App, id: String, done: Done<Vec<u8>>);
+}
+
+/// The steps of the share dialog, as `Viewer.share-step` shows them.
+#[derive(Clone, Copy)]
+enum ShareStep {
+    Closed = 0,
+    Asking = 1,
+    Confirm = 2,
+    Uploading = 3,
+    Done = 4,
+    Failed = 5,
+}
+
+fn show_share_step(app: &App, step: ShareStep, text: impl Into<SharedString>) {
+    let ui = app.global::<Viewer>();
+    ui.set_share_step(step as i32);
+    ui.set_share_text(text.into());
+}
+
+/// A capture's bytes, as a file.
+fn encode(capture: &Capture) -> Result<Vec<u8>, String> {
+    let sink = std::io::Cursor::new(Vec::new());
+    let mut writer =
+        km003c_lib::capture::CaptureWriter::new(sink, &capture.metadata, false).map_err(|error| error.to_string())?;
+    writer.write_capture(capture).map_err(|error| error.to_string())?;
+    writer
+        .finish()
+        .map(std::io::Cursor::into_inner)
+        .map_err(|error| error.to_string())
+}
 
 impl State {
     fn current(&self) -> Option<&Rc<RefCell<Document>>> {
@@ -1094,6 +1149,170 @@ pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8]) -> Result<(), S
     Ok(())
 }
 
+/// Set how the app talks to the sharing service.
+pub fn set_sharer(state: &Shared, sharer: impl Sharer + 'static) {
+    state.borrow_mut().sharer = Some(Rc::new(sharer));
+}
+
+/// Ask to share the selected range, or the whole capture shown.
+fn share_shown(app: &App, state: &Shared, selected: bool) {
+    let mut s = state.borrow_mut();
+    let (Some(doc), Some(sharer)) = (s.current().cloned(), s.sharer.clone()) else {
+        return;
+    };
+    let doc = doc.borrow();
+    if doc.stored {
+        show_share_step(
+            app,
+            ShareStep::Failed,
+            "A recording stored on the meter holds measurements only: export it from Files to send it.",
+        );
+        return;
+    }
+    let capture = match (selected, s.selection) {
+        (true, Some(range)) => doc.part(range),
+        (true, None) => return,
+        (false, _) => doc.capture.clone(),
+    };
+    let ui = app.global::<Viewer>();
+    let name = match ui.get_name().as_str() {
+        "" => "KM003C live".to_string(),
+        name => name.trim_end_matches(".km003c").to_string(),
+    };
+    let samples = capture.adc_sample_count();
+    let packets = capture.pd_packets.len();
+    let identified = capture.metadata.serial.is_some();
+    let bytes = match encode(&capture) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return show_share_step(
+                app,
+                ShareStep::Failed,
+                format!("Could not prepare the capture: {error}"),
+            );
+        }
+    };
+    let size = bytes.len();
+    s.pending_share = Some((bytes, name.clone()));
+    let server = sharer.server();
+    show_share_step(app, ShareStep::Asking, format!("Asking {server}…"));
+    drop(doc);
+    drop(s);
+    let state = state.clone();
+    sharer.info(
+        app,
+        Box::new(move |app, info| {
+            let info = match info {
+                Ok(info) => info,
+                Err(error) => {
+                    return show_share_step(app, ShareStep::Failed, format!("Could not reach {server}: {error}"));
+                }
+            };
+            if size as u64 > info.max_upload_bytes {
+                return show_share_step(
+                    app,
+                    ShareStep::Failed,
+                    format!(
+                        "The capture takes {:.1} MB; {server} takes up to {:.1} MB. Select a shorter range.",
+                        size as f64 / 1e6,
+                        info.max_upload_bytes as f64 / 1e6
+                    ),
+                );
+            }
+            let mut text = format!(
+                "Upload {name} ({samples} samples, {packets} PD packets, {:.0} KB) to {server}? \
+                 Anyone with the link can open it, for as long as the service keeps it.",
+                size as f64 / 1024.
+            );
+            text += if identified {
+                " It includes the meter's serial number."
+            } else {
+                " The meter's serial number is left out."
+            };
+            if let Some(url) = &info.terms_url {
+                text += &format!(" Uploading accepts the terms at {url}.");
+            }
+            state.borrow_mut().share_terms = Some(info.terms_version);
+            show_share_step(app, ShareStep::Confirm, text);
+        }),
+    );
+}
+
+fn upload_pending(app: &App, state: &Shared) {
+    let s = state.borrow();
+    let (Some((bytes, name)), Some(terms), Some(sharer)) =
+        (s.pending_share.clone(), s.share_terms.clone(), s.sharer.clone())
+    else {
+        return;
+    };
+    drop(s);
+    show_share_step(app, ShareStep::Uploading, "Uploading…");
+    sharer.upload(
+        app,
+        bytes,
+        terms,
+        name,
+        Box::new(|app, shared| match shared {
+            Ok(shared) => {
+                app.global::<Viewer>().set_share_link(shared.url.into());
+                show_share_step(
+                    app,
+                    ShareStep::Done,
+                    format!(
+                        "Anyone with this link can open the capture. To delete it later, keep this code: {}",
+                        shared.delete_token
+                    ),
+                );
+            }
+            Err(error) => show_share_step(app, ShareStep::Failed, format!("The upload failed: {error}")),
+        }),
+    );
+}
+
+/// Open a shared capture from its link, and show `time` in it if given.
+pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
+    let ui = app.global::<Viewer>();
+    let Some(id) = crate::share::link_id(link) else {
+        ui.set_status(format!("Not a link to a shared capture: {link}").into());
+        return;
+    };
+    let Some(sharer) = state.borrow().sharer.clone() else {
+        return;
+    };
+    ui.set_status("Downloading the shared capture…".into());
+    let state = state.clone();
+    sharer.download(
+        app,
+        id.clone(),
+        Box::new(move |app, bytes| {
+            let opened = bytes.and_then(|bytes| Document::decode(&bytes, State::entry_filter(app)));
+            match opened {
+                Ok((doc, truncated)) => {
+                    open_capture(app, &state, &format!("Shared capture {id}"), doc, truncated);
+                    if let Some(time) = time {
+                        show_time(app, &state, time);
+                    }
+                }
+                Err(error) => app
+                    .global::<Viewer>()
+                    .set_status(format!("Could not open the shared capture: {error}").into()),
+            }
+        }),
+    );
+}
+
+/// Centre the view on `time`, in seconds, a few seconds wide.
+pub fn show_time(app: &App, state: &Shared, time: f64) {
+    let mut s = state.borrow_mut();
+    let span = s
+        .current()
+        .and_then(|doc| doc.borrow().full())
+        .map_or(4., |[a, b]| (b - a).clamp(0.002, 4.));
+    s.view.history = Some([time - span / 2., time + span / 2.]);
+    s.focus = None;
+    s.refresh(app);
+}
+
 /// Keep a response of the meter for saving a part of its data.
 pub fn keep_live_frame(state: &Shared, frame: &Bytes, rate: SampleRate) {
     if let Some(doc) = &state.borrow().live {
@@ -1249,6 +1468,55 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
             }
         }
     });
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
+        ui.on_share_range(move || {
+            if let Some(app) = weak.upgrade() {
+                share_shown(&app, &state, true);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
+        ui.on_share_all(move || {
+            if let Some(app) = weak.upgrade() {
+                share_shown(&app, &state, false);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
+        ui.on_share_confirm(move || {
+            if let Some(app) = weak.upgrade() {
+                upload_pending(&app, &state);
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
+        ui.on_share_close(move || {
+            if let Some(app) = weak.upgrade() {
+                let mut s = state.borrow_mut();
+                s.pending_share = None;
+                s.share_terms = None;
+                show_share_step(&app, ShareStep::Closed, "");
+                app.global::<Viewer>().set_share_link("".into());
+            }
+        });
+    }
+    {
+        let state = state.clone();
+        let weak = app.as_weak();
+        ui.on_open_link(move |link| {
+            if let Some(app) = weak.upgrade() {
+                open_link(&app, &state, &link, None);
+            }
+        });
+    }
     action!(on_close, |s, app| {
         s.capture = None;
         let ui = app.global::<Viewer>();

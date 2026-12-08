@@ -69,6 +69,15 @@ can be saved after it happened, without a recording running. The desktop asks
 where to save; Android saves to the recordings folder and the browser
 downloads the file.
 
+**Share…**, on a selected range or an opened capture, uploads it to
+[`km003c-share`](../km003c-share) at `pd.okhsunrog.dev` after showing what
+goes out and the service's terms, and gives a link that opens the web
+viewer on it, with a code to delete it again. **Open a shared link…** in
+View, a link as the command-line argument, or the web viewer's
+`?share=<id>` (with `#t=<seconds>` for a moment in it) open such a link.
+`KM003C_SHARE_SERVER` points the desktop and Android apps at another
+service; the web viewer takes `?server=`.
+
 On desktop, **Open capture** (the folder in the top bar) or a positional
 `.km003c` file opens a recording in the same chart, which then shows the whole
 capture; **Back to the meter** returns to the live data. Opening a file at

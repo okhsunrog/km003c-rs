@@ -11,10 +11,118 @@ export function download(name, bytes) {
     const link = Object.assign(document.createElement('a'), { href: url, download: name });
     link.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+export async function http_request(method, url, body) {
+    const init = { method, mode: 'cors', credentials: 'omit' };
+    if (body) {
+        init.body = body;
+        init.headers = { 'Content-Type': 'application/octet-stream' };
+    }
+    const response = await fetch(url, init);
+    return [response.status, new Uint8Array(await response.arrayBuffer())];
 }")]
 extern "C" {
     fn open_capture_picker();
     fn download(name: &str, bytes: &[u8]);
+    /// Resolves to `[status, bytes]`, or rejects when the server is not reached.
+    fn http_request(method: &str, url: &str, body: Option<Vec<u8>>) -> js_sys::Promise;
+}
+
+thread_local! {
+    /// The sharing service; `?server=` in the page's address sets another.
+    static SHARE_SERVER: RefCell<String> = RefCell::new(crate::share::SERVER.to_string());
+}
+
+async fn request(method: &str, url: String, body: Option<Vec<u8>>) -> Result<Vec<u8>, String> {
+    let reply = wasm_bindgen_futures::JsFuture::from(http_request(method, &url, body))
+        .await
+        .map_err(|_| "could not reach the service".to_string())?;
+    let reply = js_sys::Array::from(&reply);
+    let status = reply.get(0).as_f64().unwrap_or(0.) as u16;
+    let bytes = js_sys::Uint8Array::new(&reply.get(1)).to_vec();
+    if (200..300).contains(&status) {
+        Ok(bytes)
+    } else {
+        Err(crate::share::refusal(status, &bytes))
+    }
+}
+
+/// Percent-encode a query value.
+fn query_value(value: &str) -> String {
+    value
+        .bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            byte => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// Requests to the sharing service with the browser's `fetch`.
+struct FetchSharer;
+
+impl FetchSharer {
+    fn run<T: 'static>(
+        app: &App,
+        request: impl std::future::Future<Output = Result<T, String>> + 'static,
+        done: viewer::Done<T>,
+    ) {
+        let weak = app.as_weak();
+        wasm_bindgen_futures::spawn_local(async move {
+            let result = request.await;
+            if let Some(app) = weak.upgrade() {
+                done(&app, result);
+            }
+        });
+    }
+}
+
+impl viewer::Sharer for FetchSharer {
+    fn server(&self) -> String {
+        SHARE_SERVER.with_borrow(|server| crate::share::host(server).to_string())
+    }
+
+    fn info(&self, app: &App, done: viewer::Done<crate::share::Info>) {
+        let url = SHARE_SERVER.with_borrow(|server| format!("{server}/api/v1/info"));
+        Self::run(
+            app,
+            async move {
+                let bytes = request("GET", url, None).await?;
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+            },
+            done,
+        );
+    }
+
+    fn upload(
+        &self,
+        app: &App,
+        capture: Vec<u8>,
+        terms_version: String,
+        name: String,
+        done: viewer::Done<crate::share::Shared>,
+    ) {
+        let url = SHARE_SERVER.with_borrow(|server| {
+            format!(
+                "{server}/api/v1/captures?terms_version={}&name={}",
+                query_value(&terms_version),
+                query_value(&name)
+            )
+        });
+        Self::run(
+            app,
+            async move {
+                let bytes = request("POST", url, Some(capture)).await?;
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())
+            },
+            done,
+        );
+    }
+
+    fn download(&self, app: &App, id: String, done: viewer::Done<Vec<u8>>) {
+        let url = SHARE_SERVER.with_borrow(|server| format!("{server}/api/v1/captures/{id}"));
+        Self::run(app, request("GET", url, None), done);
+    }
 }
 
 /// Save selected parts as browser downloads.
@@ -56,7 +164,8 @@ pub fn start() -> Result<(), JsValue> {
     ui.set_desktop(true);
     let state = viewer::install(&app, None, &km003c_lib::Preferences::default().chart_series);
     install_downloads(&state);
-    ui.on_open(|| open_capture_picker());
+    viewer::set_sharer(&state, FetchSharer);
+    ui.on_open(open_capture_picker);
     let weak = app.as_weak();
     let viewer = state.clone();
     let mut cache = None;
@@ -81,6 +190,25 @@ pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
         viewer::load(app, state, name, bytes).map_err(Into::into)
     })
 }
+/// Use another sharing service, such as a local test server.
+#[wasm_bindgen]
+pub fn set_share_server(server: &str) {
+    if server.starts_with("http://") || server.starts_with("https://") {
+        SHARE_SERVER.with_borrow_mut(|current| *current = server.trim_end_matches('/').to_string());
+    }
+}
+
+/// Open a shared capture from its link or id, and show `time` in it.
+#[wasm_bindgen]
+pub fn open_share(link: &str, time: Option<f64>) -> Result<(), JsValue> {
+    APP.with(|slot| {
+        let viewer = slot.borrow();
+        let (app, state) = viewer.as_ref().ok_or("Viewer is not ready")?;
+        viewer::open_link(app, state, link, time);
+        Ok(())
+    })
+}
+
 #[wasm_bindgen]
 pub fn stats() -> String {
     APP.with(|slot| {

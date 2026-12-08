@@ -9,6 +9,7 @@
 
 slint::include_modules!();
 
+mod share;
 mod viewer;
 #[cfg(target_arch = "wasm32")]
 mod web;

@@ -30,7 +30,7 @@
     if (renderer !== 'webgpu' && renderer !== 'webgl') throw new Error('Unknown renderer: ' + renderer);
     const adapter = renderer === 'webgpu' && await navigator.gpu?.requestAdapter().catch(() => null);
     const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
-    const { default: init, load_capture, sample_meter } =
+    const { default: init, load_capture, sample_meter, open_share, set_share_server } =
       await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
     try {
       await init();
@@ -38,12 +38,26 @@
       // Winit transfers control to the browser event loop using this exception.
       if (!String(error).includes('Using exceptions for control flow')) throw error;
     }
-    // `?capture=name.km003c` opens a capture served next to the page.
-    const name = params.get('capture') ?? 'negotiation.km003c';
-    if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
-    const example = await fetch('./' + name);
-    if (!example.ok) throw new Error('Could not load ' + name);
-    load_capture(name, new Uint8Array(await example.arrayBuffer()));
+    // `?server=` points sharing at another service, such as a local one.
+    const server = params.get('server');
+    if (server) {
+      if (!/^https?:\/\/[\w.:-]+\/?$/.test(server)) throw new Error('Not a server address: ' + server);
+      set_share_server(server);
+    }
+    const share = params.get('share');
+    if (share) {
+      // A shared capture, from a link such as https://pd.okhsunrog.dev/c/<id>;
+      // `#t=12.3` shows that moment.
+      const time = location.hash.match(/(?:^#|&)t=(-?[\d.]+)/)?.[1];
+      open_share(share, time === undefined ? undefined : parseFloat(time));
+    } else {
+      // `?capture=name.km003c` opens a capture served next to the page.
+      const name = params.get('capture') ?? 'negotiation.km003c';
+      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
+      const example = await fetch('./' + name);
+      if (!example.ok) throw new Error('Could not load ' + name);
+      load_capture(name, new Uint8Array(await example.arrayBuffer()));
+    }
     status.textContent = '';
     let opened = 0;
     async function openFile(selected) {

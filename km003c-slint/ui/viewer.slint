@@ -1,5 +1,5 @@
 import { Palette, ListView } from "std-widgets.slint";
-import { FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
+import { FilledButton, FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
 
 import { Icons } from "../material/ui/icons/icons.slint";
 
@@ -78,6 +78,13 @@ export global Viewer {
     // Dragging selects a range instead of panning, for touch screens;
     // Shift-drag selects either way.
     in-out property <bool> selecting;
+    // Sharing by link: 0 closed, 1 asking the service, 2 asking the user,
+    // 3 uploading, 4 shared (share-link holds the link), 5 failed.
+    in property <int> share-step;
+    in property <string> share-text;
+    in property <string> share-link;
+    // The dialog to paste a link to a shared capture into.
+    in-out property <bool> link-dialog;
     callback open();
     callback close();
     callback resize(float, float);
@@ -96,6 +103,34 @@ export global Viewer {
     callback clear-range();
     callback zoom-range();
     callback save-range();
+    callback share-range();
+    callback share-all();
+    callback share-confirm();
+    callback share-close();
+    callback open-link(string);
+}
+
+// A dialog over the page: a scrim and a card.
+component Dialog inherits Rectangle {
+    in property <string> title;
+    background: #00000066;
+    TouchArea { }
+    Rectangle {
+        width: min(parent.width - 32px, 520px);
+        height: card.preferred-height;
+        background: MaterialPalette.surface_container_high;
+        border-radius: 16px;
+        card := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            Text {
+                text: root.title;
+                font-size: 18px;
+                color: MaterialPalette.on_surface;
+            }
+            @children
+        }
+    }
 }
 
 component PlotInput inherits TouchArea {
@@ -244,6 +279,7 @@ export component ViewerPage inherits FocusScope {
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
             }
+            TextButton { text: "Share…"; clicked => { Viewer.share-all(); } }
             if Viewer.browser: TextButton { text: "Open capture…"; clicked => { Viewer.open(); } }
             if !Viewer.browser: TextButton { text: "Back to the meter"; clicked => { Viewer.close(); } }
         }
@@ -292,6 +328,7 @@ export component ViewerPage inherits FocusScope {
             }
             TextButton { text: "Zoom"; clicked => { Viewer.zoom-range(); } }
             TextButton { text: "Save…"; clicked => { Viewer.save-range(); } }
+            TextButton { text: "Share…"; clicked => { Viewer.share-range(); } }
             IconButton {
                 icon: Icons.close; tooltip: "Clear the selection";
                 clicked => { Viewer.clear-range(); }
@@ -485,6 +522,76 @@ export component ViewerPage inherits FocusScope {
                         }
                     }
                 }
+            }
+        }
+    }
+    if Viewer.share-step > 0: Dialog {
+        title: Viewer.share-step == 4 ? "Shared" : Viewer.share-step == 5 ? "Not shared" : "Share by link";
+        Text {
+            text: Viewer.share-text;
+            wrap: word-wrap;
+            color: MaterialPalette.on_surface_variant;
+        }
+        if Viewer.share-step == 4: HorizontalLayout {
+            spacing: 8px;
+            Rectangle {
+                height: 40px;
+                border-radius: 8px;
+                background: MaterialPalette.surface_container_highest;
+                link := TextInput {
+                    x: 10px; width: parent.width - 20px;
+                    text: Viewer.share-link;
+                    read-only: true;
+                    single-line: true;
+                    vertical-alignment: center;
+                    color: MaterialPalette.on_surface;
+                }
+            }
+            TextButton {
+                text: "Copy";
+                clicked => { link.select-all(); link.copy(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton {
+                text: Viewer.share-step == 2 || Viewer.share-step == 1 ? "Cancel" : "Close";
+                clicked => { Viewer.share-close(); }
+            }
+            if Viewer.share-step == 2: FilledButton {
+                text: "Upload";
+                clicked => { Viewer.share-confirm(); }
+            }
+        }
+    }
+    if Viewer.link-dialog: Dialog {
+        title: "Open a shared capture";
+        Text {
+            text: "Paste a link to a shared capture, such as https://pd.okhsunrog.dev/c/…";
+            wrap: word-wrap;
+            color: MaterialPalette.on_surface_variant;
+        }
+        Rectangle {
+            height: 40px;
+            border-radius: 8px;
+            background: MaterialPalette.surface_container_highest;
+            pasted := TextInput {
+                x: 10px; width: parent.width - 20px;
+                single-line: true;
+                vertical-alignment: center;
+                color: MaterialPalette.on_surface;
+                init => { self.focus(); }
+                accepted => { Viewer.link-dialog = false; Viewer.open-link(self.text); }
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Viewer.link-dialog = false; } }
+            FilledButton {
+                text: "Open";
+                clicked => { Viewer.link-dialog = false; Viewer.open-link(pasted.text); }
             }
         }
     }

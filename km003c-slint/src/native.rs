@@ -177,12 +177,29 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     });
     let chart = viewer::install(&app, Some(live), &preferences.chart_series);
     CHART.set(Some(chart.clone()));
+    viewer::set_sharer(
+        &chart,
+        crate::share::HttpSharer {
+            runtime: runtime.handle().clone(),
+            server: crate::share::server(),
+        },
+    );
     #[cfg(not(target_os = "android"))]
-    let capture_path = std::env::args_os().nth(1).map(std::path::PathBuf::from);
+    let argument = std::env::args_os().nth(1);
     #[cfg(target_os = "android")]
-    let capture_path = None;
-    let open_live = capture_path.is_none();
+    let argument: Option<std::ffi::OsString> = None;
+    let open_live = argument.is_none();
+    // The argument is a capture file, or a link to a shared one.
+    let link = argument
+        .as_ref()
+        .and_then(|argument| argument.to_str())
+        .filter(|argument| !std::path::Path::new(argument).exists())
+        .and_then(crate::share::link_id);
+    let capture_path = argument.filter(|_| link.is_none()).map(std::path::PathBuf::from);
     let open = viewer::install_files(&app, &chart, capture_path, dirs.recordings.clone(), runtime.handle());
+    if let Some(link) = link {
+        viewer::open_link(&app, &chart, &link, None);
+    }
     install_capture_list(&app, &dirs.recordings, open);
 
     let (session, events) = {

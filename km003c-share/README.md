@@ -196,7 +196,9 @@ The current terms and limits, for clients to check before uploading:
 
 ## What the web viewer must do
 
-The viewer is not part of this crate. To open shared captures, it must:
+The viewer is not part of this crate; the Slint web viewer
+(`km003c-slint/web`) does this, and the Slint app uploads with **Share…**.
+To open shared captures, a viewer must:
 
 1. Read `share` from its query string, opened as
    `{viewer_url}?share=<id>` and possibly with a fragment.

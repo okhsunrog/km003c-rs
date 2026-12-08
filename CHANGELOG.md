@@ -240,6 +240,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   captures unless View says otherwise (`Preferences::identify_in_captures`).
 - The Slint chart's time axis labels round times, in seconds or as a clock
   (`12:30`, `1:02:00`) for long spans, and its grid follows them.
+- The Slint app shares a selected range or an opened capture by link through
+  `km003c-share` (Share…), after showing what is uploaded and the service's
+  terms, and opens shared links from View, the command line, or the web
+  viewer's `?share=<id>` with `#t=` for a moment in it.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).
