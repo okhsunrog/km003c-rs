@@ -72,6 +72,8 @@ pub fn current(app: &App, chart: &chart::Shared, saved: &Preferences) -> Prefere
     preferences.pd_hide_good_crc = settings.get_pd_hide_good_crc();
     preferences.pd_trace_enabled = settings.get_pd_trace_enabled();
     preferences.identify_in_captures = settings.get_identify_in_captures();
+    // Percent in the UI; the web app leaves it at 100, as the browser zooms.
+    preferences.ui_scale = settings.get_ui_scale() / 100.;
     preferences
 }
 

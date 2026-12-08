@@ -34,6 +34,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
+- The interface size on the Slint app's Settings tab: a slider with stops
+  from 80 to 150 % of the system's scale, and Ctrl+=, Ctrl+− and Ctrl+0 on
+  the desktop, applied at once and kept in `Preferences::ui_scale`. The
+  browser keeps its own zoom.
 - The web app keeps its settings in localStorage, as the JSON the desktop
   keeps in a file (`Preferences::from_json`, `to_json`); applying and
   storing them is shared by every build of the app.
@@ -475,6 +479,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The meter's brightness slider in the Slint app set 10 % less than the
+  point clicked: the vendored Material slider ignored its minimum. It also
+  snaps to its stops from the minimum now, and its thumb no longer reaches
+  over the rows around it.
 - The web app no longer panics when it starts within a quarter second of
   the page loading, as in a fast or headless browser: the meter's pump
   subtracted an interval from a clock that starts with the page.

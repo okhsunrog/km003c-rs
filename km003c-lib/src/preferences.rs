@@ -46,8 +46,8 @@ pub enum AppearanceTheme {
 #[non_exhaustive]
 pub struct Preferences {
     pub theme: AppearanceTheme,
-    /// Zoom of the whole UI, on top of the display's scale factor. Not used
-    /// yet.
+    /// Zoom of the whole UI, on top of the display's scale factor, from 0.8
+    /// to 1.5.
     pub ui_scale: f32,
     pub sample_rate: SampleRate,
     /// Width of the time window the chart follows the meter with, `None` for

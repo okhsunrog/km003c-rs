@@ -65,9 +65,13 @@ export global AppSettings {
     in-out property <bool> pd-trace-enabled;
     // Captures include the meter's serial number and UUID.
     in-out property <bool> identify-in-captures;
+    // The interface size in percent of the system's, 80 to 150.
+    in-out property <float> ui-scale: 100;
     callback pd-filter-changed(bool);
     callback pd-trace-changed(bool);
     callback identify-changed(bool);
+    // Set the interface size, in percent; the shortcuts step it by ten.
+    callback ui-scale-changed(float);
 }
 
 // What the meter tells about itself, and its settings.

@@ -27,6 +27,8 @@ mod backend;
 mod dynamic_colors;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
+#[cfg(not(target_arch = "wasm32"))]
+mod scale;
 
 /// Frames the chart's GPU buffer holds: 4.4 minutes at 1000 SPS.
 const CAPACITY: usize = 1 << 18;

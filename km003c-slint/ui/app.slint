@@ -116,6 +116,12 @@ export component App inherits MaterialWindow {
         capture-key-pressed(e) => {
             if e.text == Key.Back && root.go-back(true) { return accept; }
             if e.text == Key.Escape && root.go-back(false) { return accept; }
+            // Zoom like a browser or an editor; the browser zooms itself.
+            if (e.modifiers.control || e.modifiers.meta) && !Chart.browser {
+                if e.text == "=" || e.text == "+" { AppSettings.ui-scale-changed(AppSettings.ui-scale + 10); return accept; }
+                if e.text == "-" { AppSettings.ui-scale-changed(AppSettings.ui-scale - 10); return accept; }
+                if e.text == "0" { AppSettings.ui-scale-changed(100); return accept; }
+            }
             return reject;
         }
 

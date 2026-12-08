@@ -43,6 +43,37 @@ export component SettingsPage inherits ScrollView {
                         clicked => { AppSettings.theme-index = index; }
                     }
                 }
+                // The browser has its own zoom.
+                if !Chart.browser: VerticalLayout {
+                    spacing: 4px;
+                    MaterialText {
+                        text: "Interface size · " + Math.round(size.value) + " %";
+                        style: MaterialTypography.body_medium;
+                        color: MaterialPalette.on_surface_variant;
+                    }
+                    size := Slider {
+                        minimum: 80;
+                        maximum: 150;
+                        stop-count: 7;
+                        enabled: true;
+                        value <=> AppSettings.ui-scale;
+                        // Applied when let go: resizing under the finger
+                        // would move the slider away from it.
+                        released(value) => { AppSettings.ui-scale-changed(value); }
+                    }
+                }
+                if !Chart.browser && Chart.desktop: MaterialText {
+                    text: "Ctrl+= and Ctrl+− change it too, Ctrl+0 sets it back.";
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
+                if Chart.browser: MaterialText {
+                    text: "Change the interface size with the browser's zoom, Ctrl + and Ctrl −.";
+                    style: MaterialTypography.body_small;
+                    color: MaterialPalette.on_surface_variant;
+                    wrap: word-wrap;
+                }
             }
         }
 

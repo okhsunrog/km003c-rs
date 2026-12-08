@@ -114,6 +114,8 @@ CSV.
 ## Settings
 
 The app's theme (system, light or dark, which recolours the GPU lines too),
+the interface size (80 to 150 % of the system's, also Ctrl+=, Ctrl+− and
+Ctrl+0 on the desktop; the browser zooms with its own Ctrl +/−),
 the PD list's GoodCRC filter and firmware trace, and whether captures include
 the meter's serial number and UUID (off by default). Below them, what the
 meter tells about itself, and its own settings: language, brightness, when
@@ -134,7 +136,6 @@ While the tab uses the meter, the session does not connect to it. See
 
 ## To do
 
-- The UI scale, on the Settings tab.
 - Selecting and exporting a part of the data, with formats shared with the
   CLI (to be designed).
 - On Android: the share sheet and the system file picker.
@@ -214,11 +215,13 @@ workspace pins the Slint snapshot and patches `nusb` (see Android below). A
 dedicated CI job tests, lints and documents the Slint crates and runs the
 headless MCP checks. Slint renders plots with wgpu 31.
 
-The vendored Material library in `material/` carries three local changes:
+The vendored Material library in `material/` carries four local changes:
 tooltips go through a window-level layer so they show above every panel and
 follow the palette, the `Elevation` outer layer has a background so its
-drop shadow renders, and `DropDownMenu` shows its current item when created
-with one.
+drop shadow renders, `DropDownMenu` shows its current item when created
+with one, and `Slider` counts its value and its stops from its minimum (a
+click on the brightness slider read 10 % low) with a thumb no taller than
+the space it takes.
 
 ## Web app
 
