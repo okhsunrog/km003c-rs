@@ -38,8 +38,17 @@ export global DataColors {
 export struct PacketMark {
     caption: string, row: int, left: float, right: float,
     last-x: float, origin: PacketOrigin, selected: bool,
+    // Part of the selected packet's exchange.
+    linked: bool,
 }
-export struct Packet { time: string, sop: string, label: string, detail: string, origin: PacketOrigin }
+// A row of the packet list. `place` is where it stands in its exchange, for
+// the bracket joining the exchange's rows: 0 outside any, 1 first, 2 middle,
+// 3 last, 4 alone (its answer never came), 5 another row inside one. `note`
+// is how long after the message it answers it came, or what never came.
+export struct Packet {
+    time: string, sop: string, direction: string, label: string, detail: string, origin: PacketOrigin,
+    place: int, exchange: int, note: string, missing: bool,
+}
 // A time on the X axis, as a fraction of the plot's width, and its label.
 export struct Tick { position: float, label: string }
 // The labels of one Y axis, top to bottom, in the colour of its first series.
@@ -64,6 +73,8 @@ export global Chart {
     in property <[PacketMark]> marks;
     in property <[Packet]> packets;
     in property <int> selected-row: -1;
+    // The exchange of the selected packet; its rows and labels stand out.
+    in property <int> selected-exchange: -1;
     in property <int> reveal-request;
     in property <bool> grouped;
     in-out property <bool> panel-open;
@@ -191,12 +202,14 @@ component PacketRow inherits Rectangle {
     width: 100%;
     // Rows a finger can hit on a phone.
     private property <length> row-height: Layout.compact ? 44px : 34px;
+    private property <bool> linked: root.data.exchange >= 0 && root.data.exchange == Chart.selected-exchange;
+    private property <color> line: root.linked ? MaterialPalette.primary : MaterialPalette.outline;
     height: root.row-height + (root.data.detail == "" ? 0px : detail.preferred-height + 12px);
     background: root.selected ? MaterialPalette.secondary_container
+        : root.linked ? MaterialPalette.secondary_container.transparentize(0.55)
         : hit.has-hover ? MaterialPalette.surface_container_high : MaterialPalette.surface_container_low;
-    border-radius: 4px;
     accessible-role: list-item;
-    accessible-label: root.data.time + " " + root.data.sop + " " + root.data.label;
+    accessible-label: root.data.time + " " + root.data.direction + " " + root.data.label + " " + root.data.note;
     accessible-item-selected: root.selected;
     accessible-action-default => { Chart.inspect(root.position); }
     Rectangle {
@@ -210,15 +223,50 @@ component PacketRow inherits Rectangle {
         }
         HorizontalLayout {
             padding-left: 8px; spacing: 6px;
-            Text { text: root.data.time; min-width: 56px; color: MaterialPalette.on_surface_variant; font-size: 12px; vertical-alignment: center; }
-            Text { text: root.data.sop; color: MaterialPalette.on_surface_variant; font-size: 11px; vertical-alignment: center; }
+            Text {
+                text: root.data.time; width: 66px; color: MaterialPalette.on_surface_variant; font-size: 12px;
+                vertical-alignment: center; overflow: elide;
+            }
+            // Who sent it to whom, in the sender's colour.
+            Text {
+                text: root.data.direction; width: 58px; font-size: 11px; font-weight: 600;
+                color: PacketColors.accent(root.data.origin); vertical-alignment: center; overflow: elide;
+            }
+            // The bracket joining an exchange's rows: a line down the
+            // exchange, a tick to each of its messages.
+            bracket := Rectangle {
+                width: 12px;
+                property <bool> down: root.data.place == 1 || root.data.place == 2 || root.data.place == 5;
+                property <bool> up: root.data.place == 2 || root.data.place == 3 || root.data.place == 5;
+                if bracket.up: Rectangle {
+                    x: 4px; y: 0; width: 1.5px; height: parent.height / 2 + 0.75px;
+                    background: root.line;
+                }
+                if bracket.down: Rectangle {
+                    x: 4px; y: parent.height / 2; width: 1.5px; height: parent.height / 2;
+                    background: root.line;
+                }
+                if root.data.place >= 1 && root.data.place <= 4: Rectangle {
+                    x: 4px; y: parent.height / 2 - 0.75px; width: 8px; height: 1.5px;
+                    background: root.line;
+                }
+            }
             Text {
                 text: root.data.label; color: MaterialPalette.on_surface; font-size: 13px;
                 vertical-alignment: center; min-width: 0px; horizontal-stretch: 1; overflow: elide;
             }
+            if root.data.note != "": Text {
+                text: root.data.note; font-size: 11px; vertical-alignment: center;
+                color: root.data.missing ? MaterialPalette.error : MaterialPalette.on_surface_variant;
+            }
         }
         if self.has-focus: Rectangle { border-width: 1px; border-color: MaterialPalette.primary; border-radius: 4px; }
         hit := TouchArea { clicked => { summary.focus(); Chart.inspect(root.position); } }
+    }
+    // The bracket goes on down through an expanded row's details.
+    if root.data.detail != "" && (root.data.place == 1 || root.data.place == 2 || root.data.place == 5): Rectangle {
+        x: bracket.x + 4px; y: root.row-height; width: 1.5px; height: root.height - root.row-height;
+        background: root.line;
     }
     IconButton {
         x: parent.width - self.width; y: 1px; width: root.row-height - 2px; height: root.row-height - 2px; inline: true;
@@ -226,12 +274,13 @@ component PacketRow inherits Rectangle {
         tooltip: root.data.detail == "" ? "Expand packet details" : "Collapse packet details";
         clicked => { Chart.toggle-detail(root.position); }
     }
-    // Read-only text, so a part of it can be selected and copied.
+    // Read-only text, so a part of it can be selected and copied. It starts
+    // right of the bracket.
     detail := TextInput {
         visible: root.data.detail != "";
         read-only: true;
         single-line: false;
-        x: 8px; y: root.row-height + 4px; width: max(1px, parent.width - 16px);
+        x: bracket.x + 18px; y: root.row-height + 4px; width: max(1px, parent.width - self.x - 8px);
         text: root.data.detail; wrap: word-wrap; color: MaterialPalette.on_surface; font-size: 13px;
     }
 }
@@ -544,8 +593,8 @@ export component ChartPage inherits FocusScope {
                                 y: 2px; height: 18px;
                                 border-top-right-radius: 4px;
                                 border-bottom-right-radius: 4px;
-                                border-width: m.selected || input.has-hover ? 1px : 0px;
-                                border-color: MaterialPalette.primary;
+                                border-width: m.selected || m.linked || input.has-hover ? 1px : 0px;
+                                border-color: m.selected || input.has-hover ? MaterialPalette.primary : MaterialPalette.primary.transparentize(0.5);
                                 background: @linear-gradient(90deg, self.fill.mix(self.accent, 0.72) 0%, self.fill 78%);
                                 accessible-role: button;
                                 accessible-label: m.caption;

@@ -120,7 +120,16 @@ impl PacketList {
         let t = &doc.timeline;
         rows.into_iter()
             .filter_map(|row| match row {
-                Row::Pd(n) => entry_text(t, t.pd_index(n)?),
+                Row::Pd(n) => {
+                    let index = t.pd_index(n)?;
+                    let mut text = entry_text(t, index)?;
+                    // The exchange it belongs to, after the heading.
+                    if let Some(note) = doc.links.note(t, index) {
+                        let heading_end = text.find('\n').map_or(text.len(), |i| i + 1);
+                        text.insert_str(heading_end, &format!("    ({note})\n"));
+                    }
+                    Some(text)
+                }
                 Row::Trace(n) => trace_text(t, t.trace_index(n)?),
             })
             .collect()
@@ -157,6 +166,11 @@ impl Model for PacketList {
         Some(self.doc.borrow().packet(row, expanded).unwrap_or(Packet {
             time: "—".into(),
             sop: SharedString::default(),
+            direction: SharedString::default(),
+            place: 0,
+            exchange: -1,
+            note: SharedString::default(),
+            missing: false,
             label: "No longer held".into(),
             detail: SharedString::default(),
             origin: PacketOrigin::Neutral,

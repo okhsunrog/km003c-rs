@@ -23,6 +23,8 @@ pub struct Document {
     pub(super) capture: Capture,
     pub(super) filter: EntryFilter,
     pub(super) stairs: PacketStairs,
+    /// The exchanges the PD packets belong to.
+    pub(super) links: PdLinks,
     pub(super) levels: Levels,
     /// The lowest and highest value of every series.
     pub(super) extents: [[f32; 2]; N],
@@ -45,6 +47,7 @@ impl Document {
             capture: Capture::default(),
             filter,
             stairs: PacketStairs::default(),
+            links: PdLinks::default(),
             levels: Levels::default(),
             extents: [[f32::INFINITY, f32::NEG_INFINITY]; N],
             rows: Vec::new(),
@@ -179,6 +182,7 @@ impl Document {
         new.sort_by_key(|(time, _)| *time);
         if pd_end != self.pd_seen {
             self.stairs = PacketStairs::new(t, self.filter);
+            self.links = PdLinks::new(t, self.filter);
         }
         self.pd_seen = pd_end;
         self.trace_seen = trace_end;
@@ -237,10 +241,27 @@ impl Document {
                 let index = t.pd_index(n)?;
                 let entry = &t.pd_entries()[index];
                 let request = self.stairs.unsupported_request(index);
+                let link = self.links.link(index);
+                let delay = link.and_then(|link| link.reply_to).map(|(_, ms)| format!("+{ms} ms"));
+                let missing = link.and_then(|link| link.missing);
+                let note = match (delay, missing) {
+                    (Some(delay), Some(missing)) => format!("{delay} · {missing}"),
+                    (Some(delay), None) => delay,
+                    (None, Some(missing)) => missing.to_owned(),
+                    (None, None) => String::new(),
+                };
                 Some(Packet {
                     origin: PacketOrigin::of(&entry.value),
                     time: format!("{:.3} s", t.seconds(entry.time_ms)).into(),
                     sop: entry.value.sop.map(|s| s.to_string()).unwrap_or_default().into(),
+                    direction: direction(&entry.value).into(),
+                    place: link.map_or(0, |link| place_index(link.place)),
+                    // Rows inside an exchange carry its line but are not in it.
+                    exchange: link
+                        .filter(|link| link.place != LinkPlace::Through)
+                        .map_or(-1, |link| link.exchange as i32),
+                    note: note.into(),
+                    missing: missing.is_some(),
                     label: match request {
                         Some(i) => format!("{} · {}", entry.value.title, short_label(&t.pd_entries()[i].value)),
                         None => short_label(&entry.value),
@@ -260,6 +281,11 @@ impl Document {
                     origin: PacketOrigin::Neutral,
                     time: format!("{seconds:.3} s").into(),
                     sop: "FW".into(),
+                    direction: "FW".into(),
+                    place: 0,
+                    exchange: -1,
+                    note: SharedString::default(),
+                    missing: false,
                     label: entry.value.label.as_str().into(),
                     detail: if expanded {
                         format!(
@@ -324,5 +350,16 @@ pub(super) fn note_extents(extents: &mut [[f32; 2]; N], frame: &Frame) {
         if value.is_finite() {
             *extent = [extent[0].min(value), extent[1].max(value)];
         }
+    }
+}
+
+/// [`LinkPlace`] as the packet row's `place`.
+fn place_index(place: LinkPlace) -> i32 {
+    match place {
+        LinkPlace::First => 1,
+        LinkPlace::Middle => 2,
+        LinkPlace::Last => 3,
+        LinkPlace::Only => 4,
+        LinkPlace::Through => 5,
     }
 }

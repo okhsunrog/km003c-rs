@@ -64,7 +64,13 @@ show as breaks in the line rather than being joined across.
   dragging it moves it, which switches to Manual.
 - PD packets stand on the chart as labels in stairs, coloured by sender, with
   counts where they crowd. **PD packets** opens their list: tap a label or a
-  row for its time, decoded fields and bytes. **Copy** copies the listed
+  row for its time, decoded fields and bytes. Each row says who sent it to
+  whom (`SRC→SNK`, `SNK→SRC`, `→CBL` and `CBL→` for the cable plug), and a
+  bracket joins the messages of one exchange — Source_Capabilities, Request,
+  Accept or Reject, PS_RDY; a Discover Identity or Get_Sink_Cap with its
+  answer — each answer with how many milliseconds after the message before
+  it it came, and a note where the answer never came. Selecting a packet
+  highlights its whole exchange, in the list and on the chart. **Copy** copies the listed
   packets as text, Ctrl+C the selected one, and an expanded packet's text
   can be selected. GoodCRC is hidden by default, and the firmware's Type-C
   and protocol-engine trace can be listed too, both on the Settings tab.

@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
+- The packet list shows who sent each message to whom and joins the
+  messages of an exchange with a bracket, each answer with its delay and a
+  note where an answer never came; selecting a packet highlights its
+  exchange in the list and on the chart, and copied text keeps the links.
+  From `pd_tracks::direction` and `PdLinks` (`link`, `note`), built on the
+  exchange detection the chart's labels already used.
 - The interface size on the Slint app's Settings tab: a slider with stops
   from 80 to 150 % of the system's scale, and Ctrl+=, Ctrl+− and Ctrl+0 on
   the desktop, applied at once and kept in `Preferences::ui_scale`. The

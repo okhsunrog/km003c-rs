@@ -568,6 +568,162 @@ pub fn caption_bounds(anchor: f32, left: f32, right: f32, natural: f32) -> [f32;
     [start, start + width]
 }
 
+/// Who sent a PD message to whom, as a short label for a packet list:
+/// `SRC→SNK` and `SNK→SRC` between the ports, `→CBL` to a cable plug and
+/// `CBL→` from it, `MTR→CBL` for what the meter's own eMarker module sent.
+/// Empty for connection and link events.
+pub fn direction(entry: &PdLogEntry) -> &'static str {
+    let Some(sop) = entry.sop else { return "" };
+    // Bit 8 is the port's power role on SOP, and on SOP′/SOP″ whether the
+    // cable plug sent the message.
+    let role_bit = entry
+        .raw
+        .get(..2)
+        .and_then(|bytes| Header::from_bytes(bytes).ok())
+        .map(|header| matches!(header.port_power_role(), PowerRole::Source));
+    if sop.is_port() {
+        return match role_bit {
+            Some(true) => "SRC→SNK",
+            Some(false) => "SNK→SRC",
+            None => "",
+        };
+    }
+    match (entry.sent_by_meter, role_bit) {
+        (true, _) => "MTR→CBL",
+        (false, Some(true)) => "CBL→",
+        (false, Some(false)) => "→CBL",
+        (false, None) => "",
+    }
+}
+
+/// Where a message stands in the exchange it belongs to, for drawing the
+/// bracket that joins an exchange's rows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LinkPlace {
+    First,
+    Middle,
+    Last,
+    /// The only message of an exchange whose answer never came.
+    Only,
+    /// Another message listed between an exchange's first and last.
+    Through,
+}
+
+/// How a PD message is linked to the others of its exchange.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Link {
+    /// The exchange, the same number for all of its messages.
+    pub exchange: usize,
+    pub place: LinkPlace,
+    /// The message this one answers, by timeline index, and how many
+    /// milliseconds later it came.
+    pub reply_to: Option<(usize, u64)>,
+    /// The exchange ends here without the answer it needed.
+    pub missing: Option<&'static str>,
+}
+
+/// The exchanges of a timeline's PD messages, as [`items`] finds them: a
+/// power negotiation (Source_Capabilities, Request, Accept or Reject,
+/// PS_RDY) and a query with its answer (Discover Identity, Get_Sink_Cap and
+/// other VDM commands). Built once for the timeline; [`Self::link`] gives
+/// each message's place.
+#[derive(Debug, Default)]
+pub struct PdLinks {
+    links: Vec<Option<Link>>,
+}
+
+impl PdLinks {
+    pub fn new(t: &Timeline, filter: EntryFilter) -> Self {
+        let entries = t.pd_entries();
+        let mut links = vec![None; entries.len()];
+        let (Some(first), Some(last)) = (entries.front(), entries.back()) else {
+            return Self { links };
+        };
+        let range = [t.seconds(first.time_ms), t.seconds(last.time_ms)];
+        let mut spans = Vec::new();
+        for item in items(t, range, false, filter) {
+            let mut members = vec![item.first];
+            members.extend(item.request);
+            members.extend(item.accepted);
+            members.push(item.last);
+            members.sort_unstable();
+            members.dedup();
+            let last_entry = &entries[item.last].value;
+            let missing = if item.request == Some(item.last) {
+                Some("no reply seen")
+            } else if step(last_entry) == Step::Accept {
+                Some("no PS_RDY seen")
+            } else if members.len() == 1 && query(last_entry) {
+                Some("no reply seen")
+            } else {
+                None
+            };
+            if members.len() == 1 && missing.is_none() {
+                continue;
+            }
+            let exchange = spans.len();
+            let count = members.len();
+            for (position, &index) in members.iter().enumerate() {
+                let place = match (position, count) {
+                    (_, 1) => LinkPlace::Only,
+                    (0, _) => LinkPlace::First,
+                    (p, n) if p + 1 == n => LinkPlace::Last,
+                    _ => LinkPlace::Middle,
+                };
+                let reply_to = position.checked_sub(1).map(|previous| {
+                    let previous = members[previous];
+                    (
+                        previous,
+                        entries[index].time_ms.saturating_sub(entries[previous].time_ms),
+                    )
+                });
+                links[index] = Some(Link {
+                    exchange,
+                    place,
+                    reply_to,
+                    missing: missing.filter(|_| position + 1 == count),
+                });
+            }
+            spans.push((members[0], members[count - 1]));
+        }
+        // The rows listed inside an exchange carry its bracket on.
+        for (exchange, (first, last)) in spans.into_iter().enumerate() {
+            for index in first + 1..last {
+                if links[index].is_none() && filter.keeps(&entries[index].value) {
+                    links[index] = Some(Link {
+                        exchange,
+                        place: LinkPlace::Through,
+                        reply_to: None,
+                        missing: None,
+                    });
+                }
+            }
+        }
+        Self { links }
+    }
+
+    /// The link of the message at `index` of the timeline, if it belongs to
+    /// an exchange or stands inside one.
+    pub fn link(&self, index: usize) -> Option<Link> {
+        self.links.get(index).copied().flatten()
+    }
+
+    /// What the message at `index` answers and what never came after it, as
+    /// a line of text: `+8 ms after Source_Capabilities; no PS_RDY seen`.
+    pub fn note(&self, t: &Timeline, index: usize) -> Option<String> {
+        let link = self.link(index)?;
+        let reply = link
+            .reply_to
+            .map(|(to, ms)| format!("+{ms} ms after {}", short_label(&t.pd_entries()[to].value)));
+        match (reply, link.missing) {
+            (Some(reply), Some(missing)) => Some(format!("{reply}; {missing}")),
+            (Some(reply), None) => Some(reply),
+            (None, Some(missing)) => Some(missing.to_owned()),
+            (None, None) => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -668,5 +824,79 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn timeline(events: &[(u32, Sop, &str)]) -> Timeline {
+        let events: Vec<PdEvent> = events
+            .iter()
+            .map(|&(ms, sop, wire)| PdEvent {
+                timestamp: DeviceTime::from_millis(ms),
+                sent_by_meter: false,
+                data: PdEventData::PdMessage {
+                    sop,
+                    wire_data: hex::decode(wire).unwrap().into(),
+                },
+            })
+            .collect();
+        let mut t = Timeline::default();
+        t.push_pd_events(&events, Instant::now());
+        t
+    }
+
+    #[test]
+    fn exchanges_link_their_messages_with_the_delay_of_each_reply() {
+        // Request, GoodCRC, Accept, a late PS_RDY; then a quick second round,
+        // and a Request nothing answered.
+        let t = timeline(&[
+            (10, Sop::Sop, "8210dc700323"),
+            (11, Sop::Sop, "4102"),
+            (12, Sop::Sop, "a305"),
+            (300, Sop::Sop, "a607"),
+            (301, Sop::Sop, "8210dc700323"),
+            (302, Sop::Sop, "a305"),
+            (311, Sop::Sop, "a607"),
+            (5000, Sop::Sop, "8210dc700323"),
+        ]);
+        let entries = t.pd_entries();
+        assert_eq!(direction(&entries[0].value), "SNK→SRC");
+        assert_eq!(direction(&entries[2].value), "SRC→SNK");
+        for good_crc in [false, true] {
+            let links = PdLinks::new(
+                &t,
+                EntryFilter {
+                    good_crc,
+                    diagnostics: false,
+                },
+            );
+            let place = |i| links.link(i).map(|link| link.place);
+            assert_eq!(place(0), Some(LinkPlace::First));
+            assert_eq!(links.link(2).unwrap().reply_to, Some((0, 2)));
+            assert_eq!(place(3), Some(LinkPlace::Last));
+            assert_eq!(links.link(3).unwrap().reply_to, Some((2, 288)));
+            assert_eq!(links.link(3).unwrap().exchange, links.link(0).unwrap().exchange);
+            // A hidden GoodCRC carries nothing; a listed one carries the bracket on.
+            assert_eq!(place(1), good_crc.then_some(LinkPlace::Through));
+            assert_ne!(links.link(4).unwrap().exchange, links.link(0).unwrap().exchange);
+            assert_eq!(
+                links.note(&t, 2).unwrap(),
+                format!("+2 ms after {}", short_label(&entries[0].value))
+            );
+            assert_eq!(place(7), Some(LinkPlace::Only));
+            assert_eq!(links.link(7).unwrap().missing, Some("no reply seen"));
+        }
+    }
+
+    #[test]
+    fn a_cable_query_links_to_its_answer() {
+        let t = timeline(&[
+            (128, Sop::SopPrime, "8f1001a000ff"),
+            (130, Sop::SopPrime, "8f5141a000ff3e16001800010000b602e90c41480800"),
+        ]);
+        let entries = t.pd_entries();
+        assert_eq!(direction(&entries[0].value), "→CBL");
+        assert_eq!(direction(&entries[1].value), "CBL→");
+        let links = PdLinks::new(&t, EntryFilter::default());
+        assert_eq!(links.link(0).unwrap().place, LinkPlace::First);
+        assert_eq!(links.link(1).unwrap().reply_to, Some((0, 2)));
     }
 }

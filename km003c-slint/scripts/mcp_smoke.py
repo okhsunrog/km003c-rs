@@ -152,7 +152,7 @@ def exercise(binary, output, backend="headless-software"):
                     for properties in (client.data("get_element_properties", elementHandle=row) for row in rows)
                     if properties.get("accessibleItemSelected")
                 }
-                assert selected == {"20.004 s SOP Reject"}, selected
+                assert selected == {"20.004 s SRC→SNK Reject +4 ms"}, selected
                 client.screenshot(window, output / "capture-packet.png")
                 client.click(root, "Back to the meter")
 

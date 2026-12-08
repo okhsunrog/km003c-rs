@@ -195,6 +195,21 @@ impl State {
             Some(Row::Pd(n)) => timeline.pd_index(n),
             _ => None,
         };
+        // The exchange of the selected packet, if it belongs to one.
+        let selected_exchange = selected_index
+            .and_then(|i| doc.links.link(i))
+            .filter(|link| link.place != LinkPlace::Through)
+            .map(|link| link.exchange);
+        ui.set_selected_exchange(selected_exchange.map_or(-1, |e| e as i32));
+        let in_selected_exchange = |group: &Group| {
+            selected_exchange.is_some_and(|exchange| {
+                group.items.iter().any(|item| {
+                    doc.links
+                        .link(item.first)
+                        .is_some_and(|link| link.exchange == exchange && link.place != LinkPlace::Through)
+                })
+            })
+        };
         ui.set_selected_row(
             self.selected
                 .and_then(|row| self.list.as_ref()?.position(row))
@@ -224,6 +239,7 @@ impl State {
                     right,
                     last_x: x(group.span[1]),
                     selected: selected_index.is_some_and(|i| group.items.iter().any(|item| item.first == i)),
+                    linked: in_selected_exchange(&group),
                     origin: PacketOrigin::of_group(timeline, &group),
                 });
                 self.marks.push(group);

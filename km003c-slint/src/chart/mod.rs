@@ -12,7 +12,8 @@ use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{Capture, CaptureMetadata};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{
-    EntryFilter, Group, Lane, PacketStairs, entry_text, heading, sender, short_label, trace_text,
+    EntryFilter, Group, Lane, LinkPlace, PacketStairs, PdLinks, direction, entry_text, heading, sender, short_label,
+    trace_text,
 };
 use km003c_lib::preferences::PlotScaleMode;
 use km003c_lib::time_view::{TimeView, ZoomFocus};
