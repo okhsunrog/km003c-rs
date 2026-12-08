@@ -299,6 +299,9 @@ impl Document {
     /// The sample at full resolution nearest to `time`, in seconds; `None`
     /// over a gap or without samples.
     pub(super) fn frame_near(&self, time: f64) -> Option<Frame> {
+        if self.levels.0.is_empty() {
+            return None;
+        }
         let span = self.levels.span(0);
         if span.len() == 0 {
             return None;

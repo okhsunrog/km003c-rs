@@ -629,6 +629,9 @@ mod tests {
 
     #[test]
     fn the_cursor_reads_the_nearest_sample() {
+        let empty = Document::new(Timeline::default(), EntryFilter::default());
+        assert!(empty.frame_near(1.).is_none(), "nothing held yet");
+        assert_eq!(empty.extents_in([0., 1.])[0], [f32::INFINITY, f32::NEG_INFINITY]);
         let doc = fixture();
         let frames = &doc.levels.0[0].frames;
         let sample = frames.iter().find(|f| !f.is_gap()).unwrap();
