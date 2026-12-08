@@ -137,8 +137,7 @@ While the tab uses the meter, the session does not connect to it. See
 - Keeping the preferences in the browser.
 - Selecting and exporting a part of the data, with formats shared with the
   CLI (to be designed).
-- Phone layout, still to do: the Android share sheet and the system file
-  picker, and checking the layout on more phones than the Pixel 8 Pro.
+- On Android: the share sheet and the system file picker.
 - Low priority: charge and energy on the chart.
 
 ## Desktop
@@ -322,7 +321,8 @@ rustup target add aarch64-linux-android
 cargo install --locked cargo-rapk
 
 export ANDROID_HOME="$HOME/Android/Sdk"
-export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/<version>"
+# NDK r30 or newer: the prebuilt Skia of skia-bindings 0.157 needs its libc++.
+export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/30.0.16248370"
 # Slint's Android backend compiles its Java helper with -source 8, which JDKs
 # after 21 reject.
 export JAVA_HOME=/usr/lib/jvm/java-21-openjdk
@@ -334,6 +334,10 @@ cargo rapk build --release --lib --no-default-features --features android
 
 adb install -r ../target/release/apk/km003c-slint.apk
 ```
+
+With an older NDK the APK builds but the app closes at once: logcat shows
+`dlopen failed: cannot locate symbol "_ZNSt6__ndk113__hash_memoryEPKvm"`,
+a libc++ function Skia was compiled against that NDK r28 and r29 lack.
 
 If `~/.cargo/config.toml` sets `build.build-dir`, prefix the build with
 `CARGO_BUILD_BUILD_DIR=$PWD/../target`; otherwise packaging fails with a bare
