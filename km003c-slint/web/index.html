@@ -3,11 +3,11 @@
 <meta charset="utf-8">
 <link rel="icon" href="km003c-logo.svg" type="image/svg+xml">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>KM003C · Capture viewer</title>
+<title>POWER-Z KM003C</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #15171b; color: #eee; font: 14px system-ui }
   #canvas { position: fixed; inset: 0; display: block; width: 100% !important; height: 100% !important; min-width: 0 !important; min-height: 0 !important; touch-action: none }
-  #sample { position: absolute; z-index: 1; right: 158px; top: 11px; cursor: pointer; background: #25282d; color: #e0e1e5; border: 1px solid #51545d; border-radius: 6px; padding: 7px }
+  #sample { position: fixed; z-index: 1; right: 12px; bottom: 12px; cursor: pointer; background: #25282d; color: #e0e1e5; border: 1px solid #51545d; border-radius: 6px; padding: 7px }
   #status:not(:empty) { position: fixed; left: 10px; bottom: 10px; padding: 7px; background: #25282d }
   @media (max-width: 520px) { #sample { display: none } }
 </style>
@@ -30,7 +30,7 @@
     if (renderer !== 'webgpu' && renderer !== 'webgl') throw new Error('Unknown renderer: ' + renderer);
     const adapter = renderer === 'webgpu' && await navigator.gpu?.requestAdapter().catch(() => null);
     const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
-    const { default: init, load_capture, sample_meter, open_share, set_share_server } =
+    const { default: init, load_capture, sample_meter, open_share, set_share_server, set_webusb } =
       await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
     try {
       await init();
@@ -38,6 +38,7 @@
       // Winit transfers control to the browser event loop using this exception.
       if (!String(error).includes('Using exceptions for control flow')) throw error;
     }
+    set_webusb(!!navigator.usb);
     // `?server=` points sharing at another service, such as a local one.
     const server = params.get('server');
     if (server) {
@@ -52,7 +53,7 @@
       open_share(share, time === undefined ? undefined : parseFloat(time));
     } else {
       // `?capture=name.km003c` opens a capture served next to the page.
-      const name = params.get('capture') ?? 'negotiation.km003c';
+      const name = params.get('capture') ?? 'phone-live.km003c';
       if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
       const example = await fetch('./' + name);
       if (!example.ok) throw new Error('Could not load ' + name);

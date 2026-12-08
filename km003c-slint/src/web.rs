@@ -1,6 +1,6 @@
 use std::cell::RefCell;
 
-use crate::{App, CAPACITY, Viewer, viewer};
+use crate::{App, CAPACITY, Chart, chart};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
@@ -65,7 +65,7 @@ impl FetchSharer {
     fn run<T: 'static>(
         app: &App,
         request: impl std::future::Future<Output = Result<T, String>> + 'static,
-        done: viewer::Done<T>,
+        done: chart::Done<T>,
     ) {
         let weak = app.as_weak();
         wasm_bindgen_futures::spawn_local(async move {
@@ -77,12 +77,12 @@ impl FetchSharer {
     }
 }
 
-impl viewer::Sharer for FetchSharer {
+impl chart::Sharer for FetchSharer {
     fn server(&self) -> String {
         SHARE_SERVER.with_borrow(|server| crate::share::host(server).to_string())
     }
 
-    fn info(&self, app: &App, done: viewer::Done<crate::share::Info>) {
+    fn info(&self, app: &App, done: chart::Done<crate::share::Info>) {
         let url = SHARE_SERVER.with_borrow(|server| format!("{server}/api/v1/info"));
         Self::run(
             app,
@@ -100,7 +100,7 @@ impl viewer::Sharer for FetchSharer {
         capture: Vec<u8>,
         terms_version: String,
         name: String,
-        done: viewer::Done<crate::share::Shared>,
+        done: chart::Done<crate::share::Shared>,
     ) {
         let url = SHARE_SERVER.with_borrow(|server| {
             format!(
@@ -119,15 +119,15 @@ impl viewer::Sharer for FetchSharer {
         );
     }
 
-    fn download(&self, app: &App, id: String, done: viewer::Done<Vec<u8>>) {
+    fn download(&self, app: &App, id: String, done: chart::Done<Vec<u8>>) {
         let url = SHARE_SERVER.with_borrow(|server| format!("{server}/api/v1/captures/{id}"));
         Self::run(app, request("GET", url, None), done);
     }
 }
 
 /// Save selected parts as browser downloads.
-fn install_downloads(state: &viewer::Shared) {
-    viewer::set_saver(state, |app, part| {
+fn install_downloads(state: &chart::Shared) {
+    chart::set_saver(state, |app, part| {
         let sink = std::io::Cursor::new(Vec::new());
         let written = km003c_lib::capture::CaptureWriter::new(sink, &part.metadata, false).and_then(|mut writer| {
             writer.write_capture(&part)?;
@@ -136,14 +136,14 @@ fn install_downloads(state: &viewer::Shared) {
         match written {
             Ok(sink) => download("km003c-part.km003c", &sink.into_inner()),
             Err(error) => app
-                .global::<Viewer>()
+                .global::<Chart>()
                 .set_status(format!("Could not save: {error}").into()),
         }
     });
 }
 
 thread_local! {
-    static APP: RefCell<Option<(App, viewer::Shared)>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<(App, chart::Shared)>> = const { RefCell::new(None) };
 }
 
 #[wasm_bindgen(start)]
@@ -151,7 +151,7 @@ pub fn start() -> Result<(), JsValue> {
     console_error_panic_hook::set_once();
     slint::BackendSelector::new()
         .require_wgpu_31(slint::wgpu_31::WGPUConfiguration::Automatic(
-            slint_realtime_plot::required_wgpu_settings(CAPACITY, viewer::SERIES.len()),
+            slint_realtime_plot::required_wgpu_settings(CAPACITY, chart::SERIES.len()),
         ))
         .select()
         .map_err(|e| e.to_string())?;
@@ -159,22 +159,22 @@ pub fn start() -> Result<(), JsValue> {
     app.set_pd_hide_good_crc(true);
     app.set_theme_index(2);
     app.set_gpu_charts_available(true);
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     ui.set_browser(true);
     ui.set_desktop(true);
-    let state = viewer::install(&app, None, &km003c_lib::Preferences::default().chart_series);
+    let state = chart::install(&app, None, &km003c_lib::Preferences::default().chart_series);
     install_downloads(&state);
-    viewer::set_sharer(&state, FetchSharer);
+    chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
     let weak = app.as_weak();
-    let viewer = state.clone();
+    let chart = state.clone();
     let mut cache = None;
     app.window()
         .set_rendering_notifier(move |phase, gpu| {
             if matches!(phase, slint::RenderingState::BeforeRendering)
                 && let Some(app) = weak.upgrade()
             {
-                viewer.borrow().render(&app, gpu, &mut cache);
+                chart.borrow().render(&app, gpu, &mut cache);
             }
         })
         .map_err(|e| format!("{e:?}"))?;
@@ -185,11 +185,29 @@ pub fn start() -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
     APP.with(|slot| {
-        let viewer = slot.borrow();
-        let (app, state) = viewer.as_ref().ok_or("Viewer is not ready")?;
-        viewer::load(app, state, name, bytes).map_err(Into::into)
+        let chart = slot.borrow();
+        let (app, state) = chart.as_ref().ok_or("Chart is not ready")?;
+        chart::load(app, state, name, bytes).map_err(Into::into)
     })
 }
+/// Tell the app whether the browser reaches USB devices (WebUSB); without
+/// it the app opens captures and shared links only, and says so.
+#[wasm_bindgen]
+pub fn set_webusb(available: bool) {
+    APP.with(|slot| {
+        if let Some((app, _)) = slot.borrow().as_ref() {
+            app.global::<Chart>().set_notice(if available {
+                "".into()
+            } else {
+                "Limited mode: this browser cannot reach USB devices (it has no WebUSB), so it opens captures \
+                 and shared links but cannot connect to a KM003C. Use Chrome, Edge or another Chromium-based \
+                 browser to connect to the meter."
+                    .into()
+            });
+        }
+    });
+}
+
 /// Use another sharing service, such as a local test server.
 #[wasm_bindgen]
 pub fn set_share_server(server: &str) {
@@ -202,9 +220,9 @@ pub fn set_share_server(server: &str) {
 #[wasm_bindgen]
 pub fn open_share(link: &str, time: Option<f64>) -> Result<(), JsValue> {
     APP.with(|slot| {
-        let viewer = slot.borrow();
-        let (app, state) = viewer.as_ref().ok_or("Viewer is not ready")?;
-        viewer::open_link(app, state, link, time);
+        let chart = slot.borrow();
+        let (app, state) = chart.as_ref().ok_or("Chart is not ready")?;
+        chart::open_link(app, state, link, time);
         Ok(())
     })
 }
@@ -212,11 +230,11 @@ pub fn open_share(link: &str, time: Option<f64>) -> Result<(), JsValue> {
 #[wasm_bindgen]
 pub fn stats() -> String {
     APP.with(|slot| {
-        let viewer = slot.borrow();
-        let Some((app, _)) = viewer.as_ref() else {
+        let chart = slot.borrow();
+        let Some((app, _)) = chart.as_ref() else {
             return String::new();
         };
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         format!(
             "{} marks={} packets={} selected={} panel={} texture={:?} ticks={:?}",
             ui.get_name(),

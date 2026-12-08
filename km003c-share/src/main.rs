@@ -9,7 +9,7 @@ use std::time::Duration;
 use chrono::{DateTime, NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand};
 use km003c_share::captures::{CaptureFilter, CaptureRecord, CaptureStore};
-use km003c_share::config::{DEFAULT_VIEWER_URL, ShareConfig};
+use km003c_share::config::{DEFAULT_WEB_APP_URL, ShareConfig};
 use km003c_share::id::CaptureId;
 use km003c_share::server::{AppState, router};
 use km003c_share::storage::Storage;
@@ -53,9 +53,9 @@ struct ServeArgs {
     /// `http://` and the listen address.
     #[arg(long, env = "KM003C_SHARE_BASE_URL")]
     base_url: Option<String>,
-    /// The web viewer that link pages send visitors to, with `?share=<id>`.
-    #[arg(long, env = "KM003C_SHARE_VIEWER_URL", default_value = DEFAULT_VIEWER_URL)]
-    viewer_url: String,
+    /// The web app that link pages send visitors to, with `?share=<id>`.
+    #[arg(long, env = "KM003C_SHARE_WEB_APP_URL", default_value = DEFAULT_WEB_APP_URL)]
+    web_app_url: String,
     /// Salt for the stored hashes of uploader addresses; keep it secret and
     /// keep it the same across restarts.
     #[arg(long, env = "KM003C_SHARE_IP_SALT", hide_env_values = true)]
@@ -97,7 +97,7 @@ impl ServeArgs {
             .clone()
             .unwrap_or_else(|| format!("http://{}", self.listen));
         ShareConfig {
-            viewer_url: self.viewer_url.clone(),
+            web_app_url: self.web_app_url.clone(),
             max_upload_bytes: self.max_upload_bytes,
             max_duration: Duration::from_secs(self.max_duration_secs),
             min_free_bytes: self.min_free_bytes,

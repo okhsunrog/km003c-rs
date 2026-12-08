@@ -1,4 +1,4 @@
-//! Slint monitor for desktop and Android, and a browser capture viewer.
+//! Slint monitor for desktop, Android and the browser.
 //!
 //! The device session from km003c-lib runs on a Tokio runtime. Its samples
 //! and PD events go into a [`km003c_lib::Timeline`] on the UI thread, the same
@@ -9,8 +9,8 @@
 
 slint::include_modules!();
 
+mod chart;
 mod share;
-mod viewer;
 #[cfg(target_arch = "wasm32")]
 mod web;
 

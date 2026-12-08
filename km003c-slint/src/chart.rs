@@ -20,7 +20,7 @@ use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, Sa
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
-use crate::{App, Axis, CAPACITY, DataColors, Packet, PacketMark, PacketOrigin, Tick, Viewer};
+use crate::{App, Axis, CAPACITY, Chart, DataColors, Packet, PacketMark, PacketOrigin, Tick};
 
 /// The series the chart can show, in the order of its chips.
 pub const SERIES: [Metric; 7] = [
@@ -361,6 +361,11 @@ impl Document {
 
     pub fn timeline_mut(&mut self) -> &mut Timeline {
         &mut self.timeline
+    }
+
+    /// The time of the newest sample, in seconds.
+    fn newest_sample(&self) -> Option<f64> {
+        Some(self.levels.0.first()?.frames.back()?.time)
     }
 
     /// The first and last time of anything held, in seconds.
@@ -839,7 +844,7 @@ pub trait Sharer {
     fn download(&self, app: &App, id: String, done: Done<Vec<u8>>);
 }
 
-/// The steps of the share dialog, as `Viewer.share-step` shows them.
+/// The steps of the share dialog, as `Chart.share-step` shows them.
 #[derive(Clone, Copy)]
 enum ShareStep {
     Closed = 0,
@@ -851,7 +856,7 @@ enum ShareStep {
 }
 
 fn show_share_step(app: &App, step: ShareStep, text: impl Into<SharedString>) {
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     ui.set_share_step(step as i32);
     ui.set_share_text(text.into());
 }
@@ -886,7 +891,10 @@ impl State {
         match self.view.history {
             Some(range) => range,
             None if self.showing_live() => {
-                let last = full.map_or(0., |f| f[1]);
+                // The newest sample, not the newest of anything: PD status
+                // keeps arriving while the measurements are paused, and the
+                // chart must hold still then.
+                let last = doc.newest_sample().or(full.map(|f| f[1])).unwrap_or(0.);
                 [last - window, last]
             }
             None => full.map_or([0., 1.], |[a, b]| [a, b.max(a + 0.002)]),
@@ -902,7 +910,7 @@ impl State {
         self.focus = None;
         self.selection = None;
         self.marks.clear();
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         ui.set_selected_row(-1);
         ui.set_grouped(false);
         ui.set_waveform(Default::default());
@@ -912,7 +920,7 @@ impl State {
     }
 
     fn refresh(&mut self, app: &App) {
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         ui.set_live(self.showing_live());
         ui.set_following(self.following());
         let Some(doc) = self.current().cloned() else {
@@ -1008,7 +1016,7 @@ impl State {
         let Some(time) = doc.row_time(row).map(|ms| doc.timeline.seconds(ms)) else {
             return;
         };
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         let [left, right] = self.range(&doc, f64::from(ui.get_time_window()));
         if !(left..=right).contains(&time) {
             let half = (right - left) / 2.;
@@ -1045,7 +1053,7 @@ impl State {
         let selected = Row::Pd(number(selected));
         self.group = grouped.then_some(span);
         drop(doc);
-        app.global::<Viewer>().set_grouped(grouped);
+        app.global::<Chart>().set_grouped(grouped);
         self.select(app, selected, true);
     }
 
@@ -1053,7 +1061,7 @@ impl State {
         let Some(list) = &self.list else { return };
         list.set_group(None);
         self.group = None;
-        app.global::<Viewer>().set_grouped(false);
+        app.global::<Chart>().set_grouped(false);
         if let Some(row) = self.selected {
             self.select(app, row, true);
         }
@@ -1063,7 +1071,7 @@ impl State {
         static ORIGIN: std::sync::OnceLock<km003c_lib::runtime::Instant> = std::sync::OnceLock::new();
         let Some(doc) = self.current().cloned() else { return };
         let doc = doc.borrow();
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         let window = f64::from(ui.get_time_window());
         if self.following() {
             // Keep following: the newest data stays at the right edge.
@@ -1095,7 +1103,7 @@ impl State {
     fn pan(&mut self, app: &App, fraction: f32) {
         let Some(doc) = self.current().cloned() else { return };
         let doc = doc.borrow();
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         let range = self.range(&doc, f64::from(ui.get_time_window()));
         let [first, last] = doc.full().unwrap_or([0., 1.]);
         self.view.pan(range, f64::from(fraction), first, last);
@@ -1132,7 +1140,7 @@ impl State {
 
     fn set_shown(&mut self, app: &App, shown: [bool; N]) {
         self.shown = shown;
-        app.global::<Viewer>()
+        app.global::<Chart>()
             .set_shown(ModelRc::new(VecModel::from(shown.to_vec())));
     }
 
@@ -1149,7 +1157,7 @@ impl State {
 
 /// Open a capture's bytes in place of what is shown.
 fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated: bool) {
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     ui.set_panel_open(false);
     ui.set_status(if truncated {
         "Recovered through the last complete capture block".into()
@@ -1201,7 +1209,7 @@ fn share_shown(app: &App, state: &Shared, selected: bool) {
         (true, None) => return,
         (false, _) => doc.capture.clone(),
     };
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     let name = match ui.get_name().as_str() {
         "" => "KM003C live".to_string(),
         name => name.trim_end_matches(".km003c").to_string(),
@@ -1281,7 +1289,7 @@ fn upload_pending(app: &App, state: &Shared) {
         name,
         Box::new(|app, shared| match shared {
             Ok(shared) => {
-                app.global::<Viewer>().set_share_link(shared.url.into());
+                app.global::<Chart>().set_share_link(shared.url.into());
                 show_share_step(
                     app,
                     ShareStep::Done,
@@ -1298,7 +1306,7 @@ fn upload_pending(app: &App, state: &Shared) {
 
 /// Open a shared capture from its link, and show `time` in it if given.
 pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     let Some(id) = crate::share::link_id(link) else {
         ui.set_status(format!("Not a link to a shared capture: {link}").into());
         return;
@@ -1321,7 +1329,7 @@ pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
                     }
                 }
                 Err(error) => app
-                    .global::<Viewer>()
+                    .global::<Chart>()
                     .set_status(format!("Could not open the shared capture: {error}").into()),
             }
         }),
@@ -1394,14 +1402,14 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
             other => other,
         };
         s.set_shown(app, SERIES.map(|metric| shown.iter().any(|&m| saved(m) == metric)));
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         ui.set_marks(ModelRc::from(s.models.marks.clone()));
         ui.set_ticks(ModelRc::from(s.models.ticks.clone()));
         ui.set_axes(ModelRc::from(s.models.axes.clone()));
         let doc = s.live.clone();
         s.show(app, doc);
     }
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     macro_rules! action {
         ($callback:ident, |$s:ident, $a:ident $(, $arg:ident)*| $body:block) => {{
             let state = state.clone();
@@ -1473,7 +1481,7 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
     });
     action!(on_select_range, |s, app, from, to| {
         if let Some(doc) = s.current().cloned() {
-            let range = s.range(&doc.borrow(), f64::from(app.global::<Viewer>().get_time_window()));
+            let range = s.range(&doc.borrow(), f64::from(app.global::<Chart>().get_time_window()));
             let at = |fraction: f32| range[0] + f64::from(fraction.clamp(0., 1.)) * (range[1] - range[0]);
             let (a, b) = (at(from.min(to)), at(from.max(to)));
             s.selection = (b - a > 0.0005).then_some([a, b]);
@@ -1491,7 +1499,7 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
     action!(on_save_range, |s, app| {
         if let (Some(range), Some(doc), Some(save)) = (s.selection, s.current(), s.save.clone()) {
             if doc.borrow().stored {
-                app.global::<Viewer>()
+                app.global::<Chart>()
                     .set_status("A recording stored on the meter holds measurements only: export it from Files".into());
             } else {
                 let part = doc.borrow().part(range);
@@ -1535,7 +1543,7 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
                 s.pending_share = None;
                 s.share_terms = None;
                 show_share_step(&app, ShareStep::Closed, "");
-                app.global::<Viewer>().set_share_link("".into());
+                app.global::<Chart>().set_share_link("".into());
             }
         });
     }
@@ -1550,7 +1558,7 @@ pub fn install(app: &App, live: Option<Timeline>, shown: &[Metric]) -> Shared {
     }
     action!(on_close, |s, app| {
         s.capture = None;
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         ui.set_name("".into());
         ui.set_status("".into());
         ui.set_panel_open(false);
@@ -1598,7 +1606,7 @@ pub fn install_files(
     runtime: &tokio::runtime::Handle,
 ) -> Opener {
     install_saver(state, recordings, runtime.clone());
-    let ui = app.global::<Viewer>();
+    let ui = app.global::<Chart>();
     ui.set_desktop(!cfg!(target_os = "android"));
     // File I/O and decoding run outside the event loop. Only the most recent
     // request may replace the displayed document.
@@ -1640,7 +1648,7 @@ pub fn install_files(
                 match result {
                     Ok((doc, truncated)) => open_capture(&app, &state, &name, doc, truncated),
                     Err(error) => app
-                        .global::<Viewer>()
+                        .global::<Chart>()
                         .set_status(format!("Could not open {name}: {error}").into()),
                 }
             })
@@ -1687,7 +1695,7 @@ fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio:
             let (Ok(Some(result)), Some(app)) = (task.await, weak.upgrade()) else {
                 return;
             };
-            app.global::<Viewer>()
+            app.global::<Chart>()
                 .set_status(result.unwrap_or_else(|error| format!("Could not save: {error}")).into());
             app.invoke_captures_refresh();
         })
@@ -1715,7 +1723,7 @@ struct Loaded {
 
 impl State {
     pub fn render(&self, app: &App, gpu: &slint::GraphicsAPI<'_>, cache: &mut Option<Waveform>) {
-        let ui = app.global::<Viewer>();
+        let ui = app.global::<Chart>();
         let Some(doc_rc) = self.current() else {
             if cache.take().is_some() {
                 ui.set_waveform(Default::default());

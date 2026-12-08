@@ -15,7 +15,7 @@ storage directory. Rows live in Postgres. Files live in a local directory
 
 All JSON. Errors are `{"error": "<message>", "code": "<code>"}` with
 `Cache-Control: no-store`. CORS allows any origin, without credentials, for
-`GET`, `HEAD`, `POST` and `DELETE`, so a viewer on another origin (GitHub
+`GET`, `HEAD`, `POST` and `DELETE`, so a web app on another origin (GitHub
 Pages) can fetch captures.
 
 A capture id is 13 characters from `a`–`z` and `2`–`7`: 64 random bits in
@@ -174,11 +174,11 @@ chat apps a preview, such as
 the meter and its firmware, the PD message and sample counts, the port
 partner from Discover Identity, the offered PDOs, and the capture's note.
 
-Browsers are sent on to the viewer at `{viewer_url}?share={id}` with
+Browsers are sent on to the web app at `{web_app_url}?share={id}` with
 `location.replace`. The script appends the link's fragment, so
 `https://pd.okhsunrog.dev/c/prmerocv5v7n5#t=21.0` opens
-`{viewer_url}?share=prmerocv5v7n5#t=21.0`. Without scripts, a meta refresh
-goes to the viewer without the fragment. If `viewer_url` already has a query,
+`{web_app_url}?share=prmerocv5v7n5#t=21.0`. Without scripts, a meta refresh
+goes to the web app without the fragment. If `web_app_url` already has a query,
 `&share=` is appended instead. An unknown id gives a 404 HTML page.
 
 ### `GET /api/v1/info`
@@ -195,19 +195,19 @@ The current terms and limits, for clients to check before uploading:
 
 `200 ok` when the database answers; `503` otherwise.
 
-## What the web viewer must do
+## What the web app must do
 
-The viewer is not part of this crate; the Slint web viewer
+The web app is not part of this crate; the Slint one
 (`km003c-slint/web`) does this, and the Slint app uploads with **Share…**.
-To open shared captures, a viewer must:
+To open shared captures, a web app must:
 
 1. Read `share` from its query string, opened as
-   `{viewer_url}?share=<id>` and possibly with a fragment.
+   `{web_app_url}?share=<id>` and possibly with a fragment.
 2. Check that the id matches `^[a-p][a-z2-7]{12}$`, and ignore the
    parameter otherwise.
 3. Fetch `GET https://pd.okhsunrog.dev/api/v1/captures/<id>` with
    `fetch(url, {mode: "cors", credentials: "omit"})`. The service's base
-   URL is a constant of the viewer build; the link carries only the id.
+   URL is a constant of the web app's build; the link carries only the id.
    The body is the `.km003c` file, which it opens like a local file
    (`Capture::read`). A `404` means the capture was deleted or never
    existed.
@@ -227,7 +227,7 @@ Every option is a flag and an environment variable. `--database-url` and
 | `--storage` | `KM003C_SHARE_STORAGE` | `data` | Directory of the capture files; created if missing |
 | `serve --listen` | `KM003C_SHARE_LISTEN` | `127.0.0.1:8080` | Address to listen on, such as the WireGuard address |
 | `serve --base-url` | `KM003C_SHARE_BASE_URL` | `http://<listen>` | Public address used in returned links, such as `https://pd.okhsunrog.dev` |
-| `serve --viewer-url` | `KM003C_SHARE_VIEWER_URL` | `https://okhsunrog.github.io/km003c-rs/` | Viewer that link pages send visitors to |
+| `serve --web-app-url` | `KM003C_SHARE_WEB_APP_URL` | `https://okhsunrog.github.io/km003c-rs/` | The web app that link pages and the service's address send visitors to |
 | `serve --ip-salt` | `KM003C_SHARE_IP_SALT` | — (required) | Secret salt for the stored uploader address hashes; keep it stable |
 | `serve --trusted-proxy` | `KM003C_SHARE_TRUSTED_PROXIES` | none | Proxy addresses whose `X-Forwarded-For` is believed (flag repeated, or comma separated in the variable) |
 | `serve --max-upload-bytes` | `KM003C_SHARE_MAX_UPLOAD_BYTES` | `10485760` (10 MiB) | Largest upload |
@@ -311,72 +311,40 @@ DATABASE_URL=postgres://postgres:km003c@127.0.0.1:54329/postgres cargo test -p k
 CI runs them in the `km003c-share with Postgres` job, with a `postgres:17`
 service container.
 
-## Deployment shape
+## Deployment
 
-The planned setup: the service runs on a home server and listens on its
-WireGuard address. nginx on a VPS terminates TLS for `pd.okhsunrog.dev` and
-proxies over WireGuard. The storage directory is a ZFS dataset with a quota
-(20–50 GB). Below, `10.8.0.2` is the home server's WireGuard address and
-`10.8.0.1` the VPS's.
+`pd.okhsunrog.dev` runs on the owner's home server (mira) and is deployed by
+the `km003c_share` role and `site-km003c-share.yml` of their Ansible
+repository. The shape, for anyone running their own:
 
-`/etc/km003c-share/env` (mode 0600):
-
-```sh
-DATABASE_URL=postgres://km003c_share:CHANGE_ME@127.0.0.1/km003c_share
-KM003C_SHARE_STORAGE=/tank/km003c-share
-KM003C_SHARE_LISTEN=10.8.0.2:8080
-KM003C_SHARE_BASE_URL=https://pd.okhsunrog.dev
-KM003C_SHARE_VIEWER_URL=https://okhsunrog.github.io/km003c-rs/
-KM003C_SHARE_TRUSTED_PROXIES=10.8.0.1
-KM003C_SHARE_IP_SALT=CHANGE_ME_TO_A_LONG_RANDOM_STRING
-KM003C_SHARE_MIN_FREE_BYTES=2147483648
-KM003C_SHARE_TERMS_VERSION=1
-```
-
-`/etc/systemd/system/km003c-share.service`:
-
-```ini
-[Unit]
-Description=km003c-share capture sharing service
-# The listen address exists only once WireGuard is up.
-After=network-online.target wg-quick@wg0.service postgresql.service
-Wants=network-online.target
-Requires=wg-quick@wg0.service
-
-[Service]
-Type=simple
-User=km003c-share
-Group=km003c-share
-EnvironmentFile=/etc/km003c-share/env
-ExecStart=/usr/local/bin/km003c-share serve
-Restart=on-failure
-RestartSec=5s
-NoNewPrivileges=true
-ProtectSystem=strict
-ProtectHome=true
-PrivateTmp=true
-PrivateDevices=true
-ReadWritePaths=/tank/km003c-share
-RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
-CapabilityBoundingSet=
-SystemCallFilter=@system-service
-
-[Install]
-WantedBy=multi-user.target
-```
-
-nginx on the VPS. The file route is cached at the proxy for a day, not for
-the year the response allows. That way a deleted capture stops being served
-by the VPS within a day; browsers that already have it keep it.
+- The service listens on the home server's WireGuard address
+  (`KM003C_SHARE_LISTEN=10.66.66.2:3033`) and trusts the VPS's address on
+  that tunnel as its proxy (`KM003C_SHARE_TRUSTED_PROXIES=10.66.66.1`).
+- Postgres runs on the same host, reached over its Unix socket with peer
+  authentication, so there is no password:
+  `DATABASE_URL=postgresql://km003c_share@localhost/km003c_share?host=/var/run/postgresql`,
+  the role and database named after the system user that runs the service.
+- The storage directory is a ZFS dataset with a `refquota` (snapshots then do
+  not eat into the free space the service checks), mounted at
+  `/var/lib/km003c-share`, with the files in its `files` subdirectory.
+- The systemd unit runs `km003c-share serve` with an `EnvironmentFile`, as
+  its own user, with `ProtectSystem=strict` and `ReadWritePaths` limited to
+  the files directory. It orders itself after the tunnel and Postgres with
+  `Wants=`, not `Requires=`: a restart of the tunnel must not stop it for
+  good.
+- On the VPS, HAProxy takes :443 and routes by SNI; nginx terminates TLS
+  behind it with the PROXY protocol, and passes the client address on as
+  `X-Forwarded-For $proxy_protocol_addr`. The capture file route is cached:
 
 ```nginx
 proxy_cache_path /var/cache/nginx/km003c-share levels=1:2
-                 keys_zone=km003c_share:10m max_size=2g inactive=7d use_temp_path=off;
+                 keys_zone=km003c_share:10m max_size=1g inactive=7d use_temp_path=off;
 
 server {
-    listen 443 ssl;
-    http2 on;
+    listen 8443 ssl http2 proxy_protocol;
     server_name pd.okhsunrog.dev;
+    set_real_ip_from 127.0.0.1;
+    real_ip_header proxy_protocol;
     # ssl_certificate …;
 
     # Slightly above --max-upload-bytes, so the service, not nginx, answers
@@ -385,27 +353,29 @@ server {
 
     proxy_set_header Host $host;
     # Replace, not append: the service takes the right-most untrusted address.
-    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_protocol_addr;
     proxy_set_header X-Forwarded-Proto $scheme;
 
-    # Capture files: immutable, cached at the proxy. DELETE passes through
-    # uncached (only GET and HEAD are cached).
-    location ~ ^/api/v1/captures/[a-z2-7]{13}$ {
-        proxy_pass http://10.8.0.2:8080;
+    # Capture files never change: cached, and served from the cache while the
+    # home server is unreachable. DELETE passes through uncached. The regex is
+    # quoted because of its braces.
+    location ~ "^/api/v1/captures/[a-z2-7]{13}$" {
+        proxy_pass http://10.66.66.2:3033;
         proxy_cache km003c_share;
         proxy_cache_key $uri;
         proxy_cache_methods GET HEAD;
-        # Use the times below for the proxy cache. The client still gets
-        # the service's Cache-Control (one year, immutable).
+        # The proxy keeps a file a day; browsers still get the service's
+        # one-year Cache-Control.
         proxy_ignore_headers Cache-Control Expires;
         proxy_cache_valid 200 1d;
         proxy_cache_valid 404 1m;
         proxy_cache_lock on;
+        proxy_cache_use_stale error timeout http_502 http_503 http_504;
         add_header X-Cache-Status $upstream_cache_status always;
     }
 
     location / {
-        proxy_pass http://10.8.0.2:8080;
+        proxy_pass http://10.66.66.2:3033;
     }
 }
 ```

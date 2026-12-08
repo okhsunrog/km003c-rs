@@ -45,10 +45,12 @@ export struct Tick { position: float, label: string }
 export struct Axis { labels: [string], series: int }
 
 // The chart screen, for live data from the meter or an opened capture.
-export global Viewer {
+export global Chart {
     // The opened capture's name; empty while showing the meter.
     in property <string> name;
     in property <string> status;
+    // What the platform cannot do, shown above the chart.
+    in property <string> notice;
     in property <bool> desktop;
     in property <bool> browser;
     // The meter's data is shown, and the view follows its newest samples.
@@ -149,7 +151,7 @@ component PlotInput inherits TouchArea {
             self.last-x = self.mouse-x + root.origin-x;
             self.start-x = self.last-x;
             self.dragged = false;
-            self.selecting = Viewer.selecting || e.modifiers.shift;
+            self.selecting = Chart.selecting || e.modifiers.shift;
         }
     }
     moved => {
@@ -158,9 +160,9 @@ component PlotInput inherits TouchArea {
             if abs(x - self.last-x) > 3px || self.dragged {
                 self.dragged = true;
                 if self.selecting {
-                    Viewer.select-range(self.start-x / max(1px, root.plot-width), x / max(1px, root.plot-width));
+                    Chart.select-range(self.start-x / max(1px, root.plot-width), x / max(1px, root.plot-width));
                 } else {
-                    Viewer.pan((self.last-x - x) / max(1px, root.plot-width));
+                    Chart.pan((self.last-x - x) / max(1px, root.plot-width));
                 }
                 self.last-x = x;
             }
@@ -171,10 +173,10 @@ component PlotInput inherits TouchArea {
     }
     scroll-event(e) => {
         if abs(e.delta-y) >= abs(e.delta-x) {
-            Viewer.zoom((root.origin-x + self.mouse-x) / max(1px, root.plot-width), (root.origin-y + self.mouse-y) / 1px, root.mark,
+            Chart.zoom((root.origin-x + self.mouse-x) / max(1px, root.plot-width), (root.origin-y + self.mouse-y) / 1px, root.mark,
                 Math.pow(1.0025, clamp(e.delta-y / 1px, -400, 400)));
         } else {
-            Viewer.pan(-e.delta-x / max(1px, root.plot-width));
+            Chart.pan(-e.delta-x / max(1px, root.plot-width));
         }
         return accept;
     }
@@ -192,14 +194,14 @@ component PacketRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: root.data.time + " " + root.data.sop + " " + root.data.label;
     accessible-item-selected: root.selected;
-    accessible-action-default => { Viewer.inspect(root.position); }
+    accessible-action-default => { Chart.inspect(root.position); }
     Rectangle {
         x: 0; y: 4px; width: 2px; height: 26px; background: PacketColors.accent(root.data.origin);
     }
     summary := FocusScope {
         x: 0; y: 0; width: parent.width - 32px; height: 34px;
         key-pressed(e) => {
-            if e.text == Key.Return || e.text == " " { Viewer.inspect(root.position); return accept; }
+            if e.text == Key.Return || e.text == " " { Chart.inspect(root.position); return accept; }
             return reject;
         }
         HorizontalLayout {
@@ -212,13 +214,13 @@ component PacketRow inherits Rectangle {
             }
         }
         if self.has-focus: Rectangle { border-width: 1px; border-color: MaterialPalette.primary; border-radius: 4px; }
-        hit := TouchArea { clicked => { summary.focus(); Viewer.inspect(root.position); } }
+        hit := TouchArea { clicked => { summary.focus(); Chart.inspect(root.position); } }
     }
     IconButton {
         x: parent.width - self.width; y: 1px; width: 32px; height: 32px; inline: true;
         icon: root.data.detail == "" ? Icons.chevron_forward : Icons.arrow_drop_down;
         tooltip: root.data.detail == "" ? "Expand packet details" : "Collapse packet details";
-        clicked => { Viewer.toggle-detail(root.position); }
+        clicked => { Chart.toggle-detail(root.position); }
     }
     detail := Text {
         visible: root.data.detail != "";
@@ -252,13 +254,13 @@ component SeriesChip inherits Rectangle {
     }
 }
 
-export component ViewerPage inherits FocusScope {
+export component ChartPage inherits FocusScope {
     in property <bool> gpu-available: true;
     property <length> axis-width: 45px;
     init => { root.focus(); }
     capture-key-pressed(e) => {
-        if e.text == Key.Escape && Viewer.selected-row >= 0 {
-            Viewer.clear-selection();
+        if e.text == Key.Escape && Chart.selected-row >= 0 {
+            Chart.clear-selection();
             return accept;
         }
         return reject;
@@ -267,10 +269,10 @@ export component ViewerPage inherits FocusScope {
     VerticalLayout {
         padding: 10px;
         spacing: 4px;
-        if Viewer.name != "": HorizontalLayout {
+        if Chart.name != "": HorizontalLayout {
             spacing: 4px;
             Text {
-                text: Viewer.name;
+                text: Chart.name;
                 font-size: 17px;
                 font-weight: 600;
                 overflow: elide;
@@ -279,12 +281,24 @@ export component ViewerPage inherits FocusScope {
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
             }
-            TextButton { text: "Share…"; clicked => { Viewer.share-all(); } }
-            if Viewer.browser: TextButton { text: "Open capture…"; clicked => { Viewer.open(); } }
-            if !Viewer.browser: TextButton { text: "Back to the meter"; clicked => { Viewer.close(); } }
+            TextButton { text: "Share…"; clicked => { Chart.share-all(); } }
+            if Chart.browser: TextButton { text: "Open capture…"; clicked => { Chart.open(); } }
+            if !Chart.browser: TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
         }
-        if Viewer.status != "": Text {
-            text: Viewer.status;
+        if Chart.notice != "": Rectangle {
+            background: MaterialPalette.secondary_container;
+            border-radius: 8px;
+            height: notice.preferred-height + 16px;
+            notice := Text {
+                x: 12px; width: parent.width - 24px;
+                text: Chart.notice;
+                wrap: word-wrap;
+                color: MaterialPalette.on_secondary_container;
+                vertical-alignment: center;
+            }
+        }
+        if Chart.status != "": Text {
+            text: Chart.status;
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
@@ -295,89 +309,89 @@ export component ViewerPage inherits FocusScope {
             for label[index] in ["VBUS", "|IBUS|", "Power", "CC1", "CC2", "D+", "D−"]: SeriesChip {
                 text: label;
                 accent: DataColors.series[index];
-                checked: Viewer.shown[index];
-                clicked => { Viewer.toggle-series(index); }
+                checked: Chart.shown[index];
+                clicked => { Chart.toggle-series(index); }
             }
             FilterChip {
                 text: "Select";
                 tooltip: "Drag on the chart to select a range to zoom to or save; Shift-drag works too";
-                checked <=> Viewer.selecting;
+                checked <=> Chart.selecting;
             }
             FilterChip {
                 text: "Guides";
                 tooltip: "Keep a time guide visible for every packet label on the plot";
-                checked <=> Viewer.show-packet-guides;
+                checked <=> Chart.show-packet-guides;
             }
             Rectangle { horizontal-stretch: 1; }
-            FilterChip { text: "PD packets"; checked <=> Viewer.panel-open; }
-            if Viewer.live && !Viewer.following: TextButton {
+            FilterChip { text: "PD packets"; checked <=> Chart.panel-open; }
+            if Chart.live && !Chart.following: TextButton {
                 text: "Live";
-                clicked => { Viewer.follow(); }
+                clicked => { Chart.follow(); }
             }
-            TextButton { text: "Fit"; clicked => { Viewer.fit(); } }
+            TextButton { text: "Fit"; clicked => { Chart.fit(); } }
         }
-        if Viewer.selection-text != "": HorizontalLayout {
+        if Chart.selection-text != "": HorizontalLayout {
             spacing: 4px;
             Text {
-                text: Viewer.selection-text;
+                text: Chart.selection-text;
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
                 horizontal-stretch: 1;
                 overflow: elide;
                 min-width: 0px;
             }
-            TextButton { text: "Zoom"; clicked => { Viewer.zoom-range(); } }
-            TextButton { text: "Save…"; clicked => { Viewer.save-range(); } }
-            TextButton { text: "Share…"; clicked => { Viewer.share-range(); } }
+            TextButton { text: "Zoom"; clicked => { Chart.zoom-range(); } }
+            TextButton { text: "Save…"; clicked => { Chart.save-range(); } }
+            TextButton { text: "Share…"; clicked => { Chart.share-range(); } }
             IconButton {
                 icon: Icons.close; tooltip: "Clear the selection";
-                clicked => { Viewer.clear-range(); }
+                clicked => { Chart.clear-range(); }
             }
         }
         stage := Rectangle {
             vertical-stretch: 1;
             min-height: 56px;
-            private property <bool> side: Viewer.panel-open && root.width >= 800px;
+            private property <bool> side: Chart.panel-open && root.width >= 800px;
             private property <length> panel-width: clamp(self.width * 0.34, 320px, 480px);
             private property <length> dock-height: self.height * 0.45;
             graph := Rectangle {
                 x: 0; y: 0;
                 width: parent.side ? parent.width - parent.panel-width - 8px : parent.width;
-                height: Viewer.panel-open && !parent.side ? parent.height - parent.dock-height - 4px : parent.height;
+                height: Chart.panel-open && !parent.side ? parent.height - parent.dock-height - 4px : parent.height;
                 plot := Rectangle {
                     x: root.axis-width; y: 9px;
-                    width: max(1px, parent.width - root.axis-width * (1 + max(1, Viewer.axes.length - 1)));
+                    width: max(1px, parent.width - root.axis-width * (1 + max(1, Chart.axes.length - 1)));
                     height: max(1px, parent.height - 35px);
                     clip: true;
                     background: MaterialPalette.surface_container_lowest;
-                    changed width => { Viewer.resize(self.width / 1px, self.height / 1px); }
-                    changed height => { Viewer.resize(self.width / 1px, self.height / 1px); }
-                    init => { Viewer.resize(self.width / 1px, self.height / 1px); }
-                    property <int> size-request: Viewer.size-request;
-                    changed size-request => { Viewer.resize(self.width / 1px, self.height / 1px); }
+                    changed width => { Chart.resize(self.width / 1px, self.height / 1px); }
+                    changed height => { Chart.resize(self.width / 1px, self.height / 1px); }
+                    init => { Chart.resize(self.width / 1px, self.height / 1px); }
+                    property <int> size-request: Chart.size-request;
+                    changed size-request => { Chart.resize(self.width / 1px, self.height / 1px); }
                     for i in 5: Rectangle {
                         y: i * (parent.height - 1px) / 4; height: 1px;
                         background: MaterialPalette.outline_variant;
                     }
-                    for tick in Viewer.ticks: Rectangle {
+                    for tick in Chart.ticks: Rectangle {
                         x: tick.position * (parent.width - 1px); width: 1px;
                         background: MaterialPalette.outline_variant;
                     }
-                    if Viewer.selection-text != "": Rectangle {
-                        x: clamp(Viewer.selection-left, 0, 1) * parent.width;
-                        width: max(1px, (clamp(Viewer.selection-right, 0, 1) - clamp(Viewer.selection-left, 0, 1)) * parent.width);
+                    if Chart.selection-text != "": Rectangle {
+                        x: clamp(Chart.selection-left, 0, 1) * parent.width;
+                        width: max(1px, (clamp(Chart.selection-right, 0, 1) - clamp(Chart.selection-left, 0, 1)) * parent.width);
                         background: MaterialPalette.primary.transparentize(0.85);
                         border-width: 1px;
                         border-color: MaterialPalette.primary.transparentize(0.4);
                     }
-                    Image { source: Viewer.waveform; image-fit: fill; width: parent.width; height: parent.height; }
+                    Image { source: Chart.waveform; image-fit: fill; width: parent.width; height: parent.height; }
                     // A frame keeps the plot apart from the page in the light theme.
                     Rectangle {
                         border-width: 1px;
                         border-color: MaterialPalette.outline_variant;
                     }
-                    if Viewer.cursor >= 0 && Viewer.cursor <= 1: Rectangle {
-                        x: Viewer.cursor * parent.width; width: 1px;
+                    if Chart.cursor >= 0 && Chart.cursor <= 1: Rectangle {
+                        x: Chart.cursor * parent.width; width: 1px;
                         background: MaterialPalette.primary;
                     }
                     if !root.gpu-available: Text {
@@ -390,7 +404,7 @@ export component ViewerPage inherits FocusScope {
                         property <bool> pinching;
                         started => { self.previous-scale = 1; self.pinching = true; }
                         updated => {
-                            Viewer.zoom(self.center.x / max(1px, plot.width), self.center.y / 1px, -1, self.scale / max(0.001, self.previous-scale));
+                            Chart.zoom(self.center.x / max(1px, plot.width), self.center.y / 1px, -1, self.scale / max(0.001, self.previous-scale));
                             self.previous-scale = self.scale;
                         }
                         ended => { self.pinching = false; }
@@ -398,15 +412,15 @@ export component ViewerPage inherits FocusScope {
                             plot-width: plot.width; pinching: pinch.pinching;
                             tapped => {
                                 root.focus();
-                                if Viewer.selected-row >= 0 { Viewer.clear-selection(); }
+                                if Chart.selected-row >= 0 { Chart.clear-selection(); }
                             }
                         }
-                        for m[index] in Viewer.marks: Rectangle {
+                        for m[index] in Chart.marks: Rectangle {
                             x: m.left * 1px;
                             y: 3px + m.row * 22px;
                             width: max(0px, (m.right - m.left) * 1px);
                             height: 20px;
-                            if Viewer.show-packet-guides || input.has-hover: Rectangle {
+                            if Chart.show-packet-guides || input.has-hover: Rectangle {
                                 x: chip.x; y: chip.y + chip.height;
                                 width: 1px;
                                 height: max(0px, plot.height - parent.y - self.y);
@@ -432,7 +446,7 @@ export component ViewerPage inherits FocusScope {
                                 background: @linear-gradient(90deg, self.fill.mix(self.accent, 0.72) 0%, self.fill 78%);
                                 accessible-role: button;
                                 accessible-label: m.caption;
-                                accessible-action-default => { Viewer.pick(index); }
+                                accessible-action-default => { Chart.pick(index); }
                                 Rectangle {
                                     x: 0; y: 0; width: min(2px, parent.width); height: parent.height;
                                     background: chip.accent;
@@ -449,13 +463,13 @@ export component ViewerPage inherits FocusScope {
                                 input := PlotInput {
                                     origin-x: (m.left * 1px) + chip.x; origin-y: (5 + m.row * 22) * 1px;
                                     plot-width: plot.width; mark: index; pinching: pinch.pinching;
-                                    tapped => { root.focus(); Viewer.pick(index); }
+                                    tapped => { root.focus(); Chart.pick(index); }
                                 }
                             }
                         }
                     }
                 }
-                for axis[a] in Viewer.axes: Rectangle {
+                for axis[a] in Chart.axes: Rectangle {
                     x: a == 0 ? 0px : plot.x + plot.width + (a - 1) * root.axis-width;
                     y: 0px;
                     width: root.axis-width;
@@ -470,14 +484,14 @@ export component ViewerPage inherits FocusScope {
                         overflow: elide;
                     }
                 }
-                for tick in Viewer.ticks: Text {
+                for tick in Chart.ticks: Text {
                     x: plot.x + tick.position * plot.width - self.width / 2;
                     y: plot.y + plot.height + 3px;
                     text: tick.label;
                     color: MaterialPalette.on_surface_variant; font-size: 11px;
                 }
             }
-            if Viewer.panel-open: Rectangle {
+            if Chart.panel-open: Rectangle {
                 x: stage.side ? graph.width + 8px : 0px;
                 y: stage.side ? 0px : graph.height + 4px;
                 width: stage.side ? stage.panel-width : stage.width;
@@ -490,21 +504,21 @@ export component ViewerPage inherits FocusScope {
                         padding-left: 8px;
                         height: 36px;
                         Text {
-                            text: (Viewer.grouped ? "Packet group" : "PD packets") + " · " + Viewer.packets.length;
+                            text: (Chart.grouped ? "Packet group" : "PD packets") + " · " + Chart.packets.length;
                             color: MaterialPalette.on_surface; font-weight: 600;
                             horizontal-stretch: 1; vertical-alignment: center;
                         }
                         IconButton {
                             icon: Icons.close; tooltip: "Close packet list";
-                            clicked => { root.focus(); Viewer.panel-open = false; }
+                            clicked => { root.focus(); Chart.panel-open = false; }
                         }
                     }
-                    if Viewer.grouped: HorizontalLayout {
+                    if Chart.grouped: HorizontalLayout {
                         height: 34px; alignment: start;
-                        TextButton { text: "All packets"; clicked => { Viewer.all-packets(); } }
-                        TextButton { text: "Zoom to group"; clicked => { Viewer.fit-group(); } }
+                        TextButton { text: "All packets"; clicked => { Chart.all-packets(); } }
+                        TextButton { text: "Zoom to group"; clicked => { Chart.fit-group(); } }
                     }
-                    if Viewer.packets.length == 0: Text {
+                    if Chart.packets.length == 0: Text {
                         text: "No PD packets to display"; color: MaterialPalette.on_surface_variant;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
@@ -517,27 +531,27 @@ export component ViewerPage inherits FocusScope {
                         changed content-height => { if self.follow { self.content-y = self.end-y; } }
                         vertical-stretch: 1;
                         horizontal-scrollbar-policy: always-off;
-                        private property <int> reveal-request: Viewer.reveal-request;
-                        changed reveal-request => { self.ensure-row-visible(Viewer.selected-row, ScrollBehavior.instant); }
-                        init => { self.ensure-row-visible(Viewer.selected-row, ScrollBehavior.instant); }
-                        for packet[row] in Viewer.packets: PacketRow {
+                        private property <int> reveal-request: Chart.reveal-request;
+                        changed reveal-request => { self.ensure-row-visible(Chart.selected-row, ScrollBehavior.instant); }
+                        init => { self.ensure-row-visible(Chart.selected-row, ScrollBehavior.instant); }
+                        for packet[row] in Chart.packets: PacketRow {
                             data: packet;
                             position: row;
-                            selected: row == Viewer.selected-row;
+                            selected: row == Chart.selected-row;
                         }
                     }
                 }
             }
         }
     }
-    if Viewer.share-step > 0: Dialog {
-        title: Viewer.share-step == 4 ? "Shared" : Viewer.share-step == 5 ? "Not shared" : "Share by link";
+    if Chart.share-step > 0: Dialog {
+        title: Chart.share-step == 4 ? "Shared" : Chart.share-step == 5 ? "Not shared" : "Share by link";
         Text {
-            text: Viewer.share-text;
+            text: Chart.share-text;
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
-        if Viewer.share-step == 4: HorizontalLayout {
+        if Chart.share-step == 4: HorizontalLayout {
             spacing: 8px;
             Rectangle {
                 height: 40px;
@@ -545,7 +559,7 @@ export component ViewerPage inherits FocusScope {
                 background: MaterialPalette.surface_container_highest;
                 link := TextInput {
                     x: 10px; width: parent.width - 20px;
-                    text: Viewer.share-link;
+                    text: Chart.share-link;
                     read-only: true;
                     single-line: true;
                     vertical-alignment: center;
@@ -561,16 +575,16 @@ export component ViewerPage inherits FocusScope {
             alignment: end;
             spacing: 8px;
             TextButton {
-                text: Viewer.share-step == 2 || Viewer.share-step == 1 ? "Cancel" : "Close";
-                clicked => { Viewer.share-close(); }
+                text: Chart.share-step == 2 || Chart.share-step == 1 ? "Cancel" : "Close";
+                clicked => { Chart.share-close(); }
             }
-            if Viewer.share-step == 2: FilledButton {
+            if Chart.share-step == 2: FilledButton {
                 text: "Upload";
-                clicked => { Viewer.share-confirm(); }
+                clicked => { Chart.share-confirm(); }
             }
         }
     }
-    if Viewer.link-dialog: Dialog {
+    if Chart.link-dialog: Dialog {
         title: "Open a shared capture";
         Text {
             text: "Paste a link to a shared capture, such as https://pd.okhsunrog.dev/c/…";
@@ -587,16 +601,16 @@ export component ViewerPage inherits FocusScope {
                 vertical-alignment: center;
                 color: MaterialPalette.on_surface;
                 init => { self.focus(); }
-                accepted => { Viewer.link-dialog = false; Viewer.open-link(self.text); }
+                accepted => { Chart.link-dialog = false; Chart.open-link(self.text); }
             }
         }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;
-            TextButton { text: "Cancel"; clicked => { Viewer.link-dialog = false; } }
+            TextButton { text: "Cancel"; clicked => { Chart.link-dialog = false; } }
             FilledButton {
                 text: "Open";
-                clicked => { Viewer.link-dialog = false; Viewer.open-link(pasted.text); }
+                clicked => { Chart.link-dialog = false; Chart.open-link(pasted.text); }
             }
         }
     }

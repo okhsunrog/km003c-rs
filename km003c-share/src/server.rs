@@ -62,6 +62,7 @@ pub fn router(state: AppState) -> Router {
     let body_limit = state.config.max_upload_bytes;
     let timeout = state.config.request_timeout;
     Router::new()
+        .route("/", get(home))
         .route("/healthz", get(health))
         .route("/api/v1/info", get(info))
         .route("/api/v1/captures", axum::routing::post(upload))
@@ -74,6 +75,11 @@ pub fn router(state: AppState) -> Router {
         .layer(cors)
         .layer(TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, timeout))
         .layer(TraceLayer::new_for_http())
+}
+
+/// The service has no pages of its own: its address leads to the web app.
+async fn home(State(state): State<AppState>) -> axum::response::Redirect {
+    axum::response::Redirect::temporary(&state.config.web_app_url)
 }
 
 /// An error answer: `{"error": "...", "code": "..."}`.
@@ -542,7 +548,7 @@ async fn link_page(State(state): State<AppState>, Path(id): Path<String>) -> Res
         title: &title,
         description: &description,
         page_url: &config.page_url(id.as_str()),
-        viewer_link: &config.viewer_link(id.as_str()),
+        web_app_link: &config.web_app_link(id.as_str()),
     }
     .render();
     touch(&state, id);

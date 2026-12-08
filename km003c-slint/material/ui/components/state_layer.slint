@@ -139,6 +139,12 @@ export component FocusTouchArea inherits TouchArea {
             ToolTips.text = "";
         }
     }
+    // A button can change its tooltip while it is shown, as a toggle does.
+    changed tooltip => {
+        if root.tooltip_shown {
+            ToolTips.text = root.tooltip;
+        }
+    }
 }
 
 export component StateLayerArea inherits FocusTouchArea {

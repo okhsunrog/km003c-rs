@@ -12,8 +12,12 @@ export component Elevation {
 
     property <bool> dark: Palette.color_scheme == ColorScheme.dark;
 
+    // A drop shadow is cast by an element's own background only, not its
+    // children's, so the outer layer needs the fill too or its shadow is
+    // never drawn.
     outer_shadow := Rectangle {
         border_radius: root.border_radius;
+        background: root.background;
 
         inner_shadow := Rectangle {
             border_radius: root.border_radius;

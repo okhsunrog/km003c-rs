@@ -32,7 +32,7 @@ pub struct Info {
 /// A capture the service took.
 #[derive(Debug, Clone, Deserialize)]
 pub struct Shared {
-    /// The link to give out: a page that opens the web viewer on the capture.
+    /// The link to give out: a page that opens the web app on the capture.
     pub url: String,
     /// Deletes the capture again; only its owner has it.
     pub delete_token: String,
@@ -64,7 +64,7 @@ pub fn valid_id(id: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || (b'2'..=b'7').contains(b))
 }
 
-/// The capture id in a link, as given out (`…/c/<id>`), as the viewer opens
+/// The capture id in a link, as given out (`…/c/<id>`), as the web app opens
 /// it (`…?share=<id>`), or bare.
 pub fn link_id(link: &str) -> Option<String> {
     let link = link.trim();
@@ -158,7 +158,7 @@ impl HttpSharer {
         &self,
         app: &crate::App,
         request: impl FnOnce(&str) -> Result<T, String> + Send + 'static,
-        done: crate::viewer::Done<T>,
+        done: crate::chart::Done<T>,
     ) {
         use slint::ComponentHandle as _;
         let server = self.server.clone();
@@ -175,12 +175,12 @@ impl HttpSharer {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-impl crate::viewer::Sharer for HttpSharer {
+impl crate::chart::Sharer for HttpSharer {
     fn server(&self) -> String {
         host(&self.server).to_string()
     }
 
-    fn info(&self, app: &crate::App, done: crate::viewer::Done<Info>) {
+    fn info(&self, app: &crate::App, done: crate::chart::Done<Info>) {
         self.run(app, info, done);
     }
 
@@ -190,12 +190,12 @@ impl crate::viewer::Sharer for HttpSharer {
         capture: Vec<u8>,
         terms_version: String,
         name: String,
-        done: crate::viewer::Done<Shared>,
+        done: crate::chart::Done<Shared>,
     ) {
         self.run(app, move |server| upload(server, &capture, &terms_version, &name), done);
     }
 
-    fn download(&self, app: &crate::App, id: String, done: crate::viewer::Done<Vec<u8>>) {
+    fn download(&self, app: &crate::App, id: String, done: crate::chart::Done<Vec<u8>>) {
         self.run(app, move |server| download(server, &id), done);
     }
 }

@@ -18,7 +18,7 @@ env:
 
 jobs:
   build:
-    name: Build browser monitor
+    name: Build the web app
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -31,30 +31,30 @@ jobs:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         with:
-          key: wasm-egui-pages
+          key: wasm-slint-pages
       - name: Configure GitHub Pages
         id: pages
         uses: actions/configure-pages@v6
       - name: Read the wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
         run: echo "version=$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
-      # Prebuilt release binaries instead of `cargo install`, which took
+      # A prebuilt release binary instead of `cargo install`, which took
       # about 5 minutes whenever the cache missed.
-      - name: Install Trunk and wasm-bindgen matching Cargo.lock
+      - name: Install wasm-bindgen matching Cargo.lock
         uses: taiki-e/install-action@v2
         with:
-          tool: trunk@0.21.14,wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      # The Slint app with its WebGPU and WebGL 2 modules; the page picks one.
+      # Its paths are relative, so it works under the Pages base path.
       - name: Build static site
-        env:
-          PAGES_BASE_PATH: ${{ steps.pages.outputs.base_path }}
-        run: trunk build --release --public-url "${PAGES_BASE_PATH}/"
+        run: python3 km003c-slint/web/build.py
       - name: Upload static site
         uses: actions/upload-pages-artifact@v5
         with:
-          path: dist
+          path: target/web
 
   deploy:
-    name: Publish browser monitor
+    name: Publish the web app
     if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest

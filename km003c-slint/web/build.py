@@ -1,4 +1,4 @@
-"""Build the two WASM modules and assemble the local capture viewer."""
+"""Build the Slint web app: its two WASM modules and the page that picks one."""
 import json
 from pathlib import Path
 from shutil import copyfile
@@ -22,5 +22,8 @@ for renderer in ("compute", "webgl"):
     )
 copyfile(project / "web/index.html", site / "index.html")
 copyfile(project.parent / "assets/km003c-logo.svg", site / "km003c-logo.svg")
+# The example opened when the page has no capture of its own to show: a
+# phone negotiating with a charger, recorded from a real meter.
+copyfile(project.parent / "km003c-share/tests/fixtures/phone-live.km003c", site / "phone-live.km003c")
 copyfile(project.parent / "km003c-egui/tests/fixtures/negotiation.km003c", site / "negotiation.km003c")
 print(site)

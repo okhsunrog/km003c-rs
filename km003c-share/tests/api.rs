@@ -67,7 +67,7 @@ impl TestApp {
 
         let mut config = ShareConfig::new(BASE_URL, SALT);
         config.min_free_bytes = 0;
-        config.viewer_url = "https://viewer.example/".into();
+        config.web_app_url = "https://app.example/".into();
         configure(&mut config);
         let peer: SocketAddr = "127.0.0.1:40000".parse().unwrap();
         let router = router(AppState::new(store.clone(), config)).layer(MockConnectInfo(peer));
@@ -216,7 +216,7 @@ async fn upload_view_and_delete() {
         html.contains(r#"<meta property="og:title" content="phone-live · 22 s · 16× Request, 2× Not_Supported">"#),
         "{html}"
     );
-    assert!(html.contains(&format!("https://viewer.example/?share={}", uploaded.id)));
+    assert!(html.contains(&format!("https://app.example/?share={}", uploaded.id)));
     assert!(html.contains("location.hash"));
 
     // Deleting needs the right token.
@@ -418,6 +418,10 @@ async fn unknown_captures_and_routes() {
         assert_eq!(headers[header::CACHE_CONTROL], "no-store", "{path}");
     }
     assert_eq!(app.get("/healthz").await.0, StatusCode::OK);
+    // The service's own address leads to the web app.
+    let (status, headers, _) = app.get("/").await;
+    assert_eq!(status, StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(headers[header::LOCATION], "https://app.example/");
     let (status, _, body) = app.get("/api/v1/info").await;
     assert_eq!(status, StatusCode::OK);
     let info: serde_json::Value = serde_json::from_slice(&body).unwrap();

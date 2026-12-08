@@ -15,7 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   origins; a JSON summary of the PD traffic (message counts, revisions,
   Discover Identity, source capabilities) that never includes the meter's
   serial number or UUID; deletion with a per-upload token; and `/c/{id}`
-  link pages with Open Graph previews that send browsers on to the viewer.
+  link pages with Open Graph previews that send browsers on to the web app.
   Postgres keeps the rows, a local directory the files, stored once per
   content. `km003c-share admin` lists, searches, deletes and re-analyzes
   captures.
@@ -211,7 +211,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (the Android branch, which leaves the desktop backends unchanged).
   `cargo run -p km003c-slint` starts it; CI tests, lints and documents the
   Slint crates in their own job.
-- The Slint web viewer draws with WebGPU only in Chromium browsers and with
+- The Slint web app draws with WebGPU only in Chromium browsers and with
   WebGL 2 elsewhere: Firefox's WebGPU shows half-drawn frames or, with
   readback, draws slowly. `?renderer=webgpu` or `?renderer=webgl` overrides
   the choice, `?capture=name.km003c` opens a capture served next to the page,
@@ -243,12 +243,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Slint app shares a selected range or an opened capture by link through
   `km003c-share` (Share…), after showing what is uploaded and the service's
   terms, and opens shared links from View, the command line, or the web
-  viewer's `?share=<id>` with `#t=` for a moment in it.
+  web app's `?share=<id>` with `#t=` for a moment in it.
 - The Slint app pauses and resumes the measurements from its top bar, keeping
   a running recording's file. Its tooltips draw above every panel in the
   theme's colours, the chart's background and frame come from the palette,
   the Y axes follow a theme change, and packet labels keep the pointer's
   hover and take clicks while the meter's data streams in.
+- GitHub Pages publishes the Slint web app instead of the egui one. It opens
+  a capture recorded from a real meter to start with, and in browsers without
+  WebUSB it says it runs in a limited mode, opening captures and shared links
+  only. Streaming from the meter in the browser is not there yet.
+- `km003c-share` sends its own address to the web app, and calls it that:
+  `--web-app-url` (`KM003C_SHARE_WEB_APP_URL`) replaces `--viewer-url`.
+- The Slint chart follows the newest sample rather than the newest event, so
+  pausing the measurements holds it still while PD status keeps arriving.
+  The chart's module and global are named `chart` and `Chart`.
 - `PacketStairs` borrows the timeline instead of owning a copy, so a live
   timeline can be laid out again as it grows. `Timeline` numbers firmware
   trace entries like PD entries (`first_trace_number`, `trace_index`).

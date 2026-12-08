@@ -97,12 +97,8 @@ Firmware commands never reset USB implicitly and reject `--reset`.
 ### `km003c-egui`
 
 Runs on desktop and in Chromium browsers via WebUSB and WebGPU. See [browser setup,
-constraints and hardware validation](km003c-egui/WEB.md).
-
-The [browser monitor](https://okhsunrog.github.io/km003c-rs/) is published from
-`main` to GitHub Pages. USB communication, plotting and export run locally in
-the browser; no USB server or desktop application is needed. Use desktop Chrome
-or Edge and follow the [Linux setup](km003c-egui/WEB.md#linux-setup) if applicable.
+constraints and hardware validation](km003c-egui/WEB.md). GitHub Pages now
+publishes the Slint web app instead; build the egui one locally with Trunk.
 
 GUI application featuring:
 - Three independently configurable GPU plots for live or device-stored measurements
@@ -382,10 +378,11 @@ The Rust version comes from `rust-toolchain.toml` through rustup.
 The shell also selects a trusted CA bundle for OpenSSL/Python, preserving an
 existing `SSL_CERT_FILE` or Nix CA configuration. TLS verification stays enabled.
 
-Browser: open the [hosted monitor](https://okhsunrog.github.io/km003c-rs/) and
-click **Start**, then select the KM003C and confirm the browser dialog. To run
-locally, install Trunk 0.21.14 and run `trunk serve --release` from the repository
-root. See [browser instructions](km003c-egui/WEB.md).
+Browser: the [web app](https://okhsunrog.github.io/km003c-rs/) is the Slint
+app, published from `main` to GitHub Pages; see `km003c-slint/README.md`. To
+run the egui monitor in a browser, install Trunk 0.21.14 and run
+`trunk serve --release` from the repository root. See
+[browser instructions](km003c-egui/WEB.md).
 
 ```bash
 cargo run --bin km003c-egui

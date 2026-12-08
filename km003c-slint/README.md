@@ -72,11 +72,11 @@ downloads the file.
 **Share…**, on a selected range or an opened capture, uploads it to
 [`km003c-share`](../km003c-share) at `pd.okhsunrog.dev` after showing what
 goes out and the service's terms, and gives a link that opens the web
-viewer on it, with a code to delete it again. **Open a shared link…** in
-View, a link as the command-line argument, or the web viewer's
+web app on it, with a code to delete it again. **Open a shared link…** in
+View, a link as the command-line argument, or the web app's
 `?share=<id>` (with `#t=<seconds>` for a moment in it) open such a link.
 `KM003C_SHARE_SERVER` points the desktop and Android apps at another
-service; the web viewer takes `?server=`.
+service; the web app takes `?server=`.
 
 On desktop, **Open capture** (the folder in the top bar) or a positional
 `.km003c` file opens a recording in the same chart, which then shows the whole
@@ -162,10 +162,19 @@ headless MCP checks. Slint renders plots with wgpu 31.
 The egui frontend builds the same renderer and shaders against wgpu 30, the
 version used by its texture API.
 
-## Browser capture viewer
+## Web app
 
-From the repository root, build and serve the standalone Slint viewer with
-the WebAssembly Rust target and the wasm-bindgen CLI version in this workspace's lockfile.
+The same app runs in the browser, published from `main` to
+[GitHub Pages](https://okhsunrog.github.io/km003c-rs/). It opens captures
+(**Open capture…**, Ctrl/Cmd+O or a file dropped on the page) and shared links
+(`?share=<id>`), and saves, shares and selects like the desktop app. With an
+example to start from, it shows a phone's negotiation recorded from a meter.
+Browsers with WebUSB also take a single meter reading; streaming from the meter
+in the browser is still to come. Browsers without WebUSB, such as Firefox and
+Safari, run it in a limited mode that says so: captures and links only.
+
+To build and serve it from the repository root, with the WebAssembly Rust
+target and the wasm-bindgen CLI version in this workspace's lockfile:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -174,9 +183,7 @@ uv run --no-project python km003c-slint/web/build.py
 uv run --no-project python -m http.server 8080 --bind 127.0.0.1 --directory target/web
 ```
 
-Open [the viewer](http://127.0.0.1:8080/) to inspect the bundled negotiation
-capture. Use **Open capture…**, Ctrl/Cmd+O or drag a local `.km003c` file onto
-the page. Browsers with WebUSB also offer a single meter reading.
+and open <http://127.0.0.1:8080/>.
 
 Chromium browsers draw with WebGPU when a hardware adapter is available; all
 other browsers, and Chromium without one, use WebGL 2. Firefox's WebGPU presents

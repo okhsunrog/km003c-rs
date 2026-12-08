@@ -1,5 +1,5 @@
-import { Viewer, ViewerPage, DataColors } from "viewer.slint";
-export { Viewer, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "viewer.slint";
+import { Chart, ChartPage, DataColors } from "chart.slint";
+export { Chart, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { ListView, Palette } from "std-widgets.slint";
 import {
     FilledButton,
@@ -246,7 +246,7 @@ export component App inherits MaterialWindow {
     callback offline-open(int);
     callback offline-export(int);
 
-    title: Viewer.name == "" ? "POWER-Z KM003C" : Viewer.name + " · POWER-Z KM003C";
+    title: Chart.name == "" ? "POWER-Z KM003C" : Chart.name + " · POWER-Z KM003C";
     icon: @image-url("../../assets/km003c-logo.svg");
     min-width: 280px;
     min-height: 240px;
@@ -273,7 +273,7 @@ export component App inherits MaterialWindow {
         // Runs to the bottom edge; a strip below the bottom bar fills the inset.
         height: root.height - root.safe-area-insets.top;
 
-        if root.wide && !Viewer.browser: NavigationRail {
+        if root.wide && !Chart.browser: NavigationRail {
             width: 88px;
             alignment: start;
             items: [
@@ -285,7 +285,7 @@ export component App inherits MaterialWindow {
         VerticalLayout {
             min-width: 0px;
             // The status replaces an app title to save a row on a phone.
-            if !Viewer.browser: HorizontalLayout {
+            if !Chart.browser: HorizontalLayout {
                 padding-left: 16px;
                 padding-right: 4px;
                 padding-top: 4px;
@@ -307,9 +307,9 @@ export component App inherits MaterialWindow {
                     }
                 }
 
-                if Viewer.desktop: IconButton {
+                if Chart.desktop: IconButton {
                     icon: AppIcons.folder; tooltip: "Open capture…";
-                    clicked => { Viewer.open(); }
+                    clicked => { Chart.open(); }
                 }
                 TextButton {
                     text: "View";
@@ -355,7 +355,7 @@ export component App inherits MaterialWindow {
             }
 
             // The meter's readings, above its chart.
-            if !Viewer.browser && Viewer.name == "" && root.tab == 0: VerticalLayout {
+            if !Chart.browser && Chart.name == "" && root.tab == 0: VerticalLayout {
                 vertical-stretch: 0;
                 padding-left: 16px;
                 padding-right: 16px;
@@ -415,14 +415,14 @@ export component App inherits MaterialWindow {
                 min-height: 0px;
                 clip: true;
 
-                ViewerPage {
-                    visible: root.tab == 0 || Viewer.browser;
+                ChartPage {
+                    visible: root.tab == 0 || Chart.browser;
                     width: parent.width;
                     height: parent.height;
                     gpu-available: root.gpu-charts-available;
                 }
 
-                if root.tab == 1 && !Viewer.browser: ScrollView {
+                if root.tab == 1 && !Chart.browser: ScrollView {
                     width: parent.width;
                     height: parent.height;
                     horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
@@ -551,14 +551,14 @@ export component App inherits MaterialWindow {
                 }
             }
 
-            if !root.wide && root.tall && !Viewer.browser: NavigationBar {
+            if !root.wide && root.tall && !Chart.browser: NavigationBar {
                 items: [
                     { icon: AppIcons.chart, selected_icon: AppIcons.chart, text: "Chart" },
                     { icon: AppIcons.folder, selected_icon: AppIcons.folder, text: "Files" },
                 ];
                 current_index <=> root.tab;
             }
-            if !root.wide && !root.tall && !Viewer.browser: SecondaryTabBar {
+            if !root.wide && !root.tall && !Chart.browser: SecondaryTabBar {
                 items: [{ text: "Chart" }, { text: "Files" }];
                 current_index <=> root.tab;
             }
@@ -620,7 +620,7 @@ export component App inherits MaterialWindow {
             }
             TextButton {
                 text: "Open a shared link…";
-                clicked => { Viewer.link-dialog = true; }
+                clicked => { Chart.link-dialog = true; }
             }
             TextButton {
                 text: "Clear the meter's data";

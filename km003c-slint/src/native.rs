@@ -1,4 +1,4 @@
-use crate::{App, CAPACITY, Viewer, backend, files, viewer};
+use crate::{App, CAPACITY, Chart, backend, chart, files};
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -103,7 +103,7 @@ fn desktop_dirs() -> Dirs {
 }
 
 /// The UI's settings as preferences, keeping the fields it has no control for.
-fn current_preferences(app: &App, chart: &viewer::Shared, saved: &Preferences) -> Preferences {
+fn current_preferences(app: &App, chart: &chart::Shared, saved: &Preferences) -> Preferences {
     let mut preferences = saved.clone();
     preferences.theme = match app.get_theme_index() {
         1 => AppearanceTheme::Light,
@@ -113,7 +113,7 @@ fn current_preferences(app: &App, chart: &viewer::Shared, saved: &Preferences) -
     if let Some(&rate) = SampleRate::ALL.get(app.get_rate_index().max(0) as usize) {
         preferences.sample_rate = rate;
     }
-    preferences.time_window_seconds = Some(f64::from(app.global::<Viewer>().get_time_window()));
+    preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));
     preferences.chart_series = chart.borrow().shown_series();
     match record_at(app.get_recording_format_index()) {
         RecordAs::Capture => preferences.record_captures = true,
@@ -141,7 +141,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         slint::BackendSelector::new()
             .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(
                 CAPACITY,
-                viewer::SERIES.len(),
+                chart::SERIES.len(),
             )))
             .select()
             .expect("Unable to create Slint backend with WGPU renderer");
@@ -163,7 +163,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     });
     app.set_rate_index(rate_index(initial_rate) as i32);
     if let Some(seconds) = preferences.time_window_seconds {
-        app.global::<Viewer>().set_time_window(seconds as f32);
+        app.global::<Chart>().set_time_window(seconds as f32);
     }
     app.set_recording_format_index(record_index(&preferences));
     app.set_pd_hide_good_crc(preferences.pd_hide_good_crc);
@@ -172,12 +172,12 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.set_recordings_dir(dirs.recordings.display().to_string().into());
 
     let live = Timeline::live(TimelineCapacity {
-        samples: viewer::LIVE_SAMPLES,
+        samples: chart::LIVE_SAMPLES,
         ..TimelineCapacity::default()
     });
-    let chart = viewer::install(&app, Some(live), &preferences.chart_series);
+    let chart = chart::install(&app, Some(live), &preferences.chart_series);
     CHART.set(Some(chart.clone()));
-    viewer::set_sharer(
+    chart::set_sharer(
         &chart,
         crate::share::HttpSharer {
             runtime: runtime.handle().clone(),
@@ -196,9 +196,9 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         .filter(|argument| !std::path::Path::new(argument).exists())
         .and_then(crate::share::link_id);
     let capture_path = argument.filter(|_| link.is_none()).map(std::path::PathBuf::from);
-    let open = viewer::install_files(&app, &chart, capture_path, dirs.recordings.clone(), runtime.handle());
+    let open = chart::install_files(&app, &chart, capture_path, dirs.recordings.clone(), runtime.handle());
     if let Some(link) = link {
-        viewer::open_link(&app, &chart, &link, None);
+        chart::open_link(&app, &chart, &link, None);
     }
     install_capture_list(&app, &dirs.recordings, open);
 
@@ -309,7 +309,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         let chart = chart.clone();
         app.on_pd_filter_changed(move |_| {
             if let Some(app) = weak.upgrade() {
-                viewer::set_entry_filter(&app, &chart);
+                chart::set_entry_filter(&app, &chart);
             }
         });
     }
@@ -318,7 +318,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         let chart = chart.clone();
         app.on_clear_live(move || {
             if let Some(app) = weak.upgrade() {
-                viewer::clear_live(&app, &chart);
+                chart::clear_live(&app, &chart);
             }
         });
     }
@@ -366,7 +366,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
 }
 
 /// The Files tab's list of the captures in the recordings folder.
-fn install_capture_list(app: &App, recordings: &std::path::Path, open: viewer::Opener) {
+fn install_capture_list(app: &App, recordings: &std::path::Path, open: chart::Opener) {
     let paths = Rc::new(RefCell::new(Vec::new()));
     {
         let weak = app.as_weak();
@@ -391,7 +391,7 @@ fn install_capture_list(app: &App, recordings: &std::path::Path, open: viewer::O
 }
 
 /// Render the chart before every frame.
-fn install_renderer(app: &App, chart: viewer::Shared) {
+fn install_renderer(app: &App, chart: chart::Shared) {
     let mut cache = None;
     let weak = app.as_weak();
     app.window()
@@ -480,7 +480,7 @@ fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
         let _ = app.upgrade_in_event_loop(move |app| {
             if let Some(chart) = CHART.with_borrow(Clone::clone) {
                 app.set_tab(0);
-                viewer::open_stored(&app, &chart, &name, &view);
+                chart::open_stored(&app, &chart, &name, &view);
             }
         });
     }
@@ -524,7 +524,7 @@ fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
 
 thread_local! {
     /// The chart, owned by the UI thread.
-    static CHART: RefCell<Option<viewer::Shared>> = const { RefCell::new(None) };
+    static CHART: RefCell<Option<chart::Shared>> = const { RefCell::new(None) };
 }
 
 /// Add data to the meter's document on the UI thread; `pd_summary` also
@@ -534,8 +534,8 @@ fn feed(app: &slint::Weak<App>, pd_summary: bool, feed: impl FnOnce(&mut Timelin
         let Some(chart) = CHART.with_borrow(Clone::clone) else {
             return;
         };
-        viewer::feed_live(&app, &chart, feed);
-        if pd_summary && let Some(summary) = viewer::with_live(&chart, summarize_pd) {
+        chart::feed_live(&app, &chart, feed);
+        if pd_summary && let Some(summary) = chart::with_live(&chart, summarize_pd) {
             app.set_pd_summary(summary.into());
         }
     });
@@ -729,7 +729,7 @@ impl Pump {
                 apply_files(&self.app, self.files.record_frame(&frame, rate));
                 let _ = self.app.upgrade_in_event_loop(move |_| {
                     if let Some(chart) = CHART.with_borrow(Clone::clone) {
-                        viewer::keep_live_frame(&chart, &frame, rate);
+                        chart::keep_live_frame(&chart, &frame, rate);
                     }
                 });
             }
@@ -806,7 +806,7 @@ impl Pump {
         let metadata = km003c_lib::capture::CaptureMetadata::from_device(device, self.identify);
         let _ = self.app.upgrade_in_event_loop(move |_| {
             if let Some(chart) = CHART.with_borrow(Clone::clone) {
-                viewer::set_live_metadata(&chart, metadata);
+                chart::set_live_metadata(&chart, metadata);
             }
         });
     }

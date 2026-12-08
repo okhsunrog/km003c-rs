@@ -1,9 +1,9 @@
-//! The link page `/c/{id}`: a preview for chat apps, then the viewer.
+//! The link page `/c/{id}`: a preview for chat apps, then the web app.
 //!
 //! Chat apps and social sites read the Open Graph and Twitter tags for the
 //! preview. A browser runs the script, which replaces the page with the
-//! viewer and carries over the fragment (`#t=…`, `#msg=…`), which the
-//! server never sees. Without scripts, a meta refresh goes to the viewer
+//! web app and carries over the fragment (`#t=…`, `#msg=…`), which the
+//! server never sees. Without scripts, a meta refresh goes to the web app
 //! without the fragment.
 
 /// What a link page shows.
@@ -13,8 +13,8 @@ pub struct LinkPage<'a> {
     pub description: &'a str,
     /// This page's own address, for `og:url`.
     pub page_url: &'a str,
-    /// The viewer address to send visitors to, without a fragment.
-    pub viewer_link: &'a str,
+    /// The web app address to send visitors to, without a fragment.
+    pub web_app_link: &'a str,
 }
 
 impl LinkPage<'_> {
@@ -22,10 +22,10 @@ impl LinkPage<'_> {
         let title = escape(self.title);
         let description = escape(self.description);
         let page_url = escape(self.page_url);
-        let viewer = escape(self.viewer_link);
+        let web_app = escape(self.web_app_link);
         // Inside a script element only `</` could end it early; JSON with
         // `<` escaped cannot contain that.
-        let viewer_js = serde_json::to_string(self.viewer_link)
+        let web_app_js = serde_json::to_string(self.web_app_link)
             .unwrap_or_else(|_| "\"\"".into())
             .replace('<', "\\u003c");
         format!(
@@ -45,13 +45,13 @@ impl LinkPage<'_> {
 <meta name="twitter:card" content="summary">
 <meta name="twitter:title" content="{title}">
 <meta name="twitter:description" content="{description}">
-<script>location.replace({viewer_js} + location.hash);</script>
-<noscript><meta http-equiv="refresh" content="0; url={viewer}"></noscript>
+<script>location.replace({web_app_js} + location.hash);</script>
+<noscript><meta http-equiv="refresh" content="0; url={web_app}"></noscript>
 </head>
 <body>
 <h1>{title}</h1>
 <p>{description}</p>
-<p><a href="{viewer}">Open the capture in the viewer</a></p>
+<p><a href="{web_app}">Open the capture in the web app</a></p>
 </body>
 </html>
 "#
@@ -93,15 +93,13 @@ mod tests {
             title: "<script>alert(1)</script> \"quoted\"",
             description: "a & b",
             page_url: "https://pd.example/c/abc",
-            viewer_link: "https://viewer.example/?share=abc</script>",
+            web_app_link: "https://app.example/?share=abc</script>",
         }
         .render();
         assert!(!page.contains("<script>alert"));
         assert!(page.contains("&lt;script&gt;alert(1)&lt;/script&gt; &quot;quoted&quot;"));
         assert!(page.contains("a &amp; b"));
-        assert!(
-            page.contains(r#"location.replace("https://viewer.example/?share=abc\u003c/script>" + location.hash)"#)
-        );
+        assert!(page.contains(r#"location.replace("https://app.example/?share=abc\u003c/script>" + location.hash)"#));
         assert_eq!(page.matches("</script>").count(), 1);
         assert!(page.contains(r#"<meta property="og:url" content="https://pd.example/c/abc">"#));
     }

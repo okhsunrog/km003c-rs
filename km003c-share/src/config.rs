@@ -9,9 +9,9 @@ pub struct ShareConfig {
     /// Public address of the service, without a trailing slash, such as
     /// `https://pd.okhsunrog.dev`. Links in responses start with it.
     pub base_url: String,
-    /// The web viewer that opens shared captures; link pages send visitors
-    /// to `{viewer_url}?share={id}`.
-    pub viewer_url: String,
+    /// The web app that opens shared captures; link pages send visitors
+    /// to `{web_app_url}?share={id}`.
+    pub web_app_url: String,
     /// Largest accepted upload in bytes.
     pub max_upload_bytes: usize,
     /// Longest accepted capture, from its first to its last data point.
@@ -42,7 +42,7 @@ impl ShareConfig {
     pub fn new(base_url: impl Into<String>, ip_salt: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
-            viewer_url: DEFAULT_VIEWER_URL.to_string(),
+            web_app_url: DEFAULT_WEB_APP_URL.to_string(),
             max_upload_bytes: 10 * 1024 * 1024,
             max_duration: Duration::from_secs(600),
             min_free_bytes: 1024 * 1024 * 1024,
@@ -71,16 +71,16 @@ impl ShareConfig {
         format!("{}/meta", self.file_url(id))
     }
 
-    /// Where the link page sends visitors: `{viewer_url}?share={id}`, or
-    /// `&share={id}` when the viewer URL has a query already.
-    pub fn viewer_link(&self, id: &str) -> String {
-        let separator = if self.viewer_url.contains('?') { '&' } else { '?' };
-        format!("{}{separator}share={id}", self.viewer_url)
+    /// Where the link page sends visitors: `{web_app_url}?share={id}`, or
+    /// `&share={id}` when the web app's URL has a query already.
+    pub fn web_app_link(&self, id: &str) -> String {
+        let separator = if self.web_app_url.contains('?') { '&' } else { '?' };
+        format!("{}{separator}share={id}", self.web_app_url)
     }
 }
 
-/// The browser viewer published from this repository.
-pub const DEFAULT_VIEWER_URL: &str = "https://okhsunrog.github.io/km003c-rs/";
+/// The web app published from this repository.
+pub const DEFAULT_WEB_APP_URL: &str = "https://okhsunrog.github.io/km003c-rs/";
 
 #[cfg(test)]
 mod tests {
@@ -93,13 +93,13 @@ mod tests {
         assert_eq!(config.file_url("abc"), "https://pd.example/api/v1/captures/abc");
         assert_eq!(config.meta_url("abc"), "https://pd.example/api/v1/captures/abc/meta");
         assert_eq!(
-            config.viewer_link("abc"),
+            config.web_app_link("abc"),
             "https://okhsunrog.github.io/km003c-rs/?share=abc"
         );
-        config.viewer_url = "https://viewer.example/?renderer=webgl".into();
+        config.web_app_url = "https://app.example/?renderer=webgl".into();
         assert_eq!(
-            config.viewer_link("abc"),
-            "https://viewer.example/?renderer=webgl&share=abc"
+            config.web_app_link("abc"),
+            "https://app.example/?renderer=webgl&share=abc"
         );
     }
 }
