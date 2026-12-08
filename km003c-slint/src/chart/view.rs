@@ -32,9 +32,18 @@ pub struct State {
     pub(super) y_scale: PlotScaleMode,
     /// The axes' ranges in [`PlotScaleMode::Manual`], by unit.
     pub(super) y_ranges: BTreeMap<&'static str, [f32; 2]>,
-    /// Where the pointer is over the plot, as a fraction of its width; the
-    /// values under it are shown.
-    pub(super) cursor: Option<f32>,
+    /// Where the pointer is over the plot; the values there are shown.
+    pub(super) cursor: Option<Pointer>,
+}
+
+/// What the pointer is over.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Pointer {
+    /// The plot, at a fraction of its width.
+    Plot(f32),
+    /// A packet label, by its index among the marks, standing at a time in
+    /// seconds: its guide is the cursor.
+    Mark(usize, f64),
 }
 
 /// The models behind the chart's repeated elements. They are kept and
@@ -362,11 +371,16 @@ impl State {
     /// the plot.
     fn show_cursor(&self, app: &App, doc: &Document, range: [f64; 2], scales: &[AxisScale]) {
         let ui = app.global::<Chart>();
-        let frame = self.cursor.and_then(|x| {
-            let time = range[0] + f64::from(x) * (range[1] - range[0]);
+        let span = range[1] - range[0];
+        let frame = self.cursor.and_then(|pointer| {
+            let (x, time) = match pointer {
+                Pointer::Plot(x) => (x, range[0] + f64::from(x) * span),
+                Pointer::Mark(_, time) => (((time - range[0]) / span) as f32, time),
+            };
             Some((x, time, doc.frame_near(time)?))
         });
-        let Some((x, time, frame)) = frame else {
+        ui.set_cursor_on_mark(matches!(self.cursor, Some(Pointer::Mark(..))));
+        let Some((x, time, frame)) = frame.filter(|(x, ..)| (0. ..=1.).contains(x)) else {
             ui.set_cursor_x(-1.);
             update_rows(&self.models.cursor_values, Vec::new());
             return;
@@ -390,6 +404,29 @@ impl State {
         ui.set_cursor_x(x);
         ui.set_cursor_time(format!("{:.3} s", if frame.time.is_finite() { frame.time } else { time }).into());
         update_rows(&self.models.cursor_values, values);
+    }
+
+    /// The pointer moved over the plot at `x`, a fraction of its width, or
+    /// left it (`None`). Leaving the plot for a packet label keeps the
+    /// label's cursor, whichever of the two hears of it first.
+    pub(super) fn hover_plot(&mut self, x: Option<f32>) {
+        match x {
+            Some(x) => self.cursor = Some(Pointer::Plot(x)),
+            None if matches!(self.cursor, Some(Pointer::Plot(_))) => self.cursor = None,
+            None => {}
+        }
+    }
+
+    /// The pointer entered or left the `index`th packet label: while it is
+    /// over one, the cursor stands at the label's time, on its guide.
+    pub(super) fn hover_mark(&mut self, index: usize, inside: bool) {
+        if inside {
+            if let Some(group) = self.marks.get(index) {
+                self.cursor = Some(Pointer::Mark(index, group.anchor_time));
+            }
+        } else if matches!(self.cursor, Some(Pointer::Mark(i, _)) if i == index) {
+            self.cursor = None;
+        }
     }
 
     /// Choose how the value axes follow the data. Manual starts from the

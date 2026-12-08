@@ -74,6 +74,8 @@ export global Chart {
     in property <float> cursor-x: -1;
     in property <string> cursor-time;
     in property <[CursorValue]> cursor-values;
+    // The cursor stands on a packet label's guide, which is drawn already.
+    in property <bool> cursor-on-mark;
     // How the value axes follow the data: 0 stable, 1 fit to the view,
     // 2 manual (scroll or drag an axis).
     in-out property <int> y-scale;
@@ -116,6 +118,8 @@ export global Chart {
     callback toggle-series(int);
     callback select-range(float, float);
     callback hover(float);
+    // The pointer entered or left a packet label.
+    callback hover-mark(int, bool);
     // The packet listed at a position as text, or all listed with -1.
     pure callback packets-text(int) -> string;
     callback y-scale-selected(int);
@@ -448,7 +452,7 @@ export component ChartPage inherits FocusScope {
                         x: Chart.selected-x * parent.width; width: 1px;
                         background: MaterialPalette.primary;
                     }
-                    if Chart.cursor-x >= 0: Rectangle {
+                    if Chart.cursor-x >= 0 && !Chart.cursor-on-mark: Rectangle {
                         x: Chart.cursor-x * parent.width; width: 1px;
                         background: MaterialPalette.on_surface_variant.transparentize(0.4);
                     }
@@ -562,6 +566,7 @@ export component ChartPage inherits FocusScope {
                                 input := PlotInput {
                                     origin-x: (m.left * 1px) + chip.x; origin-y: (5 + m.row * 22) * 1px;
                                     plot-width: plot.width; mark: index; pinching: pinch.pinching;
+                                    changed has-hover => { Chart.hover-mark(index, self.has-hover); }
                                     tapped => { root.focus(); Chart.pick(index); }
                                 }
                             }

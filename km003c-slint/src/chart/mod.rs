@@ -253,7 +253,10 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
         });
     }
     action!(on_hover, |s, app, x| {
-        s.cursor = (0. ..=1.).contains(&x).then_some(x);
+        s.hover_plot((0. ..=1.).contains(&x).then_some(x));
+    });
+    action!(on_hover_mark, |s, app, index, inside| {
+        s.hover_mark(index as usize, inside);
     });
     action!(on_y_scale_selected, |s, app, index| {
         s.set_y_scale(&app, y_scale_at(index));
