@@ -1,7 +1,7 @@
 //! Settings the front ends remember between runs.
 //!
-//! Every GUI keeps the same [`Preferences`] as JSON in a file of its choice,
-//! so the sample rate, plots and PD log filters stay as the user left them.
+//! The app keeps [`Preferences`] as JSON in a file of its choice, so the
+//! sample rate, the chart and the PD filters stay as the user left them.
 //! Unknown fields are ignored and missing ones take their defaults, so older
 //! and newer versions can share a file.
 
@@ -16,7 +16,7 @@ use crate::adcqueue::SampleRate;
 use crate::measurement::Metric;
 use crate::recording::RecordingFormat;
 
-/// How a frontend chooses a chart's vertical range.
+/// How the chart's value axes follow the data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PlotScaleMode {
@@ -27,10 +27,11 @@ pub enum PlotScaleMode {
     Stable,
     /// Fitted to the data in view.
     Fit,
+    /// Set by the user, kept in [`Preferences::y_ranges`].
     Manual,
 }
 
-/// Theme shared by the desktop frontends. System follows the operating system.
+/// The app's colour theme. System follows the operating system.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppearanceTheme {
@@ -40,73 +41,31 @@ pub enum AppearanceTheme {
     Dark,
 }
 
-/// Per-chart vertical scale; manual limits use the selected metric's units.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct PlotScaleSettings {
-    pub mode: PlotScaleMode,
-    pub min: f64,
-    pub max: f64,
-}
-
-impl Default for PlotScaleSettings {
-    fn default() -> Self {
-        Self {
-            mode: PlotScaleMode::Stable,
-            min: 0.0,
-            max: 6.0,
-        }
-    }
-}
-
-impl PlotScaleSettings {
-    /// Ignore invalid persisted limits without losing the other preferences.
-    pub fn sanitized(self) -> Self {
-        if self.min.is_finite() && self.max.is_finite() && self.min < self.max {
-            self
-        } else {
-            Self {
-                mode: self.mode,
-                ..Self::default()
-            }
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 #[non_exhaustive]
 pub struct Preferences {
     pub theme: AppearanceTheme,
-    /// User zoom in egui, independent of the display's scale factor.
+    /// Zoom of the whole UI, on top of the display's scale factor. Not used
+    /// yet.
     pub ui_scale: f32,
     pub sample_rate: SampleRate,
-    /// Width of the plotted time window, `None` for all data.
+    /// Width of the time window the chart follows the meter with, `None` for
+    /// all data.
     pub time_window_seconds: Option<f64>,
-    /// The quantity each of the three plots shows.
-    pub plot_metrics: [Metric; 3],
-    pub combine_charts: bool,
-    pub visible_channels: [bool; 3],
-    pub pd_overlay: bool,
-    pub plot_scales: [PlotScaleSettings; 3],
-    /// USB serial of the browser's last selected, previously permitted meter.
-    pub last_device_serial: Option<String>,
     pub recording_format: RecordingFormat,
     /// Also read the firmware's Type-C and protocol-engine trace.
     pub pd_trace_enabled: bool,
-    /// Show time-aligned packet lanes instead of exchange summaries.
-    pub pd_packet_view: bool,
     /// Leave GoodCRC acknowledgements out of the PD log.
     pub pd_hide_good_crc: bool,
-    /// The series the Slint app's chart shows.
+    /// The series the chart shows.
     pub chart_series: Vec<Metric>,
-    /// The Slint app records `.km003c` captures rather than tables in
+    /// Record `.km003c` captures rather than tables in
     /// [`Self::recording_format`].
     pub record_captures: bool,
-    /// Captures the Slint app writes include the meter's serial number and
-    /// UUID.
+    /// Captures include the meter's serial number and UUID.
     pub identify_in_captures: bool,
-    /// How the Slint app's value axes follow the data.
+    /// How the chart's value axes follow the data.
     pub y_scale: PlotScaleMode,
     /// The range of each value axis in [`PlotScaleMode::Manual`], by unit
     /// such as "V".
@@ -117,18 +76,11 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: AppearanceTheme::System,
-            ui_scale: 1.5,
+            ui_scale: 1.0,
             sample_rate: SampleRate::Sps50,
             time_window_seconds: Some(30.0),
-            combine_charts: true,
-            visible_channels: [true, true, false],
-            pd_overlay: true,
-            plot_metrics: [Metric::Voltage, Metric::Current, Metric::Power],
-            plot_scales: [PlotScaleSettings::default(); 3],
-            last_device_serial: None,
             recording_format: RecordingFormat::Parquet,
             pd_trace_enabled: false,
-            pd_packet_view: false,
             pd_hide_good_crc: true,
             chart_series: vec![Metric::Voltage, Metric::Current],
             record_captures: true,
@@ -214,17 +166,12 @@ mod tests {
         let preferences = Preferences {
             sample_rate: SampleRate::Sps1000,
             time_window_seconds: None,
-            plot_metrics: [Metric::SignedPower, Metric::Cc1, Metric::Energy],
-            plot_scales: [PlotScaleSettings {
-                mode: PlotScaleMode::Manual,
-                min: -2.0,
-                max: 2.0,
-            }; 3],
-            last_device_serial: Some("meter-test".into()),
             recording_format: RecordingFormat::Csv,
             pd_trace_enabled: true,
-            pd_packet_view: true,
             pd_hide_good_crc: false,
+            chart_series: vec![Metric::Power, Metric::Cc1],
+            y_scale: PlotScaleMode::Manual,
+            y_ranges: [("V".to_owned(), [4.5, 9.5])].into(),
             theme: AppearanceTheme::Light,
             ui_scale: 1.25,
             ..Preferences::default()
@@ -237,25 +184,11 @@ mod tests {
     }
 
     #[test]
-    fn invalid_manual_limits_do_not_reach_the_renderer() {
-        for (min, max) in [(5.0, 5.0), (10.0, -10.0), (f64::NAN, 1.0), (0.0, f64::INFINITY)] {
-            let scale = PlotScaleSettings {
-                mode: PlotScaleMode::Manual,
-                min,
-                max,
-            }
-            .sanitized();
-            assert_eq!(scale.mode, PlotScaleMode::Manual);
-            assert_eq!([scale.min, scale.max], [0.0, 6.0]);
-        }
-    }
-
-    #[test]
     fn missing_fields_take_their_defaults_and_unknown_ones_are_ignored() {
         let preferences: Preferences = serde_json::from_str(r#"{"sample_rate": "Sps10", "added_later": 1}"#).unwrap();
 
         assert_eq!(preferences.sample_rate, SampleRate::Sps10);
-        assert_eq!(preferences.plot_metrics, Preferences::default().plot_metrics);
+        assert_eq!(preferences.chart_series, Preferences::default().chart_series);
     }
 
     #[test]
@@ -263,7 +196,7 @@ mod tests {
         let path = std::env::temp_dir().join(format!("km003c-newer-preferences-{}.json", std::process::id()));
         std::fs::write(
             &path,
-            r#"{"sample_rate": "Sps10", "theme": "AddedLater", "pd_hide_good_crc": false}"#,
+            r#"{"sample_rate": "Sps10", "theme": "AddedLater", "pd_hide_good_crc": false, "y_scale": "stepped"}"#,
         )
         .unwrap();
 
@@ -271,6 +204,11 @@ mod tests {
         assert_eq!(preferences.sample_rate, SampleRate::Sps10);
         assert_eq!(preferences.theme, Preferences::default().theme);
         assert!(!preferences.pd_hide_good_crc);
+        assert_eq!(
+            preferences.y_scale,
+            PlotScaleMode::Stable,
+            "the older name is still read"
+        );
         std::fs::remove_file(path).unwrap();
     }
 

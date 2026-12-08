@@ -7,30 +7,39 @@ decompilation, and a repeatable read of the connected meter's bootloader.
 
 ## GUI installation
 
-The egui monitor has a **Firmware** tab for desktop and browser use. Refresh the
-catalog and download a specific version/date/build, or open a local `.mencrypt`
-package. Older and same-version builds use the same installation flow as upgrades.
-The package identity, size, CRC and release notes are shown before device access.
+The app's **Firmware** tab works on the desktop, in the browser and on
+Android. It loads ChargerLAB's catalog when opened; pick a build and
+**Download** it, or **Open a file…** with a `.mencrypt` package (desktop and
+browser). Older and same-version builds install the same way as upgrades.
+The package's identity, size, CRC and release notes show before the meter is
+touched.
 
-**Check meter** disconnects measurement acquisition and waits for its USB handle
-to be released before checking the selected meter. **Review installation** shows
-the meter identity and current/target builds; installation requires a separate
-confirmation. Saving a backup of the installed application is an unchecked
-option there, since every official release can be downloaded again; when it is
-checked, the user picks a destination first. A recording or offline transfer must finish
-first. Automatic reconnection stays disabled until the user presses **Start**.
+**Check the meter** reserves the meter for the tab
+(`Session::reserve_usb`): the session disconnects, waits until USB is
+released and refuses to connect until the tab is done, so a pending
+reconnection cannot take the meter. The check shows the meter's serial,
+hardware and the change it would make, such as `2.0.7 (2026.9.29) → 1.9.7
+(2025.9.1)`, then measuring resumes. A recording or a download from the meter
+must finish first.
 
-The UI forwards library progress through backup, erase, transfer and complete
-readback verification. It prevents normal window closing during installation.
-Desktop backups are created without overwriting existing files and flushed before
-flash operations. Browser backups require the File System Access API: the file's
-write and close operations must complete before erasure, rather than relying on a
-download notification. Use **Authorize meter** to grant WebUSB permission; a meter
-that reappears in DFU may need permission again before retrying recovery.
+**Install…** asks for a separate confirmation. Saving a backup of the
+installed application is an unchecked option there, since every official
+release can be downloaded again; with it, the user picks a new file first,
+and an existing file is never replaced. The library then checks that it
+finds the same meter with the same firmware as reviewed
+(`PreparedFirmwareUpdate::prepare_reviewed`), reads the backup if asked,
+switches to DFU, writes, restarts the meter and reads the whole application
+back. The tab shows each stage with its progress. The desktop window does not
+close while an installation runs, and the browser warns before leaving the
+page. Measuring resumes on its own at the end.
 
-The GUI adapter is covered by offline state/rendering/storage tests and native/Wasm
-builds. Device tests of the GUI installation flow remain pending; CLI hardware
-results do not establish browser dialog or WebUSB re-enumeration behavior.
+In the browser the page may only use a meter the browser allowed, so connect
+it once first. Saving a backup there needs the File System Access API
+(Chromium), so the file is written and closed before flash is erased.
+
+On a KM003C with hardware 2.1 the desktop tab reinstalled 2.0.7 from the
+official catalog, verified all 456,896 bytes and reconnected. The browser
+and Android flows have not been run on a meter yet.
 
 ## Shared library API
 

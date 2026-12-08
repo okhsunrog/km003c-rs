@@ -136,7 +136,8 @@ impl PlotRenderer {
         Self::with_format(device, queue, config, wgpu::TextureFormat::Rgba8UnormSrgb)
     }
 
-    /// Use Rgba8Unorm with gamma-space colors for egui; Slint uses sRGB.
+    /// Render to Rgba8Unorm with gamma-space colours, or to Rgba8UnormSrgb
+    /// with linear ones as [`Self::new`] does for Slint.
     pub fn with_format(
         device: &wgpu::Device,
         queue: &wgpu::Queue,

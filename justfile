@@ -53,9 +53,9 @@ hardware-stream rate="50" duration="10":
 hardware-pd:
     cargo run -p km003c-cli -- pd capture
 
-# Start the graphical monitor.
+# Start the app.
 gui:
-    cargo run -p km003c-egui
+    cargo run -p km003c-slint --release
 
 # Inspect the running Slint GUI with MCP (normal GPU/window backend).
 slint-mcp port="9315":
@@ -66,17 +66,18 @@ slint-mcp-test:
     SLINT_EMIT_DEBUG_INFO=1 cargo build -p km003c-slint --features mcp --locked
     uv run --no-project python km003c-slint/scripts/mcp_smoke.py --binary target/debug/km003c-slint
 
-# Serve the browser egui monitor on http://localhost:8080 (Trunk 0.21.14).
-web:
-    trunk serve
-
-# Build static browser assets in dist/.
+# Build the web app into target/web (WebGPU and WebGL builds).
 web-build:
-    trunk build --release
+    python3 km003c-slint/web/build.py
 
-# Check browser-compatible dependencies and APIs.
+# Build the web app and serve it on http://localhost:8080.
+web: web-build
+    python3 -m http.server 8080 --directory target/web
+
+# Check the web app in both of its builds.
 web-check:
-    cargo check -p km003c-egui --target wasm32-unknown-unknown --locked
+    cargo clippy -p km003c-slint --lib --target wasm32-unknown-unknown --no-default-features --features web,plot-compute --locked -- -D warnings
+    cargo clippy -p km003c-slint --lib --target wasm32-unknown-unknown --no-default-features --features web,plot-webgl --locked -- -D warnings
 
 # Requires matching wasm-bindgen-test-runner and a Chrome/Firefox WebDriver.
 web-test:

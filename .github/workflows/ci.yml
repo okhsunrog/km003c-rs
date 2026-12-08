@@ -80,13 +80,12 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --workspace --exclude km003c-slint --exclude slint-realtime-plot --all-targets --locked
-      - name: Test shared GPU renderer and egui texture integration
+      - name: Test the GPU renderer
         env:
           WGPU_BACKEND: vulkan
         run: |
-          cargo test -p realtime-plot -p realtime-plot-wgpu30 --locked -- --ignored
-          cargo test -p realtime-plot -p realtime-plot-wgpu30 --no-default-features --features webgl --locked -- --include-ignored
-          cargo test -p km003c-egui gpu_plot::tests::gpu_cache --locked -- --ignored
+          cargo test -p realtime-plot --locked -- --ignored
+          cargo test -p realtime-plot --no-default-features --features webgl --locked -- --include-ignored
 
   test-all-features:
     name: Test all features
@@ -264,7 +263,7 @@ jobs:
       - run: uv run pytest -q test_bindings.py
 
   browser:
-    name: Browser egui (WebUSB)
+    name: Browser (WebUSB)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -272,27 +271,28 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: wasm32-unknown-unknown
+          components: clippy
       - name: Remove the runner's unused stable toolchain
         shell: bash
         run: rustup toolchain uninstall stable
       - uses: Swatinem/rust-cache@v2
         with:
-          key: wasm-egui
+          key: wasm
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Read the wasm-bindgen version from Cargo.lock
         id: wasm-bindgen
         run: echo "version=$(cargo pkgid --package wasm-bindgen --locked | sed 's/.*@//')" >> "$GITHUB_OUTPUT"
-      # Prebuilt release binaries. Building them with `cargo install` took
-      # 4 to 6 minutes whenever the cache missed.
-      - name: Install the browser test runner matching Cargo.lock, and Trunk
+      # A prebuilt release binary. Building it with `cargo install` took
+      # minutes whenever the cache missed.
+      - name: Install the browser test runner matching Cargo.lock
         uses: taiki-e/install-action@v2
         with:
-          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }},trunk@0.21.14
-      - run: cargo check -p km003c-egui --target wasm32-unknown-unknown --locked
-      - run: cargo check -p realtime-plot --target wasm32-unknown-unknown --no-default-features --features webgl --locked
+          tool: wasm-bindgen@${{ steps.wasm-bindgen.outputs.version }}
+      # The web app in both builds GitHub Pages serves: WebGPU and WebGL.
+      - run: cargo clippy -p km003c-slint --lib --target wasm32-unknown-unknown --no-default-features --features web,plot-compute --locked -- -D warnings
+      - run: cargo clippy -p km003c-slint --lib --target wasm32-unknown-unknown --no-default-features --features web,plot-webgl --locked -- -D warnings
       - name: Test browser recording and navigation protection
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
           CHROMEDRIVER: /usr/local/share/chromedriver-linux64/chromedriver
         run: cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_recording --locked
-      - run: trunk build --release

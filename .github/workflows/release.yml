@@ -1,8 +1,9 @@
 name: Release
 
-# Tag push (v*) builds km003c-egui for every supported desktop platform and
-# attaches the archives to a GitHub Release, and publishes the km003c Python
-# wheels to PyPI. workflow_dispatch performs the same builds for verification
+# Tag push (v*) builds the app (km003c-slint) and the CLI (km003c) for every
+# supported desktop platform and attaches the archives to a draft GitHub
+# Release, and publishes the km003c Python wheels to PyPI. The Rust crates are
+# not published to crates.io while some dependencies come from git. workflow_dispatch performs the same builds for verification
 # without publishing a release; set publish-pypi to also upload the wheels,
 # which is how a version whose tag predates this workflow reaches PyPI.
 on:
@@ -77,7 +78,7 @@ jobs:
 
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install --yes libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install --yes libfontconfig1-dev libfreetype6-dev libwayland-dev libxkbcommon-dev
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -90,45 +91,47 @@ jobs:
         shell: bash
         run: |
           rustup target add "${{ matrix.target }}"
-          cargo build --release --locked -p km003c-egui --target "${{ matrix.target }}"
+          cargo build --release --locked -p km003c-slint -p km003c-cli --target "${{ matrix.target }}"
 
       - name: Build universal macOS binary
         if: matrix.platform == 'macos-universal'
         shell: bash
         run: |
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
-          cargo build --release --locked -p km003c-egui --target x86_64-apple-darwin
-          cargo build --release --locked -p km003c-egui --target aarch64-apple-darwin
+          cargo build --release --locked -p km003c-slint -p km003c-cli --target x86_64-apple-darwin
+          cargo build --release --locked -p km003c-slint -p km003c-cli --target aarch64-apple-darwin
           mkdir -p "target/${{ matrix.target }}/release"
-          lipo -create \
-            target/x86_64-apple-darwin/release/km003c-egui \
-            target/aarch64-apple-darwin/release/km003c-egui \
-            -output "target/${{ matrix.target }}/release/km003c-egui"
+          for bin in km003c-slint km003c; do
+            lipo -create \
+              "target/x86_64-apple-darwin/release/${bin}" \
+              "target/aarch64-apple-darwin/release/${bin}" \
+              -output "target/${{ matrix.target }}/release/${bin}"
+          done
 
       - name: Package Unix archive
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          name="km003c-egui-v${{ needs.validate.outputs.version }}-${{ matrix.platform }}"
+          name="km003c-v${{ needs.validate.outputs.version }}-${{ matrix.platform }}"
           mkdir -p "dist/${name}"
-          cp "target/${{ matrix.target }}/release/km003c-egui" "dist/${name}/"
+          cp "target/${{ matrix.target }}/release/km003c-slint" "target/${{ matrix.target }}/release/km003c" "dist/${name}/"
           cp README.md LICENSE-MIT LICENSE-APACHE "dist/${name}/"
-          chmod +x "dist/${name}/km003c-egui"
+          chmod +x "dist/${name}/km003c-slint" "dist/${name}/km003c"
           tar -czf "dist/${name}.tar.gz" -C dist "${name}"
 
       - name: Package Windows archive
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          $name = "km003c-egui-v${{ needs.validate.outputs.version }}-${{ matrix.platform }}"
+          $name = "km003c-v${{ needs.validate.outputs.version }}-${{ matrix.platform }}"
           New-Item -ItemType Directory -Force -Path "dist/$name" | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/km003c-egui.exe" "dist/$name/"
+          Copy-Item "target/${{ matrix.target }}/release/km003c-slint.exe", "target/${{ matrix.target }}/release/km003c.exe" "dist/$name/"
           Copy-Item "README.md", "LICENSE-MIT", "LICENSE-APACHE" "dist/$name/"
           Compress-Archive -Path "dist/$name" -DestinationPath "dist/$name.zip" -Force
 
       - uses: actions/upload-artifact@v7
         with:
-          name: km003c-egui-${{ matrix.platform }}
+          name: km003c-${{ matrix.platform }}
           path: dist/*.${{ matrix.archive }}
           if-no-files-found: error
 
@@ -234,12 +237,12 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
-          pattern: km003c-egui-*
+          pattern: km003c-*
           merge-multiple: true
 
       - name: Generate checksums
         working-directory: release-assets
-        run: sha256sum km003c-egui-* > SHA256SUMS
+        run: sha256sum km003c-* > SHA256SUMS
 
       - uses: softprops/action-gh-release@v3
         with:

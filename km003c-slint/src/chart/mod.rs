@@ -379,7 +379,7 @@ pub fn clear_live(app: &App, state: &Shared) {
 mod tests {
     use super::*;
 
-    const FIXTURE: &[u8] = include_bytes!("../../../km003c-egui/tests/fixtures/negotiation.km003c");
+    const FIXTURE: &[u8] = include_bytes!("../../tests/fixtures/negotiation.km003c");
 
     fn fixture() -> Document {
         Document::decode(FIXTURE, EntryFilter::default()).unwrap().0

@@ -9,6 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Slint app's **Firmware** tab: a build from ChargerLAB's catalog or a
+  `.mencrypt` file, checked against the meter, installed and read back, on
+  the desktop, in the browser and on Android.
+- `Session::reserve_usb` and `UsbReservation`: while one exists the session
+  refuses to connect, so a firmware update cannot lose the meter to a
+  pending reconnection. `PreparedFirmwareUpdate::prepare_reviewed` refuses a
+  meter that changed since the check; `FirmwareDeviceCheck` gains
+  `serial`, `installed_label`, `change_label`, `backup_file_name` and
+  `same_meter`, `FirmwareInstallStage` a `Display`, and `FirmwareRelease`
+  and `FirmwareMetadata` `notes` (and the release a `label`).
+- The Slint chart's cursor, showing the time and the value of every shown
+  series under the pointer; value axes that are stable, fitted to the data
+  in view or set by hand by scrolling and dragging them
+  (`Preferences::y_scale`, `y_ranges`); and copying PD packets as text,
+  from `pd_tracks::entry_text` and `trace_text`.
+
 - `km003c-share`, a web service that stores uploaded `.km003c` captures and
   serves them by unguessable link: upload with size, duration, free-space
   and per-address limits; the file, cacheable forever and readable from other
@@ -205,6 +221,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `PlotScaleMode::Stepped` is now `PlotScaleMode::Stable`; files saying
+  `stepped` still load.
 - `km003c-slint` is a member of the main workspace instead of an experiment
   with its own: it shares the lock file, takes its version from the
   workspace, and the workspace pins the Slint snapshot and patches `nusb`
@@ -575,6 +593,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `km003c-egui`. The Slint app (`km003c-slint`) replaces it on the desktop,
+  in the browser and on Android, with the same library underneath, and
+  releases ship it with the CLI. Its preferences that only egui used
+  (`plot_metrics`, `combine_charts`, `visible_channels`, `pd_overlay`,
+  `plot_scales`, `PlotScaleSettings`, `last_device_serial`,
+  `pd_packet_view`) are gone; older files still load. `realtime-plot-wgpu30`,
+  the renderer built against egui's wgpu, and the Trunk build went with it.
 - `km003c pd capture --adc-output`; `km003c capture record` saves the
   samples together with the PD traffic.
 - `KM003C::extract_pd_status` and `extract_pd_events`; use

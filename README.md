@@ -2,359 +2,207 @@
 
 <h1 align="center">km003c-rs</h1>
 
-<p align="center">Typed Rust library, command-line interface, GUI monitors, and Python bindings for the ChargerLAB POWER-Z KM003C USB-C power analyzer.</p>
+<p align="center">An app, a command-line tool, a Rust library and Python bindings for the ChargerLAB POWER-Z KM003C USB-C power analyzer.</p>
 
 <p align="center">
-  <a href="https://crates.io/crates/km003c-lib"><img alt="crates.io" src="https://img.shields.io/crates/v/km003c-lib.svg"></a>
-  <a href="https://docs.rs/km003c-lib"><img alt="docs.rs" src="https://img.shields.io/docsrs/km003c-lib"></a>
   <img alt="license" src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg">
   <a href="https://github.com/okhsunrog/km003c-rs/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/okhsunrog/km003c-rs/actions/workflows/ci.yml/badge.svg"></a>
 </p>
 
-## Overview
-
-`km003c-rs` provides asynchronous device communication, recorded-packet
-parsing, real-time power analysis, and USB Power Delivery capture. Physical
-values in the Rust API are type-safe [`uom`](https://docs.rs/uom) quantities.
-
-![km003c-egui screenshot](assets/screenshot.png)
-
-## Features
-
-### Device Communication
-- Dual interface support: Vendor (bulk, ~0.6ms latency) or HID (interrupt)
-- Cross-platform support using `nusb`
-- Asynchronous communication with Tokio
-- Automatic device discovery, initialization, and authentication
-
-### ADC Data Acquisition
-- Real-time voltage, current, and power measurements
-- Two modes:
-  - **Simple ADC**: Single-shot readings with temperature and statistics
-  - **AdcQueue streaming**: High-speed continuous streaming (2, 10, 50, 1000 SPS)
-- USB data line voltage measurements (D+, D-)
-- USB-C CC line voltage measurements (CC1, CC2)
-
-### USB Power Delivery Support
-- Capture and parse USB PD messages
-- Connection/disconnection event detection
-- Full PD message parsing using the `usbpd` crate
-- Support for SPR and EPR source capabilities
-- Chunked message reassembly for EPR
-- Vendor defined messages described in the PD log, including a cable
-  e-marker's Discover Identity answer on SOP' (vendor, product, speed, current
-  and voltage rating, latency, EPR)
-- Typed firmware Type-C and protocol-engine state traces
-
-### Device Information
-- Model, firmware version, hardware version
-- Serial number and UUID
-- Hardware ID and authentication level
-
-## Components
-
-### `km003c-lib`
-Core library providing:
-- Device communication and automatic initialization
-- Streaming authentication (required for AdcQueue)
-- Firmware-selected calibration authentication for level-2 operations
-- ADC and AdcQueue data parsing
-- CRC-validated read-only device settings
-- Offline recording catalog and encrypted log downloads
-- USB PD event parsing
-- Optional stateful USB PD semantic decoding through the `usbpd` feature,
-  with the PD message log, the negotiated power contract and descriptions of
-  vendor defined messages and Discover Identity answers (`pd_vdm`)
-- Typed firmware PD state-trace parsing and display entries
-- The long-running device session, measurement stream and offline recording
-  view the GUIs are built on
-- Optional live recording, offline export and polars `DataFrame` conversion
-  through the `polars` feature, with recovery of recordings a crash
-  interrupted
-- Optional preferences shared by the GUIs through the `preferences` feature
-- Complete firmware maintenance with frontend-supplied backup storage and typed
-  progress; optional `firmware-catalog` for official releases with archive fallback
-
-### `km003c-cli`
-One `km003c` executable with clap subcommands:
-- `info` - Device, firmware, and authentication information
-- `adc read` / `adc stream` - Single-shot measurements or AdcQueue streaming
-- `logs list` / `logs download` - Offline recording catalog and CSV/Parquet/JSON export
-- `pd capture` / `pd trace` - USB PD messages or internal firmware events
-- `cable` - The seated cable's e-marker identity, as text or `--json`, while the
-  meter's own *Application > Modules > USB-C eMarker* module queries it
-- `debug memory read` / `debug memory scan` - Memory inspection for protocol research
-- `firmware list` / `firmware download` - Mirrored releases and release notes
-- `firmware inspect` / `firmware check` / `firmware update` - Package validation,
-  device checks and experimental firmware installation, including downgrades
-
-Connection flags (`--interface`, `--serial`, `--no-reset`, `--reset`) and
-`--verbose` are shared and can appear before or after subcommands. HID is
-supported only for `adc read`; other commands require the vendor interface.
-Diagnostic logs go to stderr, keeping `logs list --json` machine-readable.
-Firmware commands never reset USB implicitly and reject `--reset`.
-
-### `km003c-egui`
-
-Runs on desktop and in Chromium browsers via WebUSB and WebGPU. See [browser setup,
-constraints and hardware validation](km003c-egui/WEB.md). GitHub Pages now
-publishes the Slint web app instead; build the egui one locally with Trunk.
-
-GUI application featuring:
-- Three independently configurable GPU plots for live or device-stored measurements
-- Shared wgpu core with Slint: line segments and compute min/max envelopes,
-  with incremental sample uploads and real timestamps
-- AdcQueue streaming with configurable sample rates
-- Large live V/A/W readings and Charts / Recordings / Firmware tabs
-- Remembered light, dark or system theme and interface scale, with matching GPU colours
-- Scrollable charts and an expanded single-chart view for small windows; short windows
-  collect secondary commands in Capture, while stopped readings show their age
-- Shared X-only zoom/pan, timestamp cursor and stable stepped, fitted or manual Y scales
-- Adjustable time window (2s to 5min or all data), with shared time navigation on plots and PD lanes
-- Live recording and plot-buffer export to Parquet or CSV
-- Device-stored offline recording catalog, download, plotting, and Parquet/CSV export
-- Host-integrated charge and energy with explicit missing-sample quality data
-- USB PD exchange summaries on the measurement time axis, live or from an opened
-  `.km003c` capture. Click an exchange to zoom to its Source and Sink packets,
-  then click a packet for the decoded fields and wire bytes. The PD log folds away;
-  optional firmware trace, sink detection, CC readings and the contract
-- Device settings with auth status and browser permission reuse after reload
-- Pause and resume acquisition in the same file, with retained charts available for inspection
-- Firmware upgrades, downgrades and reinstalls from the official server, archive or a local
-  `.mencrypt` package, with confirmation, verified backup and readback progress
-
-### `km003c-slint`
-New UI development focuses on [Slint](https://slint.dev). The egui monitor remains supported on
-desktop and in the browser while Slint gains feature parity. Any decision to
-retire egui also depends on validating the Slint experience in the browser.
-
-The Slint monitor runs on desktop and on Android phones with a USB-connected meter.
-
-The plot uses GPU compute by default. To run its WebGL 2-compatible drawing
-path on desktop, use `cargo run -p km003c-slint
---no-default-features --features desktop,plot-webgl`. In this mode the CPU
-finds the minimum and maximum in each visible pixel column of dense traces.
-The GPU draws the lines in both modes. A browser frontend using the Slint plot
-adapter can select WebGL 2 with `default-features = false, features = ["webgl"]`.
-
-- One chart for the meter's data and opened `.km003c` captures alike: switchable
-  VBUS, |IBUS|, power, CC and D+/D− series rendered on the GPU at up to 1000 SPS,
-  with the USB PD packets drawn over them in wire order
-- The view follows the newest data; pinch or scroll to zoom, drag back through
-  history, **Live** to follow again
-- Choose **PD packets** to browse the packets. Selecting a packet links its
-  list row and chart marker. Expand rows to compare decoded fields and raw bytes.
-  Click the plot background or press Esc to clear the selection.
-- Sink detection, CC readings and the negotiated contract under the readings,
-  and the firmware trace in the packet list
-- Record `.km003c` captures (or Parquet/CSV tables), select a range on the chart
-  and save it as a capture, even after the moment has passed, and open the
-  captures in the recordings folder from the Files tab, also on Android
-- Plot or export the recordings stored on the meter
-- Automatic reconnection when the device is replugged
-- Shares everything but the widgets with `km003c-egui` through `km003c-lib`:
-  the device session, measurements, PD log and contract, recording, export
-  and preferences. On the desktop both apps read the same preferences file.
-
-- Updates the meter's firmware on the **Firmware** tab: a build from
-  ChargerLAB's catalog or a `.mencrypt` file, checked against the meter
-  before anything is written and read back after.
-
-See [`km003c-slint/README.md`](km003c-slint/README.md) for the Android build.
-
 <p align="center">
-  <img alt="km003c-slint on Android, charts in the light theme" src="assets/km003c-slint-android-light.png" width="30%">
-  <img alt="km003c-slint on Android, charts in the dark theme" src="assets/km003c-slint-android-dark.png" width="30%">
+  <img alt="The app with a capture open: VBUS and |IBUS| with the USB PD packets over them, the packet list and the cursor" src="assets/km003c-slint-dark.png" width="49%">
+  <img alt="The same in the light theme" src="assets/km003c-slint-light.png" width="49%">
 </p>
 
-### `km003c-share`
-A web service that stores uploaded `.km003c` captures and serves them by
-unguessable link, with a link preview and a summary of the PD traffic. See
-[`km003c-share/README.md`](km003c-share/README.md).
+The KM003C measures VBUS, IBUS, CC1/CC2 and D+/D− up to 1000 times a second
+and watches the USB Power Delivery traffic between a charger and what it
+charges. This project talks to it over USB without the vendor's software:
 
-### Python Bindings
+- **The app** (`km003c-slint`), on Linux, Windows, macOS, Android and in
+  Chromium browsers: live measurements and PD packets on one chart,
+  recordings, captures you can share by link, the meter's settings and its
+  firmware.
+- **The CLI** (`km003c`): measurements, PD capture, `.km003c` captures, the
+  meter's stored recordings, cable e-markers and firmware updates from a
+  terminal.
+- **The library** (`km003c-lib`): everything the two above do, as typed async
+  Rust, with physical values as [`uom`](https://docs.rs/uom) quantities.
+- **Python bindings** (`pip install km003c`): the packet parser.
+- **`km003c-share`**: the service behind the share links,
+  [pd.okhsunrog.dev](https://pd.okhsunrog.dev).
 
-Python bindings expose the parser using numeric properties with explicit unit
-suffixes such as `vbus_v`, `ibus_a`, and `power_w`.
+How the protocol works is documented in
+[km003c-protocol-research](https://github.com/okhsunrog/km003c-protocol-research).
 
-## Quick Start
+## Getting it
 
-### Prerequisites
-- Rust 1.99.1+
-- USB access permissions (udev rules on Linux)
-- POWER-Z KM003C device
+- **Desktop app and CLI**: archives for Linux, Windows and macOS are attached
+  to [GitHub Releases](https://github.com/okhsunrog/km003c-rs/releases).
+- **In the browser**: [okhsunrog.github.io/km003c-rs](https://okhsunrog.github.io/km003c-rs/)
+  in Chrome, Edge or another browser with WebUSB. Other browsers open
+  captures and shared links only.
+- **Android**: build the APK as described in
+  [`km003c-slint/README.md`](km003c-slint/README.md#android).
+- **Python**: `pip install km003c`.
+- **From source**: `cargo run --release -p km003c-slint` for the app and
+  `cargo install --path km003c-cli --locked` for the CLI; see
+  [Building](#building).
 
-### Installation
+For now new versions are published as GitHub Releases only, not on
+crates.io: the workspace depends on a few libraries by git, which crates.io
+does not accept — a branch of [`usbpd`](https://github.com/okhsunrog/usbpd)
+with Discover Identity decoding, a Slint development snapshot and the
+[nusb Android branch](https://github.com/kevinmehall/nusb/pull/150). Once
+those changes are released upstream, the crates go back to crates.io. Until
+then, use the library from git:
 
-```bash
-git clone https://github.com/okhsunrog/km003c-rs.git
-cd km003c-rs
-cargo build --release
+```toml
+[dependencies]
+km003c-lib = { git = "https://github.com/okhsunrog/km003c-rs", tag = "v0.4.0" }
 ```
 
-### Linux USB Permissions
+### USB access on Linux
 
-Create udev rules for non-root access:
+Install the udev rule so the meter is usable without root:
 
 ```bash
-sudo cp 71-powerz-km003c.rules /etc/udev/rules.d/
+sudo install -m 0644 71-powerz-km003c.rules /etc/udev/rules.d/
 sudo udevadm control --reload-rules
-sudo udevadm trigger
 ```
 
-The rules use the `uaccess` tag for secure, dynamic access to logged-in users.
+then replug the meter. It uses the `uaccess` tag, which grants access to the
+logged-in user. The browser additionally needs the meter's vendor interface
+free of the kernel's `powerz` hwmon driver; see
+[the web app's Linux setup](km003c-slint/README.md#linux-setup) for an
+optional rule that releases it. On Windows, interface 0 must use WinUSB for
+the browser; the desktop app and the CLI need no driver change.
 
-The browser monitor also needs interface 0 to be free of the `powerz` kernel
-driver. An optional rule automatically releases it; see
-[Linux WebUSB setup](km003c-egui/WEB.md#linux-setup), including its effect on hwmon
-and NixOS installation.
+## The app
 
-### Usage Examples
+One chart shows the meter's data, or an opened capture, with the USB PD
+packets drawn over it as labels in the order they crossed the wire:
 
-#### ADC Reading
+- VBUS, |IBUS|, power, CC1, CC2, D+ and D− at 2, 10, 50 or 1000 SPS, drawn on
+  the GPU; one axis per unit, stable, fitted to the view or set by hand.
+- Pinch or scroll to zoom, drag back through history, **Live** to follow the
+  meter again. The cursor shows the values under the pointer.
+- **PD packets** lists them with their decoded fields and raw bytes, and
+  copies them as text. Sink detection, CC voltages and the negotiated
+  contract show under the readings.
+- Record `.km003c` captures or Parquet/CSV tables. Select a range — even
+  after the moment has passed — and save it, or **Share…** it as a link that
+  opens in the web app.
+- Download, plot and export the recordings stored on the meter.
+- Read and change the meter's settings: language, brightness, screen timeouts,
+  theme and orientation.
+- Install a newer, older or the same firmware from ChargerLAB's catalog or a
+  file, checked against the meter first and read back after.
+- Light, dark and system themes; it reconnects on its own when the meter is
+  replugged.
+
+[`km003c-slint/README.md`](km003c-slint/README.md) describes it in full,
+with the web app and the Android build.
+
+## The CLI
 
 ```bash
-cargo run --bin km003c -- info
-cargo run --bin km003c -- adc read
+km003c info                                   # model, firmware, serial, authentication
+km003c adc read                               # one measurement
+km003c adc stream --rate 1000 --duration 10   # AdcQueue streaming
+km003c pd capture                             # PD messages as they arrive
+km003c pd trace --polls 10                    # the firmware's PD state trace
+km003c cable                                  # the seated cable's e-marker, or --json
+km003c settings show                          # the meter's settings
+km003c settings set --brightness 60 --dim-after 30
+km003c logs list                              # recordings stored on the meter
+km003c logs download --latest --output recording.parquet
+km003c capture record --duration 60 --title "charger ↔ phone"
+km003c capture info capture.km003c --pd
+km003c capture export capture.km003c -o power.parquet
+km003c firmware list
+km003c firmware update KM003C_V2.0.7.mencrypt --yes
 ```
 
-#### AdcQueue Streaming
+`km003c --help` and `km003c <command> --help` list every option. Connection
+flags (`--interface`, `--serial`, `--no-reset`, `--reset`) and `--verbose`
+can stand before or after the subcommand. HID works for `adc read` only;
+everything else uses the vendor interface. Logs go to stderr, so
+`--json` output stays machine-readable.
 
-```bash
-cargo run --bin km003c -- adc stream --rate 50 --duration 10
-
-# Print every sample; current is displayed in amperes.
-cargo run --bin km003c -- adc stream --rate 1000 --duration 10 --every 1
-```
-
-#### Captures
-
-```bash
-cargo run --bin km003c -- capture record --duration 60 --title "charger ↔ phone"
-cargo run --bin km003c -- capture info km003c-1796201394.km003c --pd
-cargo run --bin km003c -- capture export km003c-1796201394.km003c -o power.parquet
-```
+### Captures
 
 `capture record` saves what the meter sends — PD event records, the PD status
 block of every poll and AdcQueue samples (1000 SPS by default) — to a
-`.km003c` file, an [MCAP](https://mcap.dev) file in which the samples and
+`.km003c` file: an [MCAP](https://mcap.dev) file in which the samples and
 status blocks are stored column by column with
-[pco](https://github.com/pcodec/pcodec): about 3 KB/s at 1000 SPS. Nothing is
-decoded or integrated before saving, so a better decoder also reads old
-captures better. All streams use the meter's millisecond clock, so PD
-messages and samples line up without host timestamps. `--trace` adds the
-firmware's PD trace, `--raw` keeps every response whole as well, and
-`--identify` stores the meter's serial number and UUID, which are left out by
-default. A capture that was cut short reads up to its last ten-second block.
-`capture info --pd` prints the decoded PD log; `capture export` writes the
-measurements in the recording schema below.
+[pco](https://github.com/pcodec/pcodec), about 3 KB/s at 1000 SPS. Nothing is
+decoded before saving, so a better decoder also reads old captures better.
+All streams use the meter's millisecond clock, so PD messages and samples
+line up without host timestamps. `--trace` adds the firmware's PD trace,
+`--raw` keeps every response whole, and `--identify` stores the meter's
+serial number and UUID, which are left out by default. A capture cut short
+reads up to its last ten-second block. The app records and opens the same
+files.
 
-#### USB PD Capture
+### Recordings
 
-```bash
-cargo run --bin km003c -- pd capture
-cargo run --bin km003c -- pd capture --adc --rate 1000 --duration 60
-cargo run --bin km003c -- pd trace --polls 10
-```
+Parquet and CSV recordings, from the app, from `capture export` and from the
+meter's stored logs, share one 22-column schema: elapsed time, the meter's
+own time (`device_time_ms`), VBUS/IBUS/power, CC1/CC2/D+/D−, cumulative
+charge and energy, and sample quality. Integer electrical columns carry their
+unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
+`charge_uah` and `energy_uwh`, positive throughput in
+`charge_throughput_uah` and `energy_throughput_uwh`.
 
-`pd capture` prints PD messages as they arrive; with `--adc` it polls
-AdcQueue on the same connection and prints every N-th sample (`--every`). Use
-`capture record` to save them.
+Charge and energy integrate with the trapezoidal rule over the meter's clock.
+A missing interval is kept as a linear estimate and marked by
+`missing_samples`, `gap_duration_us`, `interpolated` and their cumulative
+counterparts; samples the meter sends twice are dropped and counted in
+`discarded_repeats`. The meter's stored logs lack device time, the sample
+rate, gap quality, CC and D+/D−; those columns are null rather than zero.
 
-#### Offline Recordings
+On the desktop a recording goes to a journal first, flushed after every
+batch, and becomes the Parquet or CSV file when it stops; after a crash the
+next start converts the journal it left.
 
-```bash
-cargo run --bin km003c -- logs list
-cargo run --bin km003c -- logs download --latest --output recording.csv
-cargo run --bin km003c -- logs download --index 0 --output recording.parquet
-cargo run --bin km003c -- logs download --latest --format json
-```
+`logs download` picks a recording by `--index` or `--latest` (the highest
+numbered `A<number>.d`; the meter keeps no timestamps), and writes CSV,
+Parquet or JSON by the output's extension.
 
-Choose exactly one of `--index` and `--latest`. The meter does not expose
-recording timestamps: `--latest` selects the highest numbered `A<number>.d`
-filename, and asks for `--index` if it encounters an unfamiliar naming scheme.
-The output format follows the `.csv`, `.parquet`, or `.json` extension;
-without an output path or explicit `--format`, it defaults to CSV.
-CSV and Parquet use the same 22-column recording schema as the GUIs. JSON
-contains the recording metadata and samples in the device's raw units.
-
-#### Command-line Installation and Help
+### Firmware
 
 ```bash
-cargo install --path km003c-cli --locked
-km003c --help
-km003c logs download --help
-km003c --no-reset logs download --latest --output recording.csv
-km003c debug memory read 0x420 --size 64
-```
-
-`km003c` replaces the former `adc_simple`, `adc_queue_simple`, `test_usbpd`,
-`offline-log`, `pd_trace`, and `memory_scan` executables. Update scripts to use
-the corresponding subcommands above. The library's `settings` and
-`calibration_auth` examples remain available through `cargo run --example`.
-
-#### Firmware
-
-```bash
-km003c firmware list
-# From DFU: download and install the latest release, without a local package.
-km003c firmware install --yes
-# Or select a version or build ID:
-km003c firmware install 2.0.7 --yes
+km003c firmware list                          # catalog with release notes
+km003c firmware install 2.0.7 --yes           # download and install, also from DFU
 km003c firmware download 2.0.7 -o KM003C_V2.0.7.mencrypt
 km003c firmware inspect KM003C_V2.0.7.mencrypt
 km003c --serial 007965 firmware check KM003C_V2.0.7.mencrypt
-# Writes flash. --backup PATH optionally saves the installed application first:
-km003c --serial 007965 firmware update KM003C_V2.0.7.mencrypt --yes
+km003c --serial 007965 firmware update KM003C_V2.0.7.mencrypt --yes [--backup PATH]
 ```
 
-`list`, `download` and `inspect` do not access USB. The library tries the official
-catalog and objects first, then the public
-[km003c-resources archive](https://okhsunrog.github.io/km003c-resources/) if HTTP,
-catalog parsing or package validation fails. Fallback requires the same version,
-date, size and firmware CRC. Archive-selected packages also retain whole-file
-SHA-256 verification. The CLI reports the source and fallback reason.
-Bundled credentials remain encrypted in the library; no Windows EXE is required.
-Existing output files are never overwritten. If a version has multiple builds,
-pass the build ID printed by `firmware list` in place of the version argument.
-`install` downloads the package in memory and uses the same checks and update
-flow as `update`. It selects the release marked latest by the official catalog;
-when using the archive, it selects the highest numeric version and newest build
-date. Ambiguous latest builds must be selected by ID.
+`list`, `download` and `inspect` do not touch USB. Packages come from the
+official catalog first and from the public
+[km003c-resources archive](https://okhsunrog.github.io/km003c-resources/)
+when that fails; a fallback package must match the version, date, size and
+firmware CRC, and archive packages also their SHA-256. `check` reads the
+meter without rebooting or writing. `update` switches the meter to DFU,
+writes, reboots and reads the whole application back; `--backup` first saves
+the installed application, read twice and checked. Older and same versions
+install like newer ones.
 
-Official Windows applications, manuals and source archives are kept as
-[km003c-resources Release assets](https://github.com/okhsunrog/km003c-resources/releases),
-including complete historical `orig_app` snapshots.
+Firmware installation is experimental. On hardware 2.1, releases 1.8.6,
+1.9.5, 1.9.9, 2.0.0, 2.0.1, 2.0.5, 2.0.6 and 2.0.7 were installed and read
+back, including a round trip back to the original 1.9.9 that matched its
+backup. Recovery from an interrupted update is untested. See
+[FIRMWARE.md](FIRMWARE.md) for the protocol and the validation notes.
 
-`check` reads device identity without rebooting or writing flash. `update`
-switches the same physical USB port into DFU, writes the package, then reboots
-and checks the complete application by reading it back. No backup is made by
-default, since every official release can be downloaded again; with
-`--backup PATH` the installed application is first read twice, checked against
-its vectors, identity and CRC, and saved. The GUI offers the same as an
-unchecked option. In DFU there is no application to back up. A failed transfer leaves DFU
-available for a fresh update attempt; data blocks are never retried automatically.
-
-Older and same-version packages use the same update command. The inspected
-bootloader has no version-order check, so the client does not prohibit a
-downgrade. A release still needs to support the meter's hardware revision.
-The backup is the installed application, including its committed metadata;
-it is not a `.mencrypt` package or a complete device/calibration backup.
-
-Firmware installation is experimental. On hardware 2.1, the complete cycle
-`1.9.9 (2025.9.22) -> 2.0.7 -> original 1.9.9` passed full readback checks;
-the final application matched its original backup and the acquired bootloader
-region was unchanged. Releases 1.8.6, 1.9.5, 2.0.0, 2.0.1, 2.0.5 and 2.0.6
-were installed and read back on the same meter too. Interrupted-update recovery remains untested. See
-[firmware protocol and hardware validation notes](FIRMWARE.md).
-
-#### Firmware compatibility
+### Firmware compatibility
 
 Some payloads changed with firmware 2.0.0, so responses decode by the meter's
 firmware version (`ParseContext`). Firmware 2.0.0 and later serve AdcQueue,
-PdTrace and UFCS without StreamingAuth, fill ADC reply bytes 38-43 with other
-values than the CC2/D+/D- averages, stamp PdTrace in milliseconds rather than
-seconds with new marker codes, and append a CRC-32 to LogMetadata entries.
+PdTrace and UFCS without StreamingAuth, fill ADC reply bytes 38–43 with other
+values than the CC2/D+/D− averages, stamp PdTrace in milliseconds with new
+marker codes, and append a CRC-32 to LogMetadata entries.
 
 | Firmware | Layout | Checked on a meter (HW 2.1) |
 |----------|--------|-----------------------------|
@@ -363,80 +211,10 @@ seconds with new marker codes, and append a CRC-32 to LogMetadata entries.
 | other releases | that of the nearest older checked release | no |
 
 An unchecked version decodes like the nearest older checked release, with a
-warning, as behaviour persists until a release changes it. Without a version,
-as for a capture with no metadata, the 2.x layout is assumed. Hardware
-revisions other than 2.1 are untested.
+warning. Without a version, as for a capture with no metadata, the 2.x layout
+is assumed. Hardware revisions other than 2.1 are untested.
 
-#### GUI Application
-
-On NixOS, enter the development shell first. It provides the Wayland, X11 and
-Vulkan libraries needed by the desktop GUI, including runtime library paths:
-
-```bash
-nix develop
-cargo run --release --bin km003c-egui
-```
-
-The Rust version comes from `rust-toolchain.toml` through rustup.
-The shell also selects a trusted CA bundle for OpenSSL/Python, preserving an
-existing `SSL_CERT_FILE` or Nix CA configuration. TLS verification stays enabled.
-
-Browser: the [web app](https://okhsunrog.github.io/km003c-rs/) is the Slint
-app, published from `main` to GitHub Pages; see `km003c-slint/README.md`. To
-run the egui monitor in a browser, install Trunk 0.21.14 and run
-`trunk serve --release` from the repository root. See
-[browser instructions](km003c-egui/WEB.md).
-
-```bash
-cargo run --bin km003c-egui
-
-cargo run --release -p km003c-slint
-```
-
-The GUI records the complete AdcQueue sample set, independently of which three
-measurements are currently plotted. Parquet is the default format; CSV is
-available for compatibility. Each row contains the elapsed time, the meter's
-own time (`device_time_ms`), sample quality, VBUS/current/power, CC1/CC2/D+/D- voltages, and cumulative
-charge and energy. Integer electrical columns use units in their names
-(`*_uv`, `*_ua`, and `*_uw`). Signed net accumulation is stored in
-`charge_uah` and `energy_uwh`; positive transferred totals are stored in
-`charge_throughput_uah` and `energy_throughput_uwh`.
-
-Charge and energy use trapezoidal integration over the meter's millisecond clock.
-If samples are missing, the interval is retained as a linear estimate rather
-than invalidating the rest of the recording. The affected row and cumulative
-quality are exposed through `missing_samples`, `gap_duration_us`,
-`interpolated`, `cumulative_missing_samples`, and
-`cumulative_interpolated_duration_us`. Samples the meter sends a second time
-(after a poll races its ring buffer) are excluded from plots and integration
-and counted by `discarded_repeats` and `cumulative_discarded_repeats`. The
-GUI reports completeness as the fraction of elapsed time covered by received
-intervals rather than estimated gap intervals.
-
-The **Offline Recordings** section loads the catalog stored by the KM003C,
-downloads a selected entry, and switches the same three plots between live and
-offline data. Offline exports use the same 22-column Parquet/CSV schema as live
-captures. Fields that the device does not store in offline samples—device
-time, sample rate, gap quality, CC1/CC2, and D+/D-—are null rather than
-fabricated as zero. Signed charge and energy preserve the device accumulators;
-positive throughput is derived from the absolute changes between successive
-device accumulator values.
-
-On desktop, a live recording is first appended to a journal, flushed after
-every batch, and becomes the Parquet or CSV file when the recording stops. If
-the app crashes or is killed mid-recording, the next start converts the journal it
-left, so the samples up to the crash are kept. Both GUIs remember the sample
-rate, time window, plotted metrics, recording format and PD log filters. On
-the desktop they share `~/.config/km003c/preferences.json` and the journal
-directory `~/.local/share/km003c/journal` (the platform's equivalents on macOS
-and Windows); the Slint app saves recordings to `~/Documents/KM003C`, and on
-Android to the app's external files directory.
-
-In the browser, recordings stay in memory until stopped and downloaded, and
-preferences use localStorage. Closing the tab loses an unfinished recording;
-see [browser limits](km003c-egui/WEB.md#platform-constraints).
-
-## Library Usage
+## The library
 
 ```rust
 use km003c_lib::uom::si::electric_current::ampere;
@@ -445,57 +223,62 @@ use km003c_lib::{DeviceConfig, SampleRate, KM003C};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Connect with vendor interface (Full mode - includes init and auth)
+    // The vendor interface, initialized and authenticated.
     let mut device = KM003C::new(DeviceConfig::vendor()).await?;
+    println!("{}", device.state().unwrap());
 
-    // Access device info (always available in Full mode)
-    let state = device.state().unwrap();
-    println!("{}", state);  // Pretty-printed device info
-    println!("AdcQueue enabled: {}", state.adcqueue_enabled);
-
-    // Simple ADC reading
     let adc = device.request_adc_data().await?;
-    println!("Voltage: {:.3} V", adc.vbus.get::<volt>());
-    println!("Current: {:.3} A", adc.ibus.get::<ampere>());
+    println!("{:.3} V, {:.3} A", adc.vbus.get::<volt>(), adc.ibus.get::<ampere>());
 
-    // AdcQueue streaming (if authenticated)
     if device.adcqueue_enabled() {
         device.start_graph_mode(SampleRate::Sps50).await?;
         // ... poll for samples ...
         device.stop_graph_mode().await?;
     }
-
     Ok(())
 }
 ```
 
-### Memory reads
+What it covers:
 
-Use the correlated high-level operation for a connected device. It validates
-the transaction, confirmation address and size, receives all encrypted USB
-transfers, and removes AES block padding:
+- Discovery, initialization and authentication over the vendor (bulk) or HID
+  interface, with `nusb` on Linux, Windows, macOS, Android and WebUSB.
+- Single ADC readings and AdcQueue streaming at 2–1000 SPS, with the CC and
+  D+/D− lines.
+- USB PD capture and, with the `usbpd` feature, stateful decoding: the PD
+  log, SPR/EPR capabilities, chunked messages, the negotiated contract, vendor
+  defined messages and a cable e-marker's Discover Identity answer.
+- The firmware's Type-C and protocol-engine trace.
+- The meter's settings, read and written; device information; memory reads.
+- The recordings stored on the meter, and live recording and export to
+  Parquet/CSV with crash recovery (`polars` feature).
+- `.km003c` captures (`capture` feature).
+- `Session`, the long-running connection the app is built on: streaming,
+  reconnection, offline downloads and settings between polls, and a USB
+  reservation for firmware updates.
+- Firmware maintenance with progress events and frontend-supplied backup
+  storage; the catalog and downloads with `firmware-catalog`.
+- The app's preferences (`preferences` feature).
+
+```rust
+// Vendor interface: full access, the fastest.
+let config = DeviceConfig::vendor();
+// HID: ADC and PD polling only.
+let config = DeviceConfig::hid();
+// Without a USB reset (the default on macOS).
+let config = DeviceConfig::vendor().skip_reset();
+```
+
+Memory reads are correlated and decrypted for you:
 
 ```rust
 let hardware_id = device.read_memory_block(0x4001_0450, 12).await?;
-assert_eq!(hardware_id.len(), 12);
 ```
 
-For offline protocol research on previously captured ciphertext, use the pure
-decrypt helper instead of a device receive method:
+and `km003c_lib::auth::decrypt_memory_read_response` decrypts captured
+ciphertext offline. Stored recordings:
 
 ```rust
-let plaintext_blocks = km003c_lib::auth::decrypt_memory_read_response(&ciphertext)
-    .ok_or("ciphertext must contain complete AES blocks")?;
-```
-
-The offline helper returns complete decrypted AES blocks because a capture does
-not itself carry the originally requested byte count.
-
-Stored recordings have a higher-level API. Metadata requests return every
-catalog entry; each entry carries the memory offset needed to download that
-specific log:
-
-```rust,no_run
 let catalog = device.request_log_metadata().await?;
 if let Some(metadata) = catalog.into_iter().next() {
     let log = device.download_offline_log(metadata).await?;
@@ -503,123 +286,61 @@ if let Some(metadata) = catalog.into_iter().next() {
 }
 ```
 
-### Python bindings
-
-Install the published wheels:
+## Python
 
 ```bash
 pip install km003c
 ```
 
-Wheels are built against the stable ABI, so one wheel per platform covers
-CPython 3.8 and newer.
-
-To build and test the extension from a checkout instead:
-
-```bash
-uv sync --locked
-uv run maturin develop
-uv run pytest -q test_bindings.py
-```
-
-Context-free AdcQueue parsing preserves raw auxiliary-line counts because their
-scale depends on the configured graph rate. Decode them explicitly when the
-rate used by `StartGraph` is known:
+One stable-ABI wheel per platform covers CPython 3.8 and newer. Values carry
+their unit in the name (`vbus_v`, `ibus_a`, `power_w`). AdcQueue's auxiliary
+lines depend on the graph rate, so decode them when it is known:
 
 ```python
 packet = km003c.parse_packet(captured_bytes)
-raw_queue = packet["DataResponse"]["payloads"][0]
-queue = raw_queue.decode(km003c.RATE_50_SPS)
-
-# Or parse directly with the known rate.
+queue = packet["DataResponse"]["payloads"][0].decode(km003c.RATE_50_SPS)
+# or
 packet = km003c.parse_packet_with_graph_rate(captured_bytes, km003c.RATE_50_SPS)
 ```
 
-### Device Configuration
+## Building
 
-```rust
-// Vendor interface (Full mode) - recommended, fastest
-let config = DeviceConfig::vendor();
+The repository pins Rust 1.99.1 in `rust-toolchain.toml`. On NixOS, `nix
+develop` provides the Wayland, X11 and Vulkan libraries the app needs. Common
+tasks are in the [`justfile`](justfile):
 
-// HID interface (Basic mode) - most compatible, ADC/PD polling only
-let config = DeviceConfig::hid();
-
-// Skip USB reset (default on macOS for compatibility)
-let config = DeviceConfig::vendor().skip_reset();
+```bash
+just gui          # run the app
+just test         # the offline test suite
+just lint         # Clippy with warnings denied
+just ci           # format, tests, lint, docs and the Python bindings
+just web          # build the web app and serve it on localhost:8080
+just slint-mcp-test   # drive the app headless through Slint's MCP server
 ```
 
-## Protocol Research
-
-This implementation is based on reverse engineering documented at:
-**[km003c-protocol-research](https://github.com/okhsunrog/km003c-protocol-research)**
-
-The research repository contains:
-- A capture-backed protocol reference and an explicit list of remaining gaps
-- USB transport documentation
-- PCAPNG captures and analysis tools
-- Firmware analysis notes
-
-## Development Status
-
-### Working Features
-- Device discovery and dual-interface communication
-- Automatic initialization and streaming authentication
-- Simple ADC measurements
-- AdcQueue high-speed streaming (2-1000 SPS)
-- USB PD message capture and parsing
-- Memory read for device info/calibration
-- Real-time GUIs with plotting, on desktop, in the browser and on Android
-
-### Validation
+Tests use recorded device traffic and need no meter; hardware recipes such as
+`just hardware-stream 50 10` are kept apart. The Python development tools
+need Python 3.10 or newer.
 
 | Target | Coverage |
 |---|---|
-| Linux | Tests, lint, docs, package verification, and real KM003C hardware |
-| macOS | Workspace compile check; USB reset is skipped by default |
-| Windows | Workspace compile check |
+| Linux | Tests, lint, docs, the headless app, and a real KM003C |
+| macOS, Windows | Workspace compile check |
+| Browser | Both web builds linted; recording tests in headless Chrome |
 | Python 3.13 | Extension build and binding tests |
-| Android | `km003c-slint` on a Pixel 8 Pro with a real KM003C; not built in CI |
+| Android | The app on a Pixel 8 Pro with a real KM003C; not built in CI |
 
-Protocol tests use recorded device traffic and do not require USB hardware.
-Live testing was performed on firmware 1.9.9 with a Pixel 8 Pro PPS charging
-through the meter. AdcQueue sample timing was checked at 2, 10, 50, and
-1000 SPS; auxiliary CC/D-line scaling was compared with simultaneous ADC
-measurements.
+## Related projects
 
-## Development
-
-The Python development tools require Python 3.10 or newer. The package itself
-continues to support Python 3.8 or newer.
-
-Common tasks are available through [`just`](https://just.systems):
-
-```bash
-just fmt
-just test
-just lint
-just ci
-```
-
-Hardware commands are deliberately separate from the offline CI gate; use
-`just hardware-stream 50 10` only with a KM003C connected.
-
-## Requirements
-
-- **Rust**: 1.99.1 or newer
-- **Platforms**: Linux, Windows, macOS; Android for `km003c-slint`
-- **Hardware**: POWER-Z KM003C
-
-## Contributing
-
-Contributions welcome! See the research repository for protocol details.
+- [km003c-protocol-research](https://github.com/okhsunrog/km003c-protocol-research):
+  the protocol reference, captures and the remaining gaps.
+- [km003c-resources](https://github.com/okhsunrog/km003c-resources): archived
+  firmware, official applications and manuals.
+- [usbpd](https://crates.io/crates/usbpd): the USB PD protocol library the
+  decoding builds on.
 
 ## License
 
 Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or
-[MIT license](LICENSE-MIT) at your option.
-
-## Related Projects
-
-- **[km003c-resources](https://github.com/okhsunrog/km003c-resources)** - Archived firmware, official applications and manuals
-- **[km003c-protocol-research](https://github.com/okhsunrog/km003c-protocol-research)** - Protocol reverse engineering
-- **[usbpd](https://crates.io/crates/usbpd)** - Rust USB PD protocol library
+[MIT license](LICENSE-MIT) at your option. The app uses Slint under its
+royalty-free license.

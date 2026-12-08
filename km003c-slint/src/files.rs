@@ -521,7 +521,7 @@ mod tests {
     fn saved_captures_are_listed_newest_first() {
         let dir = std::env::temp_dir().join(format!("km003c-slint-captures-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let capture = Capture::read(include_bytes!("../../km003c-egui/tests/fixtures/negotiation.km003c")).unwrap();
+        let capture = Capture::read(include_bytes!("../tests/fixtures/negotiation.km003c")).unwrap();
         write_capture(&dir.join("older.km003c"), &capture).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         write_capture(&dir.join("newer.km003c"), &capture).unwrap();

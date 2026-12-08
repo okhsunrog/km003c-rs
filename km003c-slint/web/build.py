@@ -25,5 +25,5 @@ copyfile(project.parent / "assets/km003c-logo.svg", site / "km003c-logo.svg")
 # The example opened when the page has no capture of its own to show: a
 # phone negotiating with a charger, recorded from a real meter.
 copyfile(project.parent / "km003c-share/tests/fixtures/phone-live.km003c", site / "phone-live.km003c")
-copyfile(project.parent / "km003c-egui/tests/fixtures/negotiation.km003c", site / "negotiation.km003c")
+copyfile(project / "tests/fixtures/negotiation.km003c", site / "negotiation.km003c")
 print(site)

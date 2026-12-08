@@ -293,7 +293,7 @@ just share-db-stop
 `cargo test -p km003c-share` runs the unit tests, which include summaries of
 the fixtures in `tests/fixtures/`:
 
-- `negotiation.km003c`: synthetic, from `km003c-egui`.
+- `negotiation.km003c`: synthetic, the same as `km003c-slint/tests/fixtures`.
 - `phone-live.km003c`: a phone negotiating PPS with a power brick through an
   e-marked cable, recorded on firmware 2.0.7.
 

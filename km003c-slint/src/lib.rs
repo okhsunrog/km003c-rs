@@ -3,9 +3,9 @@
 //! The device session from km003c-lib runs on a Tokio runtime. Its samples
 //! and PD events go into a [`km003c_lib::Timeline`] on the UI thread, the same
 //! kind of document an opened capture is, and `slint-realtime-plot` draws its
-//! series on the GPU each frame. Recording, offline export, the PD contract
-//! and the preferences come from km003c-lib as well, so they behave as in the
-//! egui app.
+//! series on the GPU each frame. Recording, offline export, the PD contract,
+//! firmware updates and the preferences come from km003c-lib as well, so the
+//! app only shows them.
 
 slint::include_modules!();
 

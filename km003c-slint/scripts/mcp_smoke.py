@@ -106,7 +106,7 @@ def exercise(binary, output, backend="headless-software"):
         env["SLINT_MCP_PORT"] = str(port)
         client = Mcp(port)
         with (output / "app.log").open("w") as log:
-            fixture = Path(__file__).resolve().parents[2] / "km003c-egui/tests/fixtures/negotiation.km003c"
+            fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/negotiation.km003c"
             process = subprocess.Popen([str(binary), str(fixture)], env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 deadline = time.monotonic() + 30

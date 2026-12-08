@@ -44,7 +44,8 @@ pub fn main() {
     run(desktop_dirs(), |_| {});
 }
 
-/// The egui app uses the same preferences file and journal directory.
+/// The preferences in the user's config directory, the journal of a running
+/// recording in the local data directory, and recordings in Documents/KM003C.
 #[cfg(not(target_os = "android"))]
 fn desktop_dirs() -> Dirs {
     let config = dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("km003c");
