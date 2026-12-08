@@ -236,6 +236,17 @@ with one, and `Slider` counts its value and its stops from its minimum (a
 click on the brightness slider read 10 % low) with a thumb no taller than
 the space it takes.
 
+### Skia or FemtoVG
+
+The desktop and Android builds draw the interface with Skia, the browser
+build with FemtoVG on wgpu; Slint's Android backend offers only Skia.
+`--no-default-features --features desktop-femtovg,plot-compute` builds the
+desktop with FemtoVG instead. Compared on Linux (Intel Arc, Vulkan): the
+stripped binary is 63.0 MB against Skia's 65.7, a clean release build takes
+about as long (Skia comes prebuilt), and live at 1000 SPS both use about 11 %
+of a core and 100–110 MB. The layout is the same; FemtoVG draws text a
+little heavier. Skia stays the default.
+
 ## Web app
 
 The same app runs in the browser, published from `main` to

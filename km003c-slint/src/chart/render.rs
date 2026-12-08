@@ -49,7 +49,7 @@ impl State {
             *cache = Some(Waveform {
                 doc: Rc::downgrade(doc_rc),
                 buffer: PlotBuffer::new(N, CAPACITY),
-                renderer: PlotRenderer::new(
+                renderer: PlotRenderer::with_format(
                     device,
                     queue,
                     PlotConfig {
@@ -59,6 +59,12 @@ impl State {
                         y_max: 1.,
                         auto_range: false,
                         channel_colors: vec![[1.; 4]; N],
+                    },
+                    // See crate::plot_color.
+                    if crate::FEMTOVG {
+                        slint::wgpu_31::wgpu::TextureFormat::Rgba8Unorm
+                    } else {
+                        slint::wgpu_31::wgpu::TextureFormat::Rgba8UnormSrgb
                     },
                 ),
                 loaded: None,

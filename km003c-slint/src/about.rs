@@ -37,11 +37,7 @@ fn platform() -> String {
 
 /// What draws the interface, and how the chart reduces its data.
 fn rendering() -> (&'static str, &'static str) {
-    let interface = if cfg!(target_arch = "wasm32") {
-        "FemtoVG on wgpu"
-    } else {
-        "Skia"
-    };
+    let interface = if crate::FEMTOVG { "FemtoVG on wgpu" } else { "Skia" };
     let chart = if cfg!(feature = "plot-webgl") {
         "WebGL 2 path: the CPU finds each column's extremes"
     } else {

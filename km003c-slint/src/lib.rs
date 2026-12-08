@@ -34,11 +34,21 @@ mod scale;
 /// Frames the chart's GPU buffer holds: 4.4 minutes at 1000 SPS.
 const CAPACITY: usize = 1 << 18;
 
-// The plot texture is sRGB, so shader colors are linear.
+/// Whether FemtoVG draws the interface: in the browser, and on a desktop
+/// built with `desktop-femtovg` alone. Skia does everywhere else.
+const FEMTOVG: bool = cfg!(target_arch = "wasm32") || (cfg!(feature = "desktop-femtovg") && !cfg!(feature = "desktop"));
+
+/// A series' colour for the plot shader. Skia samples the plot's sRGB
+/// texture with the sRGB decode, so the shader writes linear colours.
+/// FemtoVG shows a texture's bytes as they are, so under it the plot is a
+/// plain RGBA texture and the colours stay as the palette gives them;
+/// written linear, they came out much darker.
 fn plot_color(color: slint::Color, visible: bool) -> [f32; 4] {
     let linear = |v: u8| {
         let v = f32::from(v) / 255.0;
-        if v <= 0.04045 {
+        if FEMTOVG {
+            v
+        } else if v <= 0.04045 {
             v / 12.92
         } else {
             ((v + 0.055) / 1.055).powf(2.4)

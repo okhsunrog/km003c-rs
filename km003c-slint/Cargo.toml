@@ -21,6 +21,9 @@ plot-compute = ["slint-realtime-plot/compute"]
 plot-webgl = ["slint-realtime-plot/webgl"]
 web = ["slint/backend-winit", "slint/renderer-femtovg-wgpu"]
 desktop = ["slint/backend-winit", "slint/renderer-skia"]
+# The desktop with FemtoVG on wgpu, the web build's renderer, instead of
+# Skia; for comparing the two.
+desktop-femtovg = ["slint/backend-winit", "slint/renderer-femtovg-wgpu"]
 android = ["slint/backend-android-activity-06", "plot-compute"]
 mcp = ["slint/mcp"]
 

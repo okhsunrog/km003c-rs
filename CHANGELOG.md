@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which needs a JNI setup the app does not do.
 - The Android build needs NDK r30: skia-bindings 0.157's prebuilt Skia
   links a libc++ function older NDKs lack, and the app closed at start.
+- A `desktop-femtovg` feature builds the Slint desktop app with FemtoVG on
+  wgpu, the browser build's renderer, instead of Skia, for comparing the
+  two.
 - An About tile on the Slint app's Settings tab: version, commit and its
   date, platform, the interface and chart renderers with the wgpu backend
   and GPU, the Slint revision and the share service, links, the license and
@@ -490,6 +493,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The web app drew the chart's lines much darker than the palette: FemtoVG
+  shows a texture's bytes without the sRGB decode Skia applies, so the
+  linear colours written for Skia came out dark. Under FemtoVG the chart
+  now renders to a plain RGBA texture with the palette's colours.
 - The meter's brightness slider in the Slint app set 10 % less than the
   point clicked: the vendored Material slider ignored its minimum. It also
   snaps to its stops from the minimum now, and its thumb no longer reaches
