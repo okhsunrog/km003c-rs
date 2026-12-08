@@ -1,0 +1,316 @@
+//! What the chart shows: a timeline, its reduced series and its PD packets.
+
+use super::*;
+
+/// An entry in the packet list. Numbers stay valid while older entries drop
+/// off a live timeline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Row {
+    Pd(u64),
+    Trace(u64),
+}
+
+/// How the listed rows changed, for the list's views.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Change {
+    Added(usize, usize),
+    Reset,
+}
+
+pub struct Document {
+    pub(super) timeline: Timeline,
+    /// The responses behind the timeline, for saving a part of it.
+    pub(super) capture: Capture,
+    pub(super) filter: EntryFilter,
+    pub(super) stairs: PacketStairs,
+    pub(super) levels: Levels,
+    /// The lowest and highest value of every series.
+    pub(super) extents: [[f32; 2]; N],
+    /// The listed rows in time order, with their times.
+    pub(super) rows: Vec<(u64, Row)>,
+    pub(super) samples_seen: u64,
+    pub(super) pd_seen: u64,
+    pub(super) trace_seen: u64,
+    /// Changes whenever the reduced levels do.
+    pub(super) generation: u64,
+    /// A recording stored on the meter: its samples are in the levels only,
+    /// without a timeline or responses behind them.
+    pub(super) stored: bool,
+}
+
+impl Document {
+    pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
+        let mut doc = Self {
+            timeline,
+            capture: Capture::default(),
+            filter,
+            stairs: PacketStairs::default(),
+            levels: Levels::default(),
+            extents: [[f32::INFINITY, f32::NEG_INFINITY]; N],
+            rows: Vec::new(),
+            samples_seen: 0,
+            pd_seen: 0,
+            trace_seen: 0,
+            generation: 0,
+            stored: false,
+        };
+        doc.sync();
+        doc
+    }
+
+    /// A recording stored on the meter, on its own time axis from zero.
+    pub fn stored(view: &OfflineRecordingView) -> Self {
+        let mut doc = Self::new(Timeline::default(), EntryFilter::default());
+        doc.stored = true;
+        for &sample in &view.samples {
+            let frame = Frame::of_stored(sample.elapsed_seconds(), sample);
+            note_extents(&mut doc.extents, &frame);
+            doc.levels.push(frame);
+        }
+        doc
+    }
+
+    pub(super) fn decode(bytes: &[u8], filter: EntryFilter) -> Result<(Self, bool), String> {
+        let capture = km003c_lib::capture::Capture::read(bytes).map_err(|e| e.to_string())?;
+        let timeline = Timeline::from_capture(&capture).map_err(|e| e.to_string())?;
+        let truncated = capture.truncated;
+        let mut doc = Self::new(timeline, filter);
+        doc.capture = capture;
+        Ok((doc, truncated))
+    }
+
+    /// Keep a response of the meter, dropping those the timeline no longer
+    /// holds samples for.
+    pub fn keep_frame(&mut self, frame: &Bytes, rate: SampleRate) {
+        self.capture.push_frame(frame, rate, false);
+        let Some(first_sample) = self.timeline.samples().front().map(|s| s.value.timestamp.as_millis()) else {
+            return;
+        };
+        let first_kept = self
+            .capture
+            .pd_statuses
+            .first()
+            .map(|status| status.timestamp.as_millis());
+        if first_kept.is_some_and(|first| u64::from(first) + LIVE_CAPTURE_SLACK_MS < u64::from(first_sample)) {
+            self.capture.trim_before(u64::from(first_sample));
+        }
+    }
+
+    /// Who and what the meter's responses come from, for saved parts.
+    pub fn set_metadata(&mut self, metadata: CaptureMetadata) {
+        self.capture.metadata = metadata;
+    }
+
+    /// The responses between two times in seconds, as a capture of their own.
+    pub(super) fn part(&self, [from, to]: [f64; 2]) -> Capture {
+        let t = &self.timeline;
+        let mut part = self.capture.slice(&(t.time_ms_at(from)..=t.time_ms_at(to)));
+        part.metadata.note = Some(format!("{from:.3}–{to:.3} s of the original"));
+        part
+    }
+
+    pub fn timeline_mut(&mut self) -> &mut Timeline {
+        &mut self.timeline
+    }
+
+    /// The time of the newest sample, in seconds.
+    pub(super) fn newest_sample(&self) -> Option<f64> {
+        Some(self.levels.0.first()?.frames.back()?.time)
+    }
+
+    /// The first and last time of anything held, in seconds.
+    pub(super) fn full(&self) -> Option<[f64; 2]> {
+        if self.stored {
+            let frames = &self.levels.0.first()?.frames;
+            return Some([frames.front()?.time, frames.back()?.time]);
+        }
+        let t = &self.timeline;
+        t.time_range_ms().map(|r| [t.seconds(*r.start()), t.seconds(*r.end())])
+    }
+
+    /// Take in what was added to the timeline since the last call.
+    pub(super) fn sync(&mut self) -> Vec<Change> {
+        let t = &self.timeline;
+        let added = t.samples_added() - self.samples_seen;
+        if added > 0 {
+            let samples = t.samples();
+            let new = usize::try_from(added).unwrap_or(usize::MAX).min(samples.len());
+            for sample in samples.range(samples.len() - new..) {
+                let time = t.seconds(sample.time_ms);
+                if sample.value.missing_samples > 0 {
+                    self.levels.push(Frame::gap(time));
+                }
+                let frame = Frame::of(time, &sample.value);
+                note_extents(&mut self.extents, &frame);
+                self.levels.push(frame);
+            }
+            self.samples_seen = t.samples_added();
+            if let Some(front) = samples.front() {
+                self.levels.trim_before(t.seconds(front.time_ms));
+            }
+            self.generation += 1;
+        }
+
+        let pd_end = t.first_pd_number() + t.pd_entries().len() as u64;
+        let trace_end = t.first_trace_number() + t.trace_entries().len() as u64;
+        if (pd_end, trace_end) == (self.pd_seen, self.trace_seen) {
+            return Vec::new();
+        }
+        let mut changes = Vec::new();
+        let (first_pd, first_trace) = (t.first_pd_number(), t.first_trace_number());
+        let before = self.rows.len();
+        self.rows.retain(|(_, row)| match *row {
+            Row::Pd(n) => n >= first_pd,
+            Row::Trace(n) => n >= first_trace,
+        });
+        if self.rows.len() != before {
+            changes.push(Change::Reset);
+        }
+        let mut new: Vec<(u64, Row)> = (self.pd_seen.max(first_pd)..pd_end)
+            .filter_map(|n| {
+                let entry = &t.pd_entries()[t.pd_index(n)?];
+                self.filter.keeps(&entry.value).then_some((entry.time_ms, Row::Pd(n)))
+            })
+            .collect();
+        new.extend(
+            (self.trace_seen.max(first_trace)..trace_end)
+                .filter_map(|n| Some((t.trace_entries()[t.trace_index(n)?].time_ms, Row::Trace(n)))),
+        );
+        new.sort_by_key(|(time, _)| *time);
+        if pd_end != self.pd_seen {
+            self.stairs = PacketStairs::new(t, self.filter);
+        }
+        self.pd_seen = pd_end;
+        self.trace_seen = trace_end;
+        for (time, row) in new {
+            let at = self.rows.partition_point(|(t, _)| *t <= time);
+            self.rows.insert(at, (time, row));
+            match changes.last_mut() {
+                Some(Change::Added(start, count)) if *start + *count == at => *count += 1,
+                _ => changes.push(Change::Added(at, 1)),
+            }
+        }
+        changes
+    }
+
+    pub(super) fn set_filter(&mut self, filter: EntryFilter) {
+        if filter != self.filter {
+            self.filter = filter;
+            self.rows.clear();
+            self.pd_seen = 0;
+            self.trace_seen = 0;
+            self.sync();
+        }
+    }
+
+    /// Forget the data, keeping the decoder state of the meter.
+    pub(super) fn clear(&mut self) {
+        let filter = self.filter;
+        let metadata = std::mem::take(&mut self.capture.metadata);
+        self.timeline.clear();
+        *self = Self::new(std::mem::take(&mut self.timeline), filter);
+        self.capture.metadata = metadata;
+    }
+
+    pub(super) fn row_time(&self, row: Row) -> Option<u64> {
+        let t = &self.timeline;
+        Some(match row {
+            Row::Pd(n) => t.pd_entries()[t.pd_index(n)?].time_ms,
+            Row::Trace(n) => t.trace_entries()[t.trace_index(n)?].time_ms,
+        })
+    }
+
+    pub(super) fn position(&self, row: Row) -> Option<usize> {
+        let time = self.row_time(row)?;
+        let start = self.rows.partition_point(|(t, _)| *t < time);
+        self.rows[start..]
+            .iter()
+            .take_while(|(t, _)| *t == time)
+            .position(|(_, r)| *r == row)
+            .map(|i| start + i)
+    }
+
+    pub(super) fn packet(&self, row: Row, expanded: bool) -> Option<Packet> {
+        let t = &self.timeline;
+        match row {
+            Row::Pd(n) => {
+                let index = t.pd_index(n)?;
+                let entry = &t.pd_entries()[index];
+                let request = self.stairs.unsupported_request(index);
+                Some(Packet {
+                    origin: PacketOrigin::of(&entry.value),
+                    time: format!("{:.3} s", t.seconds(entry.time_ms)).into(),
+                    sop: entry.value.sop.map(|s| s.to_string()).unwrap_or_default().into(),
+                    label: match request {
+                        Some(i) => format!("{} · {}", entry.value.title, short_label(&t.pd_entries()[i].value)),
+                        None => short_label(&entry.value),
+                    }
+                    .into(),
+                    detail: if expanded {
+                        packet_detail(t, index, request).into()
+                    } else {
+                        SharedString::default()
+                    },
+                })
+            }
+            Row::Trace(n) => {
+                let entry = &t.trace_entries()[t.trace_index(n)?];
+                let seconds = t.seconds(entry.time_ms);
+                Some(Packet {
+                    origin: PacketOrigin::Neutral,
+                    time: format!("{seconds:.3} s").into(),
+                    sop: "FW".into(),
+                    label: entry.value.label.as_str().into(),
+                    detail: if expanded {
+                        format!(
+                            "{seconds:.3} s · firmware {}\n{}",
+                            entry.value.source, entry.value.label
+                        )
+                        .into()
+                    } else {
+                        SharedString::default()
+                    },
+                })
+            }
+        }
+    }
+
+    /// The scale of every series: the range of its unit's axis. Hidden
+    /// series share their unit's range too, so showing them is seamless.
+    pub(super) fn axes(&self, shown: [bool; N]) -> Vec<AxisScale> {
+        let mut axes: Vec<AxisScale> = Vec::new();
+        for (i, metric) in SERIES.iter().enumerate() {
+            let unit = metric.unit();
+            let axis = match axes.iter_mut().position(|a| a.unit == unit) {
+                Some(index) => &mut axes[index],
+                None => {
+                    axes.push(AxisScale {
+                        unit,
+                        range: [f32::INFINITY, f32::NEG_INFINITY],
+                        series: Vec::new(),
+                    });
+                    axes.last_mut().unwrap()
+                }
+            };
+            if shown[i] {
+                axis.series.push(i);
+                let [lo, hi] = self.extents[i];
+                axis.range = [axis.range[0].min(lo), axis.range[1].max(hi)];
+            }
+        }
+        for axis in &mut axes {
+            let least = if axis.unit == "A" { 0.1 } else { 1. };
+            axis.range = axis_range(axis.range, least);
+        }
+        axes
+    }
+}
+
+/// Widen the lowest and highest value of every series to a frame's.
+pub(super) fn note_extents(extents: &mut [[f32; 2]; N], frame: &Frame) {
+    for (extent, value) in extents.iter_mut().zip(frame.values) {
+        if value.is_finite() {
+            *extent = [extent[0].min(value), extent[1].max(value)];
+        }
+    }
+}
