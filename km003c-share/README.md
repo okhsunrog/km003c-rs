@@ -159,11 +159,12 @@ Send the delete token as `Authorization: Bearer <delete_token>`.
 | 404 | `not_found` | no such capture |
 | 403 | `wrong_token` | the token does not match (compared by hash, in constant time) |
 
-**Deletion is permanent.** The row is removed. The stored file is removed
-too, unless another upload of the same bytes still refers to it. Copies
-already cached by browsers (for up to a year, because the file route is
-immutable) or by the nginx cache (for as long as `proxy_cache_valid`, see
-below) stay where they are.
+**Deletion stops the service from serving the capture.** The row is
+removed, and so is the stored file unless another upload of the same bytes
+still refers to it. Copies can outlive it elsewhere: in browsers (for up to
+a year, because the file route is immutable), in the nginx cache (for as
+long as `proxy_cache_valid`, see below), and in snapshots or backups of the
+storage and the database, until they expire.
 
 ### `GET /c/{id}`
 
