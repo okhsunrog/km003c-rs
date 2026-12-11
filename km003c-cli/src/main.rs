@@ -8,8 +8,11 @@ mod live;
 mod logs;
 mod memory;
 mod pd;
+mod pd_filter;
 mod settings;
 mod stop;
+mod summary;
+mod time;
 
 use std::process::ExitCode;
 

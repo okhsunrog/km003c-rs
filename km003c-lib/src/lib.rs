@@ -90,7 +90,7 @@ pub use recording::{OfflineExport, OfflineExportEvent, Recorder, RecordingError,
 pub use recording::{
     OfflineExport, OfflineExportEvent, Recorder, RecordingError, RecordingEvent, RecoveryOutcome,
     measurements_to_dataframe, read_recording, recording_schema, recover_interrupted, write_measurement_recording,
-    write_offline_recording,
+    write_measurement_recording_with_unix_time, write_offline_recording,
 };
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{

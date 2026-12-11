@@ -15,6 +15,8 @@ name = "km003c"
 path = "src/main.rs"
 
 [dependencies]
+# Local time for wall-clock timestamps; polars already builds it.
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 km003c-lib = { workspace = true, features = ["capture", "firmware-catalog", "polars", "serde", "usb-ids", "usbpd"] }
 tokio = { workspace = true, features = ["full"] }
 clap = { version = "4.6.2", features = ["derive"] }

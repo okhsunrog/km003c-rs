@@ -121,9 +121,12 @@ km003c watch --no-adc                         # PD only; --no-pd for measurement
 km003c watch --json | jq 'select(.type == "pd")'
 km003c record --duration 60 --title "charger ↔ phone"
 km003c record run.parquet                     # records run.km003c, exports the table on stop
+km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
 km003c measure                                # one measurement
+km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD contract
 km003c inspect capture.km003c --pd            # or --json
-km003c export capture.km003c -o power.parquet
+km003c inspect capture.km003c --time local --type Request --collapse
+km003c export capture.km003c -o power.parquet --unix-time
 km003c recordings list                        # recordings stored on the meter
 km003c recordings download --latest --output recording.parquet
 km003c info                                   # model, firmware, serial, authentication
@@ -146,24 +149,63 @@ warnings and totals go to stderr.
 `watch` and `record` stream the same way and take the same flags: AdcQueue
 samples (`--rate`, 1000 SPS by default; `--no-adc`), PD messages (`--no-pd`),
 the firmware's trace (`--trace`) and `--duration`. Text shows about ten
-samples a second (`--every N` changes it) and every PD message with its
-direction and what it answers, such as `+2 ms after Request`; `--good-crc`
-and `--hex` add acknowledgements and bytes. `record` shows the PD messages
-and a line every five seconds, or nothing with `--quiet`.
+samples a second (`--every N` changes it) under column headings with their
+units, repeated every 50 lines (`--header-every N`, 0 for once), and every
+PD message with its direction and what it answers, such as `+2 ms after
+Request`; `--good-crc` and `--hex` add acknowledgements and bytes, `--type
+Request,Source_Capabilities` keeps only those messages, and `--collapse`
+folds a run of identical exchanges, such as a PPS sink's Request repeated
+every few seconds with its Accept and PS_RDY, into one line saying how many
+more came and until when. `record` shows the PD messages and a line every
+five seconds, or nothing with `--quiet`.
 
 `--json` prints JSON Lines for scripts: a `header`, then `sample` records
 with the columns of the Parquet and CSV recordings, `pd` records with the
 fields of the PD table (`sender`, `message_type`, `reply_to`,
 `reply_delay_ms`, VBUS and IBUS at the message, …), `status` records without
-AdcQueue, `trace` records, and a `summary` at the end.
+AdcQueue, `trace` records, and a `summary` at the end. Every record has
+`unix_time_ms` besides `elapsed_us` and `device_time_ms`.
 
-Ctrl+C, the time limit or a closed pipe (`watch --json | head`) stops the
-streams on the meter before the command ends; a second Ctrl+C quits at
-once. The commands before 0.5 (`adc read|stream`, `pd capture|trace`,
+Without `--duration` a stream runs until Ctrl+C, SIGTERM or SIGHUP (SIGHUP
+only where the process can see that it is not ignored, as under `nohup`: on
+Linux). Any of them, the time limit or a closed pipe (`watch --json | head`)
+stops the streams on the meter and finishes the capture before the command
+ends, so `record` started by a script and stopped with `kill` leaves a
+complete file; a second signal quits at once.
+
+### Times
+
+The meter's millisecond clock lines PD messages and samples up; a capture
+also keeps the host's Unix time when it started. `--time` shows times in
+one of four bases, the same for samples, PD messages and contracts:
+
+| `--time` | Shows | Example |
+|---|---|---|
+| `elapsed` | seconds since the recording's first sample, as `elapsed_us` counts; the default of `watch` and `record` | `67.287` |
+| `meter` | the meter's clock in seconds, as `device_time_ms`; the default of `inspect`, whose PD log always showed it | `854.405` |
+| `local` | the host's local time of day, with milliseconds | `19:26:37.761` |
+| `utc` | the host's time in UTC, ISO 8601 | `2026-12-09T16:26:37.761Z` |
+
+Wall-clock times are the start time plus the meter's clock since the first
+sample (or, without AdcQueue, the first PD status block), within a few tens
+of milliseconds of the host's clock, which is what to compare with a
+kernel log taken on the same host or an NTP-synchronized one. `--from`
+and `--to` take a time in the same base, a time of day (`19:26:37.5`) or a
+date and time (`2026-12-09 19:26:37`, or ISO 8601 with `Z` or an offset). The commands before 0.5 (`adc read|stream`, `pd capture|trace`,
 `capture record|info|export`, `logs`) still work for one release, with a
 note naming their replacement.
 
 ### Captures
+
+`inspect` summarizes a capture: the meter and when it was recorded, the
+streams, VBUS, current and power (minimum, mean over time and maximum), net
+charge and energy, and the PD contracts in turn. A contract runs from an
+accepted Request to the next one for another PDO, or to a Disconnect or a
+reset; a PPS sink that requests again every few seconds, 20 mV at a time,
+stays one contract with the range of voltages and currents it asked for.
+Each has its start, duration, means, charge and energy. `--pd` adds the PD
+messages, which `--type`, `--from`, `--to` and `--collapse` select as for
+`watch`; `--json` puts everything in one document.
 
 `record` saves what the meter sends — PD event records, the PD status
 block of every poll and AdcQueue samples (1000 SPS by default) — to a
@@ -186,7 +228,8 @@ own time (`device_time_ms`), VBUS/IBUS/power, CC1/CC2/D+/D−, cumulative
 charge and energy, and sample quality. Integer electrical columns carry their
 unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
 `charge_uah` and `energy_uwh`, positive throughput in
-`charge_throughput_uah` and `energy_throughput_uwh`.
+`charge_throughput_uah` and `energy_throughput_uwh`. `export --unix-time`
+adds a 23rd column, `unix_time_ms`, the host's time of each sample.
 
 Charge and energy integrate with the trapezoidal rule over the meter's clock.
 A missing interval is kept as a linear estimate and marked by

@@ -11,6 +11,7 @@ use crate::capture::{ExportArgs, InfoArgs};
 use crate::cli::{Command, DebugCommand};
 use crate::live::{RecordArgs, ShowArgs, StreamArgs, WatchArgs};
 use crate::pd::TraceArgs;
+use crate::time::TimeBase;
 
 #[derive(Debug, Subcommand)]
 pub enum AdcCommand {
@@ -96,6 +97,10 @@ const fn show(every: Option<u64>, hex: bool) -> ShowArgs {
         json: false,
         good_crc: false,
         hex,
+        time: TimeBase::Elapsed,
+        header_every: 50,
+        types: Vec::new(),
+        collapse: false,
     }
 }
 

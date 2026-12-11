@@ -79,6 +79,39 @@ pub fn write_measurement_recording(
     })
 }
 
+/// Like [`write_measurement_recording`], with one more column after the
+/// schema's, `unix_time_ms`: the host's Unix time of each sample, in
+/// milliseconds, `started_unix_ms` at the first sample and on by the meter's
+/// clock. A capture's start time places it within a few tens of
+/// milliseconds. Parquet files also get `km003c.started_unix_ms`.
+pub fn write_measurement_recording_with_unix_time(
+    path: &Path,
+    format: RecordingFormat,
+    metadata: &RecordingMetadata,
+    source: &str,
+    samples: &[MeasurementSample],
+    started_unix_ms: u64,
+) -> Result<(), RecordingError> {
+    let mut entries = parquet_metadata(metadata, source, "host_trapezoidal");
+    entries.push(("km003c.started_unix_ms".to_string(), started_unix_ms.to_string()));
+    let mut frame = measurements_to_dataframe(samples)?;
+    let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
+    let unix_ms: Vec<u64> = samples
+        .iter()
+        .map(|sample| started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000)
+        .collect();
+    frame.with_column(polars::prelude::Column::new(UNIX_TIME_COLUMN.into(), unix_ms))?;
+    let schema = frame.schema().as_ref().clone();
+    write_atomically(path, |partial| {
+        let mut output = OutputFile::create_with_schema(partial, format, entries, &schema)?;
+        output.write(&frame)?;
+        output.finish()
+    })
+}
+
+/// The column [`write_measurement_recording_with_unix_time`] adds.
+pub const UNIX_TIME_COLUMN: &str = "unix_time_ms";
+
 /// Write a downloaded offline recording in one go.
 pub fn write_offline_recording(
     path: &Path,
@@ -178,19 +211,28 @@ impl OutputFile {
         format: RecordingFormat,
         parquet_metadata: Vec<(String, String)>,
     ) -> Result<Self, RecordingError> {
+        Self::create_with_schema(path, format, parquet_metadata, &recording_schema())
+    }
+
+    /// A file of `schema`'s columns rather than the recording schema's.
+    pub(crate) fn create_with_schema(
+        path: &Path,
+        format: RecordingFormat,
+        parquet_metadata: Vec<(String, String)>,
+        schema: &Schema,
+    ) -> Result<Self, RecordingError> {
         // No BufWriter: the writers buffer internally, and a BufWriter's last
         // flush would happen on drop, where an error is lost while the file
         // is then synced and renamed as complete.
         let file = File::create(path)?;
-        let schema = recording_schema();
         Ok(match format {
             RecordingFormat::Parquet => Self::Parquet(Box::new(
                 ParquetWriter::new(file)
                     .with_key_value_metadata(Some(KeyValueMetadata::from_static(parquet_metadata)))
                     .with_row_group_size(Some(ROW_GROUP_SIZE))
-                    .batched(&schema)?,
+                    .batched(schema)?,
             )),
-            RecordingFormat::Csv => Self::Csv(CsvWriter::new(file).batched(&schema)?),
+            RecordingFormat::Csv => Self::Csv(CsvWriter::new(file).batched(schema)?),
         })
     }
 
@@ -368,6 +410,50 @@ mod tests {
                 Some(-810_335.0)
             );
             assert_eq!(frame.schema().as_ref(), &recording_schema());
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_unix_time_column_follows_the_schema() {
+        let samples = [
+            test_sample(1_000_000, 0, 0),
+            test_sample(1_020_000, 0, 0),
+            test_sample(3_500_400, 0, 0),
+        ];
+        let metadata = RecordingMetadata::new("KM003C", "2.0.7", "");
+        for format in RecordingFormat::ALL {
+            let path = test_path(format.extension());
+            write_measurement_recording_with_unix_time(
+                &path,
+                format,
+                &metadata,
+                "capture",
+                &samples,
+                1_796_837_130_474,
+            )
+            .unwrap();
+            let frame = match format {
+                RecordingFormat::Parquet => read_recording(&path).unwrap(),
+                RecordingFormat::Csv => CsvReadOptions::default()
+                    .with_has_header(true)
+                    .try_into_reader_with_file_path(Some(path.clone()))
+                    .unwrap()
+                    .finish()
+                    .unwrap(),
+            };
+            assert_eq!(frame.shape(), (3, 23));
+            assert_eq!(
+                frame.get_column_names()[..22],
+                recording_schema().iter_names().collect::<Vec<_>>()[..]
+            );
+            let unix = frame
+                .column(UNIX_TIME_COLUMN)
+                .unwrap()
+                .cast(&polars::prelude::DataType::UInt64)
+                .unwrap();
+            let unix: Vec<_> = unix.u64().unwrap().into_no_null_iter().collect();
+            assert_eq!(unix, [1_796_837_130_474, 1_796_837_130_494, 1_796_837_132_974]);
             std::fs::remove_file(path).unwrap();
         }
     }

@@ -25,7 +25,10 @@ use serde_json::json;
 
 use crate::Result;
 use crate::adc::RateArg;
+use crate::capture::with_unix_time;
+use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::stop::Stop;
+use crate::time::{Clock, TimeBase};
 
 /// A line on stderr that cannot panic: `watch 2>&1 | head` closes it too,
 /// and the stream must still stop on the meter.
@@ -50,7 +53,9 @@ pub struct StreamArgs {
     /// Also stream the firmware's Type-C and protocol trace.
     #[arg(long)]
     pub trace: bool,
-    /// Stop after this many seconds; Ctrl+C stops earlier.
+    /// Stop after this many seconds. Without it the stream runs until
+    /// Ctrl+C, SIGTERM or SIGHUP, which stop it as cleanly, a capture
+    /// included.
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(1..))]
     pub duration: Option<u64>,
 }
@@ -92,6 +97,26 @@ pub struct ShowArgs {
     /// Show each PD message's bytes in text.
     #[arg(long)]
     pub hex: bool,
+    /// How text shows times: as seconds since the recording started, on
+    /// the meter's clock, or as the host's wall-clock time. JSON records
+    /// have `elapsed_us`, `device_time_ms` and `unix_time_ms`.
+    #[arg(long, value_enum, default_value = "elapsed")]
+    pub time: TimeBase,
+    /// Repeat the column headings, with their units, every N lines of
+    /// text; 0 shows them once, at the top.
+    #[arg(long, value_name = "N", default_value_t = 50)]
+    pub header_every: u64,
+    /// Show only PD messages of these types in text, as the USB PD
+    /// specification names them (Request, Source_Capabilities,Request,
+    /// PS_RDY…), or events: connect, disconnect, hard_reset…
+    #[arg(long = "type", value_name = "TYPE", value_delimiter = ',', value_parser = parse_type)]
+    pub types: Vec<String>,
+    /// In text, show a run of identical exchanges once, such as a PPS
+    /// sink's Request repeated every few seconds with its Accept and
+    /// PS_RDY, and when the run ends one line with how many more came and
+    /// until when.
+    #[arg(long)]
+    pub collapse: bool,
 }
 
 #[derive(Debug, Args)]
@@ -192,7 +217,7 @@ pub async fn watch(device: &mut KM003C, args: WatchArgs, stop: Stop) -> Result {
         Mode::Json => Some(1),
         _ => plan.adc.map(text_every),
     });
-    let mut printer = Printer::new(mode, every, &args.show, plan);
+    let mut printer = Printer::new(mode, every, &args.show, plan, metadata.started_unix_ms);
     let ended = run(
         device,
         plan,
@@ -231,7 +256,7 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop) -> Result
         Mode::Text
     };
     let every = args.show.every.or_else(|| (mode == Mode::Json).then_some(1));
-    let mut printer = Printer::new(mode, every, &args.show, plan);
+    let mut printer = Printer::new(mode, every, &args.show, plan, metadata.started_unix_ms);
     let capture = Recording {
         path: &targets.capture,
         metadata: &metadata,
@@ -251,7 +276,7 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop) -> Result
     let size = std::fs::metadata(&targets.capture).map_or(0, |metadata| metadata.len());
     note!("Saved {} ({:.1} KiB)", targets.capture.display(), size as f64 / 1024.0);
     if let Some((table, format)) = &targets.table {
-        let rows = crate::capture::export_measurements(&targets.capture, table, *format)?;
+        let rows = crate::capture::export_measurements(&targets.capture, table, *format, false)?;
         note!("Exported {rows} measurements to {}", table.display());
     }
     printer.finish(&ended, Some(&targets.capture))
@@ -281,8 +306,8 @@ enum Ended {
     OutputClosed,
 }
 
-/// Run the stream until Ctrl+C, the time limit, a closed stdout or an
-/// error, and stop it on the meter in every case.
+/// Run the stream until Ctrl+C, SIGTERM, SIGHUP, the time limit, a closed
+/// stdout or an error, and stop it on the meter in every case.
 #[allow(clippy::too_many_arguments)]
 async fn run(
     device: &mut KM003C,
@@ -369,8 +394,14 @@ async fn run(
         }
     }
     .await;
+    // What the text held back, such as a run of repeated exchanges.
+    if let Err(error) = printer.flush(&timeline)
+        && error.kind() != io::ErrorKind::BrokenPipe
+    {
+        note!("Could not show the end of the stream: {error}");
+    }
 
-    // Stop the streams and close the file after an error or Ctrl+C too.
+    // Stop the streams and close the file after an error or a signal too.
     let stopped = stream.stop().await;
     let finished = writer.map(|writer| -> Result {
         let file = writer.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
@@ -402,7 +433,7 @@ fn describe(plan: StreamPlan, metadata: &CaptureMetadata, file: Option<&Path>) {
     }
     let into = file.map(|file| format!(" into {}", file.display())).unwrap_or_default();
     note!(
-        "{} (firmware {}): {}{into}. Ctrl+C stops.",
+        "{} (firmware {}): {}{into}. Ctrl+C or SIGTERM stops.",
         metadata.model,
         metadata.firmware,
         what.join(", ")
@@ -464,7 +495,15 @@ struct Printer {
     hex: bool,
     plan: StreamPlan,
     totals: Totals,
-    table_header: bool,
+    clock: Clock,
+    types: Vec<String>,
+    /// Folds repeated exchanges, by PD entry number; `None` without
+    /// `--collapse`.
+    collapser: Option<Collapser<u64>>,
+    /// Repeat the column headings after this many lines; 0 never.
+    header_every: u64,
+    /// Lines of text since the headings, `None` before the first.
+    since_header: Option<u64>,
 }
 
 /// One thing to print, by its place in the timeline.
@@ -476,7 +515,7 @@ enum Item {
 }
 
 impl Printer {
-    fn new(mode: Mode, every: Option<u64>, show: &ShowArgs, plan: StreamPlan) -> Self {
+    fn new(mode: Mode, every: Option<u64>, show: &ShowArgs, plan: StreamPlan, started_unix_ms: u64) -> Self {
         Self {
             out: BufWriter::new(io::stdout()),
             mode,
@@ -485,8 +524,47 @@ impl Printer {
             hex: show.hex,
             plan,
             totals: Totals::default(),
-            table_header: false,
+            clock: Clock::new(show.time, started_unix_ms, plan.adc.is_some()),
+            types: show.types.clone(),
+            collapser: show.collapse.then(Collapser::default),
+            header_every: show.header_every,
+            since_header: None,
         }
+    }
+
+    /// A line of text, counted for the column headings.
+    fn line(&mut self, text: std::fmt::Arguments<'_>) -> io::Result<()> {
+        if let Some(lines) = self.since_header.as_mut() {
+            *lines += 1;
+        }
+        self.out.write_fmt(text)?;
+        self.out.write_all(b"\n")
+    }
+
+    /// The column headings, with their units, before the first sample and
+    /// then every `header_every` lines.
+    fn headings(&mut self) -> io::Result<()> {
+        let due = match self.since_header {
+            None => true,
+            Some(lines) => self.header_every > 0 && lines >= self.header_every,
+        };
+        if !due {
+            return Ok(());
+        }
+        self.since_header = Some(0);
+        let width = self.clock.width();
+        writeln!(
+            self.out,
+            "{:>width$}  {:>8} {:>8} {:>8} {:>7} {:>7} {:>7} {:>7}",
+            self.clock.heading(),
+            "VBUS [V]",
+            "IBUS [A]",
+            "P [W]",
+            "CC1 [V]",
+            "CC2 [V]",
+            "D+ [V]",
+            "D- [V]"
+        )
     }
 
     fn header(&mut self, metadata: &CaptureMetadata, plan: StreamPlan) -> io::Result<()> {
@@ -515,6 +593,7 @@ impl Printer {
     fn show(&mut self, timeline: &Timeline, pushed: Pushed) -> io::Result<()> {
         let first_sample = self.totals.samples;
         self.totals.observe(timeline, pushed);
+        self.clock.observe(timeline);
         if self.mode == Mode::Quiet {
             return Ok(());
         }
@@ -565,13 +644,20 @@ impl Printer {
 
     fn json(&mut self, timeline: &Timeline, item: &Item, links: Option<&PdLinks>) -> io::Result<()> {
         let elapsed_us = |time_ms| (timeline.seconds(time_ms) * 1e6).round() as i64;
+        let unix_ms = |time_ms| self.clock.unix_ms(timeline, time_ms);
         match *item {
             Item::Sample(position) => {
-                let row = MeasurementRow::new(timeline.samples()[position].value);
-                record_line(&mut self.out, "sample", &serde_json::to_string(&row)?)
+                let sample = &timeline.samples()[position];
+                let row = serde_json::to_value(MeasurementRow::new(sample.value))?;
+                let row = with_unix_time(row, unix_ms(sample.time_ms));
+                record_line(&mut self.out, "sample", &row.to_string())
             }
             Item::Pd(position) => match PdRecord::new(timeline, position, links) {
-                Some(record) => record_line(&mut self.out, "pd", &serde_json::to_string(&record.live())?),
+                Some(record) => {
+                    let record = serde_json::to_value(record.live())?;
+                    let record = with_unix_time(record, unix_ms(timeline.pd_entries()[position].time_ms));
+                    record_line(&mut self.out, "pd", &record.to_string())
+                }
                 None => Ok(()),
             },
             Item::Status(position) => {
@@ -579,6 +665,7 @@ impl Printer {
                 let line = json!({
                     "elapsed_us": elapsed_us(status.time_ms),
                     "device_time_ms": status.value.timestamp.as_millis(),
+                    "unix_time_ms": unix_ms(status.time_ms),
                     "vbus_mv": status.value.vbus.get::<millivolt>().round() as i64,
                     "ibus_ma": status.value.ibus.get::<milliampere>().round() as i64,
                     "cc1_mv": status.value.cc1.get::<millivolt>().round() as i64,
@@ -591,6 +678,7 @@ impl Printer {
                 let line = json!({
                     "elapsed_us": elapsed_us(trace.time_ms),
                     "device_time_ms": trace.value.timestamp.as_millis(),
+                    "unix_time_ms": unix_ms(trace.time_ms),
                     "source": trace.value.source,
                     "label": trace.value.label,
                 });
@@ -604,14 +692,7 @@ impl Printer {
             Item::Sample(position) => {
                 let timed = &timeline.samples()[position];
                 let sample = &timed.value;
-                if !self.table_header {
-                    self.table_header = true;
-                    writeln!(
-                        self.out,
-                        "{:>9}  {:>8} {:>8} {:>8} {:>7} {:>7} {:>7} {:>7}",
-                        "s", "VBUS V", "IBUS A", "P W", "CC1 V", "CC2 V", "D+ V", "D- V"
-                    )?;
-                }
+                self.headings()?;
                 if sample.missing_samples > 0 {
                     note!(
                         "{} samples missing before {:.3} s",
@@ -620,10 +701,10 @@ impl Printer {
                     );
                 }
                 let unit = |micro: i64| micro as f64 / 1e6;
-                writeln!(
-                    self.out,
-                    "{:>9.3}  {:>8.3} {:>8.3} {:>8.3} {:>7.3} {:>7.3} {:>7.3} {:>7.3}",
-                    timeline.seconds(timed.time_ms),
+                let width = self.clock.width();
+                let stamp = self.clock.stamp(timeline, timed.time_ms);
+                self.line(format_args!(
+                    "{stamp:>width$}  {:>8.3} {:>8.3} {:>8.3} {:>7.3} {:>7.3} {:>7.3} {:>7.3}",
                     unit(sample.vbus_uv),
                     unit(sample.ibus_ua),
                     unit(sample.power_uw),
@@ -631,47 +712,123 @@ impl Printer {
                     unit(sample.cc2_uv),
                     unit(sample.dp_uv),
                     unit(sample.dm_uv),
-                )
+                ))
             }
             Item::Pd(position) => {
                 let timed = &timeline.pd_entries()[position];
                 let entry = &timed.value;
-                if entry.is_good_crc() && !self.good_crc {
+                if (entry.is_good_crc() && !self.good_crc) || !type_matches(&self.types, entry) {
                     return Ok(());
                 }
-                let reply = links
+                let reply_to = links
                     .and_then(|links| links.link(position))
-                    .and_then(|link| link.reply_to)
-                    .map(|(to, ms)| format!("  · +{ms} ms after {}", short_label(&timeline.pd_entries()[to].value)))
-                    .unwrap_or_default();
-                writeln!(
-                    self.out,
-                    "{:>9.3}  {:<7}  {}{reply}",
-                    timeline.seconds(timed.time_ms),
-                    direction(entry),
-                    pd_line(entry)
-                )?;
-                for detail in &entry.details {
-                    writeln!(self.out, "{:20}{detail}", "")?;
-                }
-                if self.hex && !entry.raw.is_empty() {
-                    writeln!(self.out, "{:20}{}", "", format_hex(&entry.raw))?;
-                }
-                Ok(())
+                    .and_then(|link| link.reply_to);
+                let Some(collapser) = self.collapser.as_mut() else {
+                    return self.pd_text(timeline, position, links);
+                };
+                let number = timeline.first_pd_number() + position as u64;
+                let starts = !entry.is_good_crc() && reply_to.is_none();
+                let mut shown = Vec::new();
+                collapser.push(number, timed.time_ms, Signature::new(entry), starts, &mut shown);
+                self.show_collapsed(timeline, shown, links)
             }
             Item::Trace(position) => {
                 let timed = &timeline.trace_entries()[position];
-                writeln!(
-                    self.out,
-                    "{:>9.3}  {:<7}  {}: {}",
-                    timeline.seconds(timed.time_ms),
-                    "trace",
-                    timed.value.source,
-                    timed.value.label
-                )
+                let width = self.clock.width();
+                let stamp = self.clock.stamp(timeline, timed.time_ms);
+                self.line(format_args!(
+                    "{stamp:>width$}  {:<7}  {}: {}",
+                    "trace", timed.value.source, timed.value.label
+                ))
             }
             Item::Status(_) => Ok(()),
         }
+    }
+
+    /// One PD entry as text: time, direction, the message and what it
+    /// answers, then its details and bytes indented.
+    fn pd_text(&mut self, timeline: &Timeline, position: usize, links: Option<&PdLinks>) -> io::Result<()> {
+        let timed = &timeline.pd_entries()[position];
+        let entry = &timed.value;
+        let reply = links
+            .and_then(|links| links.link(position))
+            .and_then(|link| link.reply_to)
+            .map(|(to, ms)| format!("  · +{ms} ms after {}", short_label(&timeline.pd_entries()[to].value)))
+            .unwrap_or_default();
+        let width = self.clock.width();
+        let stamp = self.clock.stamp(timeline, timed.time_ms);
+        self.line(format_args!(
+            "{stamp:>width$}  {:<7}  {}{reply}",
+            direction(entry),
+            pd_line(entry)
+        ))?;
+        let indent = width + 11;
+        for detail in &entry.details {
+            self.line(format_args!("{:indent$}{detail}", ""))?;
+        }
+        if self.hex && !entry.raw.is_empty() {
+            self.line(format_args!("{:indent$}{}", "", format_hex(&entry.raw)))?;
+        }
+        Ok(())
+    }
+
+    /// What the collapser let through: PD entries by number, and runs of
+    /// repeats as one line.
+    fn show_collapsed(
+        &mut self,
+        timeline: &Timeline,
+        shown: Vec<Shown<u64>>,
+        links: Option<&PdLinks>,
+    ) -> io::Result<()> {
+        for shown in shown {
+            match shown {
+                Shown::Item(number) => {
+                    // An entry held back may have left a live timeline since.
+                    if let Some(position) = timeline.pd_index(number) {
+                        self.pd_text(timeline, position, links)?;
+                    }
+                }
+                Shown::Repeats {
+                    count,
+                    first_ms,
+                    last_ms,
+                    title,
+                    exchange,
+                } => {
+                    let width = self.clock.width();
+                    let until = self.clock.stamp(timeline, last_ms);
+                    let stamp = self.clock.stamp(timeline, first_ms);
+                    self.line(format_args!(
+                        "{stamp:>width$}  {:<7}  {}",
+                        "",
+                        Shown::<u64>::repeats_text(count, &title, exchange, &until)
+                    ))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Show what text held back: an exchange that may have repeated, and
+    /// the run of repeats.
+    fn flush(&mut self, timeline: &Timeline) -> io::Result<()> {
+        let Some(collapser) = self.collapser.as_mut() else {
+            return Ok(());
+        };
+        let mut shown = Vec::new();
+        collapser.finish(&mut shown);
+        if shown.is_empty() {
+            return Ok(());
+        }
+        let links = PdLinks::new(
+            timeline,
+            EntryFilter {
+                good_crc: false,
+                diagnostics: false,
+            },
+        );
+        self.show_collapsed(timeline, shown, Some(&links))?;
+        self.out.flush()
     }
 
     /// The totals: on stderr for text, as the last record for JSON.
@@ -724,7 +881,7 @@ impl Printer {
 
 /// A PD entry as text after its time and direction: `SOP: Accept (ID=2,
 /// Source/Dfp)`, or `** CONNECT **` for an event.
-fn pd_line(entry: &PdLogEntry) -> String {
+pub fn pd_line(entry: &PdLogEntry) -> String {
     let origin = if entry.sent_by_meter { " (sent by meter)" } else { "" };
     match (entry.sop, &entry.header) {
         (None, _) => format!("** {} **{origin}", entry.title.to_uppercase()),
@@ -769,6 +926,10 @@ mod tests {
                 json: false,
                 good_crc: false,
                 hex: false,
+                time: TimeBase::Elapsed,
+                header_every: 50,
+                types: Vec::new(),
+                collapse: false,
             },
             quiet: false,
             title: None,

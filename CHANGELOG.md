@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Time bases in the CLI: `--time elapsed|meter|local|utc` shows samples, PD
+  messages and contracts as seconds since the recording started, on the
+  meter's clock, or as the host's wall-clock time (local time of day or
+  UTC ISO 8601, with milliseconds), placed from the capture's start time.
+  `watch` and `record` default to `elapsed` and `inspect` to `meter`, as
+  before. JSON records gain `unix_time_ms`, and `export --unix-time` adds a
+  `unix_time_ms` column (`write_measurement_recording_with_unix_time`).
+- `km003c inspect` sums a capture up: VBUS, current and power (minimum,
+  time-weighted mean, maximum), net charge and energy, and every PD
+  contract in turn, from its accepted Request to the next one for another
+  PDO or a Disconnect or reset, with what was requested (a PPS session is
+  one contract with its range of voltages and currents), its duration,
+  means, charge and energy. `--json` has the same under `summary`.
+- PD filters: `--type Request,Source_Capabilities` in `inspect` and in the
+  text of `watch` and `record`, `--from` and `--to` in `inspect`, and
+  `--collapse`, which folds a run of identical exchanges, such as a PPS
+  keep-alive Request with its Accept and PS_RDY, into one line with the
+  count and the time span.
+- `watch` and `record` repeat their column headings, now with units in
+  brackets, every 50 lines of text (`--header-every N`, 0 for once).
+- `watch` and `record` stop on SIGTERM, and on SIGHUP unless it is ignored
+  (Linux), as cleanly as on Ctrl+C: the meter's streams stop and the
+  capture is finished. SIGTERM used to kill the process, leaving the meter
+  streaming and the capture cut at its last ten-second block.
+
 - `km003c watch` and `km003c record`, one stream with one set of flags:
   AdcQueue samples and PD messages together by default (`--no-adc`,
   `--no-pd`, `--trace`, `--rate`, `--duration`). Text shows each PD message
