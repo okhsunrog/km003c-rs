@@ -120,8 +120,9 @@ impl MeasurementAccumulator {
         let step_ms = rate.step_ms();
 
         let mut integrate = self.previous;
-        let (missing_samples, delta_ms) = match self.previous {
-            None => (0, 0),
+        // Missing samples counted in full; the column saturates at u16::MAX.
+        let (missing, delta_ms) = match self.previous {
+            None => (0u32, 0),
             Some(previous) => match timestamp.since(previous.timestamp) {
                 Some(forward_ms) if forward_ms > 0 => {
                     if forward_ms > MAX_INTERPOLATED_GAP_MS {
@@ -129,8 +130,7 @@ impl MeasurementAccumulator {
                     }
                     // Rounded, so a sample a tick off its slot is no gap.
                     let periods = (forward_ms + step_ms / 2) / step_ms;
-                    let missing = u16::try_from(periods.saturating_sub(1)).unwrap_or(u16::MAX);
-                    (missing, forward_ms)
+                    (periods.saturating_sub(1), forward_ms)
                 }
                 // At or shortly before the last sample: a repeat from the ring.
                 _ if previous
@@ -150,7 +150,10 @@ impl MeasurementAccumulator {
             },
         };
         let delta_us = u64::from(delta_ms) * MICROSECONDS_PER_MILLISECOND;
-        let gap_duration_us = u64::from(missing_samples) * u64::from(step_ms) * MICROSECONDS_PER_MILLISECOND;
+        let missing_samples = u16::try_from(missing).unwrap_or(u16::MAX);
+        // From the full count: a gap of minutes at 1000 SPS misses more
+        // samples than the column holds.
+        let gap_duration_us = u64::from(missing) * u64::from(step_ms) * MICROSECONDS_PER_MILLISECOND;
 
         let interpolated = missing_samples > 0 && integrate.is_some();
         if let Some(previous) = integrate {
@@ -163,7 +166,7 @@ impl MeasurementAccumulator {
         }
 
         self.elapsed_us += delta_us;
-        self.cumulative_missing_samples += u64::from(missing_samples);
+        self.cumulative_missing_samples += u64::from(missing);
         if interpolated {
             self.cumulative_interpolated_duration_us += gap_duration_us;
         }
@@ -481,6 +484,21 @@ mod tests {
         assert!(!after_stall.interpolated);
         assert_eq!(after_stall.cumulative_interpolated_duration_us, 0);
         assert_eq!(after_stall.charge_uah, 0.0);
+    }
+
+    #[test]
+    fn a_gap_of_minutes_keeps_its_duration() {
+        // Five minutes without samples at 1000 SPS, as while the meter was
+        // away: more missing samples than the column holds.
+        let mut accumulator = MeasurementAccumulator::default();
+        accumulator.push(sample(0, 5.0, 1.0), SampleRate::Sps1000).unwrap();
+        let after = accumulator
+            .push(sample(300_000, 5.0, 1.0), SampleRate::Sps1000)
+            .unwrap();
+        assert_eq!(after.missing_samples, u16::MAX);
+        assert_eq!(after.cumulative_missing_samples, 299_999);
+        assert_eq!(after.gap_duration_us, 299_999_000);
+        assert_eq!(after.elapsed_us, 300_000_000);
     }
 
     #[test]

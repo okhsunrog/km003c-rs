@@ -597,6 +597,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A gap longer than 65 535 samples (about a minute at 1000 SPS) had its
+  `gap_duration_us` cut to that many sample periods and
+  `cumulative_missing_samples` undercounted; both now count the whole gap,
+  while `missing_samples` still saturates at 65 535.
 - From the CLI review, through the new stream:
   - A Ctrl+C while the meter connected or the streams started could leave
     them running; it now stops the command once they run, after telling
