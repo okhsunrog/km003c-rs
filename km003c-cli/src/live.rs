@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use clap::Args;
 use km003c_lib::capture::{CAPTURE_EXTENSION, CaptureMetadata, CaptureWriter};
 use km003c_lib::pd_log::format_hex;
-use km003c_lib::pd_tracks::{EntryFilter, PdLinks, direction, short_label};
+use km003c_lib::pd_tracks::{EntryFilter, PdLinks, direction};
 use km003c_lib::recording::RecordingFormat;
 use km003c_lib::stream::{LiveStream, StreamPlan};
 use km003c_lib::uom::si::electric_current::milliampere;
@@ -751,9 +751,8 @@ impl Printer {
         let timed = &timeline.pd_entries()[position];
         let entry = &timed.value;
         let reply = links
-            .and_then(|links| links.link(position))
-            .and_then(|link| link.reply_to)
-            .map(|(to, ms)| format!("  · +{ms} ms after {}", short_label(&timeline.pd_entries()[to].value)))
+            .and_then(|links| links.reply_text(timeline, position))
+            .map(|reply| format!("  · {reply}"))
             .unwrap_or_default();
         let width = self.clock.width();
         let stamp = self.clock.stamp(timeline, timed.time_ms);

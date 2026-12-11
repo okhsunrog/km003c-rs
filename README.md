@@ -152,7 +152,8 @@ the firmware's trace (`--trace`) and `--duration`. Text shows about ten
 samples a second (`--every N` changes it) under column headings with their
 units, repeated every 50 lines (`--header-every N`, 0 for once), and every
 PD message with its direction and what it answers, such as `+2 ms after
-Request`; `--good-crc` and `--hex` add acknowledgements and bytes, `--type
+Request`, or `+4 ms after Discover SVIDs REQ (or Request …)` when a reply
+could answer either of two messages waiting for one; `--good-crc` and `--hex` add acknowledgements and bytes, `--type
 Request,Source_Capabilities` keeps only those messages, and `--collapse`
 folds a run of identical exchanges, such as a PPS sink's Request repeated
 every few seconds with its Accept and PS_RDY, into one line saying how many
@@ -162,7 +163,7 @@ five seconds, or nothing with `--quiet`.
 `--json` prints JSON Lines for scripts: a `header`, then `sample` records
 with the columns of the Parquet and CSV recordings, `pd` records with the
 fields of the PD table (`sender`, `message_type`, `reply_to`,
-`reply_delay_ms`, VBUS and IBUS at the message, …), `status` records without
+`reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status` records without
 AdcQueue, `trace` records, and a `summary` at the end. Every record has
 `unix_time_ms` besides `elapsed_us` and `device_time_ms`.
 

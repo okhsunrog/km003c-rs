@@ -70,6 +70,12 @@ pub struct PdRecord {
     pub reply_to: Option<u64>,
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub reply_delay_ms: Option<u64>,
+    /// The `index` of another message this one may answer instead of
+    /// `reply_to`, when both were waiting for an answer and the message
+    /// does not tell which: a Not_Supported after a Discover SVIDs REQ and
+    /// a Request.
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
+    pub reply_or: Option<u64>,
     /// What the exchange ended without, such as `no PS_RDY seen`.
     #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub missing: Option<&'static str>,
@@ -141,6 +147,7 @@ impl PdRecord {
             }),
             reply_to: link.and_then(|link| link.reply_to).map(|(to, _)| first + to as u64),
             reply_delay_ms: link.and_then(|link| link.reply_to).map(|(_, ms)| ms),
+            reply_or: link.and_then(|link| link.also).map(|other| first + other as u64),
             missing: link.and_then(|link| link.missing),
             vbus_uv: sample.map(|sample| sample.value.vbus_uv),
             ibus_ua: sample.map(|sample| sample.value.ibus_ua),

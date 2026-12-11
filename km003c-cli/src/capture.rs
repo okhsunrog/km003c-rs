@@ -24,7 +24,7 @@ use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, wall_clock};
 pub struct InfoArgs {
     /// The capture to read.
     pub file: PathBuf,
-    /// Print every PD message, decoded.
+    /// Print every PD message, decoded, with what it answers.
     #[arg(long)]
     pub pd: bool,
     /// Print the summary, the contracts and the PD messages as one JSON
@@ -306,16 +306,28 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
             13
         }
     };
-    let print = |timed: &Timed<PdLogEntry>| {
+    let links = PdLinks::new(
+        timeline,
+        EntryFilter {
+            good_crc: false,
+            diagnostics: false,
+        },
+    );
+    let print = |position: usize| {
+        let timed = &entries[position];
         let stamp = stamp(timed);
-        println!("{stamp} {}", pd_line(&timed.value));
+        let reply = links
+            .reply_text(timeline, position)
+            .map(|reply| format!("  · {reply}"))
+            .unwrap_or_default();
+        println!("{stamp} {}{reply}", pd_line(&timed.value));
         let indent = indent(&stamp);
         for detail in &timed.value.details {
             println!("{:indent$}{detail}", "");
         }
     };
     let print_shown = |shown: Shown<usize>| match shown {
-        Shown::Item(position) => print(&entries[position]),
+        Shown::Item(position) => print(position),
         Shown::Repeats {
             count,
             first_ms,
@@ -328,25 +340,16 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
             Shown::<usize>::repeats_text(count, &title, exchange, &clock.bracketed(timeline, last_ms))
         ),
     };
-    let links = args.collapse.then(|| {
-        PdLinks::new(
-            timeline,
-            EntryFilter {
-                good_crc: false,
-                diagnostics: false,
-            },
-        )
-    });
     let mut collapser = Collapser::default();
     let mut shown = Vec::new();
     for (position, timed) in entries.iter().enumerate() {
         if !window.keeps(timed) {
             continue;
         }
-        let Some(links) = &links else {
-            print(timed);
+        if !args.collapse {
+            print(position);
             continue;
-        };
+        }
         let starts = !timed.value.is_good_crc() && links.link(position).and_then(|link| link.reply_to).is_none();
         collapser.push(
             position,

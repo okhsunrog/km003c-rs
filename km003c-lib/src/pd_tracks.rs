@@ -62,14 +62,47 @@ fn step(entry: &PdLogEntry) -> Step {
     }
 }
 
+/// Whether a message asks the other side for an answer: a structured VDM
+/// REQ (but an Attention), a Get_* message, a swap, Soft_Reset or
+/// Data_Reset. A Request is a step of a negotiation instead.
 fn query(entry: &PdLogEntry) -> bool {
-    matches!(entry.vdm, Some(VdmHeader::Structured(h)) if h.command_type() == VdmCommandType::InitiatorREQ && h.command() != VdmCommand::Attention)
-        || entry.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
+    use ControlMessageType as C;
+    use ExtendedMessageType as E;
+    match entry.kind {
+        PdLogKind::Message(MessageType::Control(
+            C::GetSourceCap
+            | C::GetSinkCap
+            | C::GetSourceCapExtended
+            | C::GetStatus
+            | C::GetPpsStatus
+            | C::GetCountryCodes
+            | C::GetSinkCapExtended
+            | C::GetSourceInfo
+            | C::GetRevision
+            | C::DrSwap
+            | C::PrSwap
+            | C::VconnSwap
+            | C::FrSwap
+            | C::DataReset
+            | C::SoftReset,
+        ))
+        | PdLogKind::Message(MessageType::Extended(E::GetManufacturerInfo | E::GetBatteryCap | E::GetBatteryStatus))
+        | PdLogKind::Message(MessageType::Data(DataMessageType::GetCountryInfo)) => true,
+        _ => matches!(entry.vdm, Some(VdmHeader::Structured(h))
+            if h.command_type() == VdmCommandType::InitiatorREQ && h.command() != VdmCommand::Attention),
+    }
 }
 
-// SOP is checked by the caller. Bit 8 identifies the sending port role on
-// SOP and distinguishes the cable plug from the port on SOP′/SOP″.
+/// Whether `reply` answers the query `request`, as the USB PD
+/// specification allows: a VDM REQ with an ACK, NAK or BUSY for the same
+/// command, a Get_* message with what it asks for, a swap with Accept,
+/// Reject or Wait, Soft_Reset with Accept; and every query but Soft_Reset
+/// with Not_Supported. The two must come from opposite ends: SOP's bit 8 is
+/// the sender's power role, and on SOP' and SOP'' it tells the cable plug
+/// from the port.
 fn answers(request: &PdLogEntry, reply: &PdLogEntry) -> bool {
+    use ControlMessageType as C;
+    use ExtendedMessageType as E;
     let role = |e: &PdLogEntry| {
         Header::from_bytes(e.raw.get(..2)?)
             .ok()
@@ -78,20 +111,61 @@ fn answers(request: &PdLogEntry, reply: &PdLogEntry) -> bool {
     if !matches!((role(request), role(reply)), (Some(a), Some(b)) if a != b) {
         return false;
     }
-    if reply.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::NotSupported)) {
-        return true;
+    let PdLogKind::Message(asked) = request.kind else {
+        return false;
+    };
+    let PdLogKind::Message(answer) = reply.kind else {
+        return false;
+    };
+    let control = |control| MessageType::Control(control);
+    if answer == control(C::NotSupported) {
+        return asked != control(C::SoftReset);
     }
-    match (request.vdm, reply.vdm) {
-        (Some(VdmHeader::Structured(a)), Some(VdmHeader::Structured(b))) => {
-            b.command_type() != VdmCommandType::InitiatorREQ
-                && a.command() == b.command()
-                && a.standard_or_vid() == b.standard_or_vid()
-                && a.object_position() == b.object_position()
-        }
-        _ => {
-            request.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::GetSinkCap))
-                && reply.kind == PdLogKind::Message(MessageType::Data(DataMessageType::SinkCapabilities))
-        }
+    if let (Some(VdmHeader::Structured(a)), Some(VdmHeader::Structured(b))) = (request.vdm, reply.vdm) {
+        return b.command_type() != VdmCommandType::InitiatorREQ
+            && a.command() == b.command()
+            && a.standard_or_vid() == b.standard_or_vid()
+            && a.object_position() == b.object_position();
+    }
+    let expected: &[MessageType] = match asked {
+        MessageType::Control(C::GetSourceCap) => &[
+            MessageType::Data(DataMessageType::SourceCapabilities),
+            MessageType::Control(C::Reject),
+        ],
+        MessageType::Control(C::GetSinkCap) => &[
+            MessageType::Data(DataMessageType::SinkCapabilities),
+            MessageType::Control(C::Reject),
+        ],
+        MessageType::Control(C::GetSourceCapExtended) => &[MessageType::Extended(E::SourceCapabilitiesExtended)],
+        MessageType::Control(C::GetStatus) => &[MessageType::Extended(E::Status)],
+        MessageType::Control(C::GetPpsStatus) => &[MessageType::Extended(E::PpsStatus)],
+        MessageType::Control(C::GetCountryCodes) => &[MessageType::Extended(E::CountryCodes)],
+        MessageType::Control(C::GetSinkCapExtended) => &[MessageType::Extended(E::SinkCapabilitiesExtended)],
+        MessageType::Control(C::GetSourceInfo) => &[MessageType::Data(DataMessageType::SourceInfo)],
+        MessageType::Control(C::GetRevision) => &[MessageType::Data(DataMessageType::Revision)],
+        MessageType::Control(C::DrSwap | C::PrSwap | C::VconnSwap | C::FrSwap | C::DataReset) => &[
+            MessageType::Control(C::Accept),
+            MessageType::Control(C::Reject),
+            MessageType::Control(C::Wait),
+        ],
+        MessageType::Control(C::SoftReset) => &[MessageType::Control(C::Accept)],
+        MessageType::Extended(E::GetManufacturerInfo) => &[MessageType::Extended(E::ManufacturerInfo)],
+        MessageType::Extended(E::GetBatteryCap) => &[MessageType::Extended(E::BatteryCapabilities)],
+        MessageType::Extended(E::GetBatteryStatus) => &[MessageType::Data(DataMessageType::BatteryStatus)],
+        MessageType::Data(DataMessageType::GetCountryInfo) => &[MessageType::Extended(E::CountryInfo)],
+        _ => &[],
+    };
+    expected.contains(&answer)
+}
+
+/// How long a query waits for its answer before another message is no
+/// longer taken for one: the sender's response timers are tens of
+/// milliseconds, and a partial capture must not link across its gaps.
+fn query_timeout_ms(request: &PdLogEntry) -> u64 {
+    match request.vdm {
+        Some(VdmHeader::Structured(h)) if matches!(h.command(), VdmCommand::EnterMode | VdmCommand::ExitMode) => 50,
+        Some(_) => 30,
+        None => 33,
     }
 }
 
@@ -101,6 +175,10 @@ pub struct Item {
     pub last: usize,
     pub request: Option<usize>,
     pub accepted: Option<usize>,
+    /// A reply in this exchange, by timeline index, that could also answer
+    /// another message still waiting then, such as a Not_Supported after a
+    /// Discover SVIDs REQ and a Request: `(reply, other)`.
+    pub ambiguous: Option<(usize, usize)>,
 }
 
 impl Item {
@@ -174,62 +252,89 @@ pub fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) 
     let entries = t.pd_entries();
     let mut result: Vec<Item> = Vec::new();
     let mut pending: Option<usize> = None;
-    // One outstanding discovery or Get_Sink_Cap per addressed partner.
-    let mut queries: [Option<usize>; 3] = [None; 3];
+    // Queries waiting for their answer, by item, oldest first: several can
+    // wait at once, one from each end and on each SOP.
+    let mut waiting: Vec<usize> = Vec::new();
     for i in t.pd_entries_in(&(start.saturating_sub(pad)..=end.saturating_add(pad))) {
         let entry = &entries[i].value;
         if !filter.keeps(entry) || (!packets && entry.is_good_crc()) {
             continue;
         }
-        if !packets {
-            if let Some(slot) = entry.sop.and_then(|sop| queries.get_mut(usize::from(sop.index()))) {
-                if let Some(index) = slot.take() {
-                    let item = &mut result[index];
-                    let prev = &entries[item.first];
-                    // Bound inference in a partial capture (sender response timers are tens of ms).
-                    let timeout_ms = match prev.value.vdm {
-                        Some(VdmHeader::Structured(h))
-                            if matches!(h.command(), VdmCommand::EnterMode | VdmCommand::ExitMode) =>
-                        {
-                            50
-                        }
-                        Some(_) => 30,
-                        None => 33,
-                    };
-                    if entries[i].time_ms.abs_diff(prev.time_ms) <= timeout_ms && answers(&prev.value, entry) {
-                        item.last = i;
-                        continue;
-                    }
-                }
-                if query(entry) {
-                    *slot = Some(result.len());
-                }
-            } else if entry.sop.is_none() && entry.category != PdLogCategory::Diagnostic {
-                queries.fill(None);
-            }
+        if !packets && entry.sop.is_none() && entry.category != PdLogCategory::Diagnostic {
+            // A connection change or a reset: nothing is answered across it.
+            waiting.clear();
         }
         let current = step(entry);
-        if let Some(index) = pending {
-            let item = &mut result[index];
-            let prev = &entries[item.last];
+        // What this message may answer: the negotiation step it would
+        // continue, and the queries it answers in time.
+        let negotiation = pending.filter(|&index| {
+            let prev = &entries[result[index].last];
             let joins = matches!(
                 (step(&prev.value), current),
                 (Step::Offer, Step::Request)
                     | (Step::Request, Step::Accept | Step::Declined)
                     | (Step::Accept, Step::Ready)
             );
-            if joins && (prev.time_ms..=prev.time_ms.saturating_add(MAX_STEP_MS)).contains(&entries[i].time_ms) {
-                item.last = i;
-                match current {
-                    Step::Request => item.request = Some(i),
-                    Step::Accept => item.accepted = Some(i),
-                    _ => pending = None,
+            joins && (prev.time_ms..=prev.time_ms.saturating_add(MAX_STEP_MS)).contains(&entries[i].time_ms)
+        });
+        let mut candidates: Vec<(bool, usize, Option<usize>)> = Vec::new();
+        if !packets {
+            waiting.retain(|&index| {
+                let asked = &entries[result[index].first];
+                entries[i].time_ms.saturating_sub(asked.time_ms) <= query_timeout_ms(&asked.value)
+            });
+            for (slot, &index) in waiting.iter().enumerate() {
+                let asked = &entries[result[index].first];
+                if asked.value.sop == entry.sop && answers(&asked.value, entry) {
+                    candidates.push((true, result[index].first, Some(slot)));
                 }
-                continue;
+            }
+            if let Some(index) = negotiation {
+                // Not_Supported is no answer to a Request, but a source may
+                // send it anyway.
+                let valid = !(current == Step::Declined
+                    && entry.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::NotSupported)));
+                candidates.push((valid, result[index].last, None));
             }
         }
-        // A cable conversation or a diagnostic record may interleave with SOP.
-        if !packets && entry.sop.is_none_or(Sop::is_port) && entry.category != PdLogCategory::Diagnostic {
+        // A valid answer first, then the latest message asked.
+        candidates.sort_by_key(|&(valid, asked, _)| std::cmp::Reverse((valid, asked)));
+        let other = candidates.get(1).map(|&(_, asked, _)| asked);
+        if let Some(&(_, _, Some(slot))) = candidates.first() {
+            let index = waiting.remove(slot);
+            let item = &mut result[index];
+            item.last = i;
+            if let Some(other) = other {
+                item.ambiguous = Some((i, other));
+            }
+            continue;
+        }
+        if let Some(index) = negotiation {
+            let item = &mut result[index];
+            item.last = i;
+            if let Some(other) = other {
+                item.ambiguous = Some((i, other));
+            }
+            match current {
+                Step::Request => item.request = Some(i),
+                Step::Accept => item.accepted = Some(i),
+                _ => pending = None,
+            }
+            continue;
+        }
+        if !packets
+            && entry.sop.is_some_and(Sop::is_port)
+            && entry.kind == PdLogKind::Message(MessageType::Control(ControlMessageType::SoftReset))
+        {
+            // Soft_Reset abandons whatever was under way on SOP.
+            pending = None;
+            waiting.retain(|&index| entries[result[index].first].value.sop != entry.sop);
+        }
+        if !packets && query(entry) {
+            waiting.push(result.len());
+        } else if !packets && entry.sop.is_none_or(Sop::is_port) && entry.category != PdLogCategory::Diagnostic {
+            // A cable conversation, a query or a diagnostic record may
+            // interleave with a negotiation on SOP.
             pending = matches!(current, Step::Offer | Step::Request).then_some(result.len());
         }
         result.push(Item {
@@ -237,6 +342,7 @@ pub fn items(t: &Timeline, range: [f64; 2], packets: bool, filter: EntryFilter) 
             last: i,
             request: (current == Step::Request).then_some(i),
             accepted: None,
+            ambiguous: None,
         });
     }
     result.retain(|item| entries[item.last].time_ms >= start && entries[item.first].time_ms <= end);
@@ -618,6 +724,10 @@ pub struct Link {
     /// The message this one answers, by timeline index, and how many
     /// milliseconds later it came.
     pub reply_to: Option<(usize, u64)>,
+    /// Another message, by timeline index, that this one may answer
+    /// instead of `reply_to`: both were waiting for an answer when it came,
+    /// and what it is does not tell which it answers.
+    pub also: Option<usize>,
     /// The exchange ends here without the answer it needed.
     pub missing: Option<&'static str>,
 }
@@ -681,6 +791,9 @@ impl PdLinks {
                     exchange,
                     place,
                     reply_to,
+                    also: item
+                        .ambiguous
+                        .and_then(|(reply, other)| (reply == index).then_some(other)),
                     missing: missing.filter(|_| position + 1 == count),
                 });
             }
@@ -694,6 +807,7 @@ impl PdLinks {
                         exchange,
                         place: LinkPlace::Through,
                         reply_to: None,
+                        also: None,
                         missing: None,
                     });
                 }
@@ -708,13 +822,25 @@ impl PdLinks {
         self.links.get(index).copied().flatten()
     }
 
+    /// What the message at `index` answers, with its delay: `+2 ms after
+    /// Request PDO#2 …`, and when another message waiting then may be the
+    /// one it answers, `+2 ms after Discover SVIDs REQ (or Request …)`.
+    pub fn reply_text(&self, t: &Timeline, index: usize) -> Option<String> {
+        let link = self.link(index)?;
+        let (to, ms) = link.reply_to?;
+        let entries = t.pd_entries();
+        let mut text = format!("+{ms} ms after {}", short_label(&entries[to].value));
+        if let Some(other) = link.also.and_then(|other| entries.get(other)) {
+            text.push_str(&format!(" (or {})", short_label(&other.value)));
+        }
+        Some(text)
+    }
+
     /// What the message at `index` answers and what never came after it, as
     /// a line of text: `+8 ms after Source_Capabilities; no PS_RDY seen`.
     pub fn note(&self, t: &Timeline, index: usize) -> Option<String> {
         let link = self.link(index)?;
-        let reply = link
-            .reply_to
-            .map(|(to, ms)| format!("+{ms} ms after {}", short_label(&t.pd_entries()[to].value)));
+        let reply = self.reply_text(t, index);
         match (reply, link.missing) {
             (Some(reply), Some(missing)) => Some(format!("{reply}; {missing}")),
             (Some(reply), None) => Some(reply),
@@ -884,6 +1010,72 @@ mod tests {
             assert_eq!(place(7), Some(LinkPlace::Only));
             assert_eq!(links.link(7).unwrap().missing, Some("no reply seen"));
         }
+    }
+
+    /// A sink under Linux's tcpm on a charger (B1-tcpm-loop.km003c, meter
+    /// time less 1 994 000 ms): Discover SVIDs is answered Not_Supported;
+    /// later the sink asks Discover SVIDs again and sends a Request while
+    /// the VDM still waits, and the source's Not_Supported answers the VDM,
+    /// not the Request, which gets its Accept after it.
+    fn tcpm_loop() -> Timeline {
+        timeline(&[
+            (355, Sop::Sop, "a1612c91910a2cd112002cc113002cb11400f44116006432a4c9"),
+            (359, Sop::Sop, "8210dc700323"),
+            (361, Sop::Sop, "a303"),
+            (642, Sop::Sop, "a605"),
+            (646, Sop::Sop, "8f1201a000ff"),
+            (652, Sop::Sop, "af5741a800ffcf29c001000000000000097200000040"),
+            (657, Sop::Sop, "8f1402a000ff"),
+            (657, Sop::Sop, "a105"),
+            (661, Sop::Sop, "b009"),
+            (4285, Sop::Sop, "82162c840363"),
+            (4286, Sop::Sop, "a30b"),
+            (4330, Sop::Sop, "a60d"),
+            (4334, Sop::Sop, "8f1802a000ff"),
+            (4334, Sop::Sop, "a109"),
+            (4336, Sop::Sop, "821a31840363"),
+            (4336, Sop::Sop, "a10b"),
+            (4338, Sop::Sop, "b00f"),
+            (4338, Sop::Sop, "410e"),
+            (4340, Sop::Sop, "a301"),
+            (4344, Sop::Sop, "8d00"),
+            (4355, Sop::Sop, "a601"),
+            (4357, Sop::Sop, "a303"),
+        ])
+    }
+
+    #[test]
+    fn a_reply_answers_what_waits_for_it_and_says_when_it_may_answer_another() {
+        let t = tcpm_loop();
+        let links = PdLinks::new(&t, EntryFilter::default());
+        let reply = |index| links.reply_text(&t, index);
+        // The first Discover SVIDs, answered alone.
+        assert_eq!(reply(8).as_deref(), Some("+4 ms after Discover SVIDs REQ"));
+        assert_eq!(links.link(8).unwrap().reply_to, Some((6, 4)));
+        // Not_Supported answers a VDM REQ, not a Request; both were waiting.
+        let not_supported = links.link(16).unwrap();
+        assert_eq!(not_supported.reply_to, Some((12, 4)));
+        assert_eq!(not_supported.also, Some(14));
+        assert_eq!(
+            reply(16).as_deref(),
+            Some("+4 ms after Discover SVIDs REQ (or Request PPS PDO#6 @ 9.00V / 2.45A)")
+        );
+        // The Request still gets its Accept.
+        assert_eq!(links.link(18).unwrap().reply_to, Some((14, 4)));
+        assert_eq!(links.link(18).unwrap().also, None);
+        // Soft_Reset abandons the negotiation: the PS_RDY after it answers
+        // nothing, and the Accept answers the Soft_Reset.
+        assert_eq!(links.link(20).and_then(|link| link.reply_to), None);
+        assert_eq!(reply(21).as_deref(), Some("+13 ms after Soft_Reset"));
+        assert_eq!(links.link(18).unwrap().missing, Some("no PS_RDY seen"));
+    }
+
+    #[test]
+    fn a_not_supported_with_only_a_request_waiting_declines_it() {
+        let t = timeline(&[(10, Sop::Sop, "8210dc700323"), (12, Sop::Sop, "b00f")]);
+        let links = PdLinks::new(&t, EntryFilter::default());
+        assert_eq!(links.link(1).unwrap().reply_to, Some((0, 2)));
+        assert_eq!(links.link(1).unwrap().also, None);
     }
 
     #[test]

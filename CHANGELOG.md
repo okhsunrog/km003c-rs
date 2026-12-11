@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- What a PD message answers follows every message still waiting for an
+  answer, on each SOP and from each end: a VDM REQ waits for its ACK, NAK,
+  BUSY or Not_Supported, a Get_* message for its reply, a swap or
+  Soft_Reset for Accept, a Request for Accept, Reject or Wait. A message
+  that answered something else no longer drops a waiting query, so a
+  charger's Not_Supported to a sink's Discover SVIDs, sent while the
+  sink's Request was in flight, is no longer taken for the answer to the
+  Request (seen with Linux's tcpm), and the Accept after it is. When a
+  reply could answer either of two waiting messages, the text says so,
+  `+4 ms after Discover SVIDs REQ (or Request PPS PDO#6 …)`, and PD records
+  get `reply_or`. `inspect --pd` shows what each message answers too.
 - `km003c export --force` replaces an existing output file, through a new
   file renamed over it, so a failed export leaves the old one; it still
   refuses to write over the capture it reads.
