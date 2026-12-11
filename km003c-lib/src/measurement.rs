@@ -96,6 +96,8 @@ pub struct MeasurementAccumulator {
     charge_throughput_twice_ua_us: i128,
     energy_throughput_twice_uw_us: i128,
     previous: Option<PreviousSample>,
+    /// A gap to count before the next sample, from [`Self::resume_after`].
+    pending_gap_us: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -122,7 +124,14 @@ impl MeasurementAccumulator {
         let mut integrate = self.previous;
         // Missing samples counted in full; the column saturates at u16::MAX.
         let (missing, delta_ms) = match self.previous {
-            None => (0u32, 0),
+            None => match self.pending_gap_us.take() {
+                // A measured absence: counted, never integrated.
+                Some(gap_us) => {
+                    let gap_ms = u32::try_from(gap_us / MICROSECONDS_PER_MILLISECOND).unwrap_or(u32::MAX);
+                    (gap_ms / step_ms, gap_ms)
+                }
+                None => (0u32, 0),
+            },
             Some(previous) => match timestamp.since(previous.timestamp) {
                 Some(forward_ms) if forward_ms > 0 => {
                     if forward_ms > MAX_INTERPOLATED_GAP_MS {
@@ -212,6 +221,16 @@ impl MeasurementAccumulator {
     /// samples of the new stream are spaced differently.
     pub fn reset_continuity(&mut self) {
         self.previous = None;
+    }
+
+    /// Start a new continuity run after the samples stopped for `gap_us`,
+    /// as when the meter was away and its clock started over, so the gap
+    /// cannot be measured from the samples: the next sample comes that much
+    /// later and counts the samples missed meanwhile, and the integrals
+    /// leave the gap out.
+    pub fn resume_after(&mut self, gap_us: u64) {
+        self.previous = None;
+        self.pending_gap_us = Some(gap_us);
     }
 
     pub fn reset(&mut self) {
@@ -499,6 +518,25 @@ mod tests {
         assert_eq!(after.cumulative_missing_samples, 299_999);
         assert_eq!(after.gap_duration_us, 299_999_000);
         assert_eq!(after.elapsed_us, 300_000_000);
+    }
+
+    #[test]
+    fn a_measured_absence_is_a_gap_left_out_of_the_integrals() {
+        let mut accumulator = MeasurementAccumulator::default();
+        accumulator
+            .push(sample(5_000_000, 5.0, 1.0), SampleRate::Sps1000)
+            .unwrap();
+        accumulator.resume_after(30_000_000);
+        // The clock started over.
+        let after = accumulator.push(sample(1_200, 5.0, 1.0), SampleRate::Sps1000).unwrap();
+        assert_eq!(after.elapsed_us, 30_000_000);
+        assert_eq!(after.gap_duration_us, 30_000_000);
+        assert_eq!(after.cumulative_missing_samples, 30_000);
+        assert!(!after.interpolated);
+        assert_eq!(after.charge_uah, 0.0);
+        let next = accumulator.push(sample(1_201, 5.0, 1.0), SampleRate::Sps1000).unwrap();
+        assert_eq!(next.elapsed_us, 30_001_000);
+        assert_eq!(next.missing_samples, 0);
     }
 
     #[test]

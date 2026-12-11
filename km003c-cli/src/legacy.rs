@@ -171,6 +171,8 @@ impl Command {
                     note: args.note,
                     identify: args.identify,
                     raw: args.raw,
+                    connect_timeout: std::time::Duration::from_secs(30),
+                    reconnect_timeout: std::time::Duration::from_secs(300),
                     stdin_marks: false,
                 })
             }

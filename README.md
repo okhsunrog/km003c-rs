@@ -123,6 +123,7 @@ km003c record --duration 60 --title "charger ↔ phone"
 km003c record run.parquet                     # records run.km003c, exports the table on stop
 km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
 km003c record run.km003c < marks.fifo          # each line written to the FIFO is a marker
+km003c record --reconnect-timeout 30m run.km003c  # wait longer for a meter that went away
 km003c measure                                # one measurement
 km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD contract
 km003c inspect capture.km003c --pd            # or --json
@@ -168,6 +169,19 @@ fields of the PD table (`sender`, `message_type`, `reply_to`,
 `reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status` records without
 AdcQueue, `trace` records, and a `summary` at the end. Every record has
 `unix_time_ms` besides `elapsed_us` and `device_time_ms`.
+
+`record` rides out USB trouble. At the start it tries again every second
+for up to `--connect-timeout` (30 s) while the meter cannot be reached, as
+while it is being plugged in. When the meter goes away or stops answering
+during a recording, the capture stays open with a marker where it went,
+and `record` keeps trying for up to `--reconnect-timeout` (5 min). Once the
+meter is back the recording goes on into the same capture, with a marker
+where it came back; the time away is a gap in the measurements
+(`missing_samples`, `gap_duration_us`), as any gap is, and if the meter
+lost power and its clock started over, the capture's times still go on
+from where its old clock would be. Only a meter that does not come back in
+time ends `record` with an error and exit status 1, the capture finished
+and readable.
 
 While `record` runs, markers note what happened when: SIGUSR1 adds one
 (`kill -USR1 PID`), and each line read from stdin adds one with that text

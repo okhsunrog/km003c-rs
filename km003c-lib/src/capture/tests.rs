@@ -405,3 +405,96 @@ fn markers_read_back_at_the_meter_time_they_were_added() {
     assert_eq!(copy.markers[0].marker.kind, MarkerKind::Disconnected);
     assert_eq!(MarkerKind::from_name("from a newer writer"), MarkerKind::Note);
 }
+
+/// A recording that lost the meter at meter time `before` + 4 and got it
+/// back `away` later reading `after` on its clock.
+fn reconnected_recording(before: u32, away: std::time::Duration, after: u32) -> Capture {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    let poll = |writer: &mut CaptureWriter<_>, id, time| {
+        writer
+            .record(
+                &frame(
+                    id,
+                    &[
+                        (Attribute::PdPacket, 0, pd_payload(time)),
+                        (Attribute::AdcQueue, 5, adc_payload(time, 5)),
+                    ],
+                ),
+                SampleRate::Sps1000,
+            )
+            .unwrap();
+    };
+    poll(&mut writer, 1, before);
+    writer
+        .mark(&crate::marker::Marker {
+            kind: MarkerKind::Disconnected,
+            text: "gone".into(),
+            unix_ms: 0,
+        })
+        .unwrap();
+    writer.reconnected(away).unwrap();
+    poll(&mut writer, 2, after);
+    writer
+        .mark(&crate::marker::Marker {
+            kind: MarkerKind::Reconnected,
+            text: "back".into(),
+            unix_ms: 0,
+        })
+        .unwrap();
+    poll(&mut writer, 3, after + 5);
+    Capture::read(&writer.finish().unwrap().into_inner()).unwrap()
+}
+
+#[test]
+fn a_clock_that_started_over_while_the_meter_was_away_is_told_apart() {
+    let capture = reconnected_recording(600_000, std::time::Duration::from_secs(30), 1_200);
+    // The capture's times keep increasing, from where the old clock would
+    // have been.
+    let times: Vec<_> = capture.pd_packets.iter().map(|packet| packet.time_ms).collect();
+    assert_eq!(times, [600_000, 630_004, 630_009]);
+    assert_eq!(
+        capture.clock_restarts,
+        [ClockRestart {
+            statuses: 1,
+            samples: 5,
+            pd_packets: 1,
+            pd_traces: 0,
+            markers: 1,
+            away_ms: 30_000,
+            offset_ms: 630_004 - 1_200,
+        }]
+    );
+    assert_eq!(capture.markers[0].time_ms, 600_004);
+    assert_eq!(capture.markers[1].time_ms, 630_004 + 4);
+    // The measurements keep the time away as a gap, not integrated.
+    let measurements = capture.measurements();
+    assert_eq!(measurements.len(), 15);
+    let resumed = measurements[5];
+    assert_eq!(resumed.elapsed_us, 4_000 + 30_000_000);
+    assert_eq!(resumed.gap_duration_us, 30_000_000);
+    assert!(!resumed.interpolated);
+
+    // The timeline keeps the time away on its axis.
+    let timeline = crate::Timeline::from_capture(&capture).unwrap();
+    let samples: Vec<_> = timeline.samples().iter().map(|sample| sample.time_ms).collect();
+    assert!(samples.windows(2).all(|pair| pair[0] < pair[1]), "{samples:?}");
+    assert_eq!(timeline.epoch(), 1);
+    let first_after = timeline.samples()[5].time_ms;
+    assert_eq!(first_after - samples[4], 30_001);
+    let pd: Vec<_> = timeline.pd_entries().iter().map(|entry| entry.time_ms).collect();
+    assert_eq!(pd, [600_000, first_after, first_after + 5]);
+    let markers: Vec<_> = timeline.markers().iter().map(|marker| marker.time_ms).collect();
+    assert_eq!(markers, [600_004, first_after + 4]);
+}
+
+#[test]
+fn a_clock_that_went_on_needs_no_restart() {
+    let capture = reconnected_recording(600_000, std::time::Duration::from_secs(30), 630_050);
+    assert!(capture.clock_restarts.is_empty());
+    let times: Vec<_> = capture.pd_packets.iter().map(|packet| packet.time_ms).collect();
+    assert_eq!(times, [600_000, 630_050, 630_055]);
+    // The gap shows in the measurements as any gap does.
+    let resumed = capture.measurements()[5];
+    assert_eq!(resumed.gap_duration_us, 30_045_000);
+    assert_eq!(resumed.missing_samples, 30_045);
+}

@@ -99,6 +99,13 @@ pub struct Timeline {
     /// The meter connected again and no event has told yet whether its
     /// clock restarted while it was away.
     reconnected: bool,
+    /// How long it was away, when known: its clock started over if the
+    /// first time after does not follow on by about that much, and a new
+    /// epoch then begins that much after the last.
+    away_ms: Option<u64>,
+    /// The next time begins a new epoch this long after the last, as a
+    /// capture records it.
+    forced_restart_ms: Option<u64>,
     /// What the axis adds to the meter's clock in the current epoch, and
     /// how many epochs began: one more at every restart of the clock.
     offset_ms: u64,
@@ -127,27 +134,63 @@ impl Timeline {
     pub fn from_capture(capture: &crate::capture::Capture) -> Result<Self, crate::error::KMError> {
         let mut timeline = Self::default();
         let now = Instant::now();
-        for status in &capture.pd_statuses {
-            timeline.push_status(*status, now);
-        }
         let mut events = Vec::new();
-        for stream in capture.pd_streams() {
-            events.extend(stream?.events);
+        // One stretch of the meter's clock at a time: where it started over,
+        // the streams cannot be told apart by their times.
+        let mut start = crate::capture::ClockRestart {
+            statuses: 0,
+            samples: 0,
+            pd_packets: 0,
+            pd_traces: 0,
+            markers: 0,
+            away_ms: 0,
+            offset_ms: 0,
+        };
+        let end = crate::capture::ClockRestart {
+            statuses: capture.pd_statuses.len(),
+            samples: capture.adc_sample_count(),
+            pd_packets: capture.pd_packets.len(),
+            pd_traces: capture.pd_traces.len(),
+            markers: capture.markers.len(),
+            away_ms: 0,
+            offset_ms: 0,
+        };
+        for &next in capture.clock_restarts.iter().chain([&end]) {
+            if start.statuses > 0 || start.samples > 0 || start.pd_packets > 0 {
+                timeline.restart_clock(start.away_ms);
+            }
+            for status in &capture.pd_statuses[start.statuses..next.statuses.max(start.statuses)] {
+                timeline.push_status(*status, now);
+            }
+            let mut stretch = Vec::new();
+            for packet in &capture.pd_packets[start.pd_packets..next.pd_packets.max(start.pd_packets)] {
+                stretch.extend(crate::pd::PdEventStream::from_bytes(packet.payload.clone())?.events);
+            }
+            timeline.push_pd_events(&stretch, now);
+            events.extend(stretch);
+            for marker in &capture.markers[start.markers..next.markers.max(start.markers)] {
+                // The low 32 bits are the meter's clock; the rest counts its
+                // wraps and restarts.
+                let meter_ms = marker.time_ms.wrapping_sub(start.offset_ms) as u32;
+                timeline.push_marker(DeviceTime::from_millis(meter_ms), marker.marker.clone());
+            }
+            let mut index = 0;
+            for block in &capture.adc_blocks {
+                let range = start.samples.saturating_sub(index).min(block.samples.len())
+                    ..next.samples.saturating_sub(index).min(block.samples.len());
+                index += block.samples.len();
+                if range.is_empty() {
+                    continue;
+                }
+                let samples: Vec<_> = block.samples[range]
+                    .iter()
+                    .map(|&raw| AdcQueueSample::from_raw(raw, block.rate))
+                    .collect();
+                timeline.push_samples(&samples, block.rate);
+            }
+            start = next;
         }
-        timeline.push_pd_events(&events, now);
         timeline.infer_requests(&events);
-        for marker in &capture.markers {
-            // The low 32 bits are the meter's clock; the rest counts its wraps.
-            timeline.push_marker(DeviceTime::from_millis(marker.time_ms as u32), marker.marker.clone());
-        }
-        for block in &capture.adc_blocks {
-            let samples: Vec<_> = block
-                .samples
-                .iter()
-                .map(|&raw| AdcQueueSample::from_raw(raw, block.rate))
-                .collect();
-            timeline.push_samples(&samples, block.rate);
-        }
         Ok(timeline)
     }
 
@@ -251,18 +294,25 @@ impl Timeline {
         } else {
             RESTART_STEP_BACK_MS
         };
-        let restarted = self.clock(stream).last_raw.is_some_and(|last| {
-            // The first event since the meter connected again tells whether
-            // its clock restarted meanwhile, which a restart within a minute
-            // would not show as a large step back.
-            raw < last && (self.reconnected || last - raw > restart_after)
-        });
+        let forced = self.forced_restart_ms.take();
+        let away = self.away_ms;
+        let restarted = forced.is_some()
+            || self.clock(stream).last_raw.is_some_and(|last| match away {
+                // The first event since the meter connected again tells
+                // whether its clock restarted meanwhile.
+                Some(away_ms) if self.reconnected => crate::device_time::clock_restarted(last, raw, away_ms),
+                // Without how long, a restart within a minute only shows as
+                // a step back.
+                _ => raw < last && (self.reconnected || last - raw > restart_after),
+            });
         if self.clock(stream).last_raw.is_some() {
             self.reconnected = false;
+            self.away_ms = None;
         }
         if restarted {
-            // A new epoch, just after the latest time held.
-            let start = self.latest_ms.map_or(0, |latest| latest + 1);
+            // A new epoch, after the latest time held by the time away.
+            let gap = forced.or(away).unwrap_or(0);
+            let start = self.latest_ms.map_or(0, |latest| latest + 1 + gap);
             self.offset_ms = start.saturating_sub(u64::from(raw));
             self.epoch += 1;
             self.epoch_start_ms = start;
@@ -368,6 +418,24 @@ impl Timeline {
         self.monitor.device_connected();
         self.accumulator.reset_continuity();
         self.reconnected = true;
+    }
+
+    /// The meter connected again after `away`, as the host measured it:
+    /// as [`Self::device_connected`], and if its clock started over
+    /// meanwhile, the new epoch begins that much after the last, so times
+    /// on the axis keep their distance on the host's clock.
+    pub fn device_reconnected_after(&mut self, away: std::time::Duration) {
+        self.device_connected();
+        self.away_ms = Some(u64::try_from(away.as_millis()).unwrap_or(u64::MAX));
+    }
+
+    /// The meter's clock started over after it was away for `away_ms`, as
+    /// a capture records it: whatever comes next begins a new epoch that
+    /// much after the last, and the samples a gap of that length.
+    pub fn restart_clock(&mut self, away_ms: u64) {
+        self.monitor.device_connected();
+        self.accumulator.resume_after(away_ms.saturating_mul(1000));
+        self.forced_restart_ms = Some(away_ms);
     }
 
     /// The meter went away; the data stays.
@@ -765,5 +833,27 @@ mod tests {
         assert!(timeline.pd_entries()[0].value.is_good_crc());
         assert_eq!(timeline.pd_entries()[0].time_ms, 2_000);
         assert_eq!(timeline.time_range_ms(), Some(1_990..=2_009));
+    }
+
+    #[test]
+    fn a_reconnection_after_a_restart_keeps_the_time_away_on_the_axis() {
+        let mut timeline = Timeline::default();
+        let samples: Vec<_> = (0..10).map(|n| sample(5_000 + n * 100)).collect();
+        timeline.push_samples(&samples, SampleRate::Sps10);
+        let last = timeline.samples().back().unwrap().time_ms;
+        // Away 30 s, and the clock reads 20 s: more than it ran before, but
+        // not the 35 s it would read had it gone on.
+        timeline.device_reconnected_after(std::time::Duration::from_secs(30));
+        timeline.push_samples(&[sample(20_000), sample(20_100)], SampleRate::Sps10);
+        assert_eq!(timeline.epoch(), 1);
+        assert_eq!(timeline.samples()[10].time_ms, last + 1 + 30_000);
+
+        // A clock that went on stays in its epoch.
+        let mut timeline = Timeline::default();
+        timeline.push_samples(&samples, SampleRate::Sps10);
+        timeline.device_reconnected_after(std::time::Duration::from_secs(30));
+        timeline.push_samples(&[sample(35_950)], SampleRate::Sps10);
+        assert_eq!(timeline.epoch(), 0);
+        assert_eq!(timeline.samples()[10].time_ms, 35_950);
     }
 }

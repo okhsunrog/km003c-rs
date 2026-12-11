@@ -88,11 +88,24 @@ async fn run(args: Cli) -> Result {
         }
         _ => None,
     };
-    let mut device = KM003C::new(connection.config()).await?;
+    let mut device = match (&command, stop.clone()) {
+        // A recording waits a while for a meter being plugged in.
+        (Command::Record(args), Some(mut stop)) => {
+            match live::connect(&connection.config(), args.connect_timeout, &mut stop).await? {
+                Some(device) => device,
+                None => {
+                    eprintln!("Stopped before recording.");
+                    return Ok(());
+                }
+            }
+        }
+        _ => KM003C::new(connection.config()).await?,
+    };
     let result = match (command, stop) {
         (Command::Watch(args), Some(stop)) => live::watch(&mut device, args, stop).await,
         (Command::Record(args), Some(stop)) => {
-            live::record(&mut device, args, stop, marks.expect("installed for record")).await
+            let config = connection.config();
+            live::record(&mut device, args, stop, marks.expect("installed for record"), config).await
         }
         (Command::Measure, _) => adc::read(&mut device).await,
         (Command::Info, _) => {

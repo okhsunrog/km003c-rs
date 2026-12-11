@@ -101,6 +101,19 @@ impl fmt::Display for DeviceTime {
     }
 }
 
+/// Whether the meter's clock started over while it was away for
+/// `away_ms`, from its last time before and its first time after.
+///
+/// A clock that went on has moved on by about `away_ms` (past its wrap,
+/// perhaps); one that started over reads the time since the meter powered
+/// up instead, which differs from that by more than the jitter of the
+/// host's measurement: two seconds, or a quarter of the time away.
+pub fn clock_restarted(last: u32, next: u32, away_ms: u64) -> bool {
+    let moved = u64::from(next.wrapping_sub(last));
+    let tolerance = (away_ms / 4).max(2_000);
+    moved + tolerance < away_ms || moved > away_ms + tolerance
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -121,5 +134,20 @@ mod tests {
     fn displays_seconds_with_milliseconds() {
         assert_eq!(DeviceTime::from_millis(33_765_560).to_string(), "33765.560 s");
         assert_eq!(DeviceTime::from_millis(5).as_seconds(), 0.005);
+    }
+
+    #[test]
+    fn a_clock_that_went_on_did_not_restart() {
+        // Away 30 s: a clock that went on reads about 30 s later.
+        assert!(!clock_restarted(600_000, 630_150, 30_000));
+        assert!(!clock_restarted(600_000, 628_500, 30_000));
+        // One that started over reads the time since power-up.
+        assert!(clock_restarted(600_000, 12_000, 30_000));
+        // Even when it ran for less time before than since.
+        assert!(clock_restarted(5_000, 20_000, 30_000));
+        // A short absence with a step back is a restart too.
+        assert!(clock_restarted(600_000, 1_500, 500));
+        // A clock that went on past its wrap did not.
+        assert!(!clock_restarted(u32::MAX - 1_000, 29_000, 30_000));
     }
 }

@@ -43,6 +43,7 @@ impl Capture {
         let mut metadata = None;
         let mut saw_header = false;
         let mut finished = false;
+        let mut epochs = Epochs::default();
 
         for record in records {
             let record = match record {
@@ -70,13 +71,19 @@ impl Capture {
                 Record::Message { header, data } => {
                     let time_ms = header.log_time / 1_000_000;
                     let topic = topics.get(&header.channel_id).map(String::as_str);
-                    capture.add_message(topic, time_ms, &data, &mut budget)?;
+                    capture.add_message(topic, time_ms, &data, &mut budget, &mut epochs)?;
                 }
                 Record::DataEnd(_) => finished = true,
                 _ => {}
             }
         }
 
+        // Markers and trace reads carry only the capture's time, which keeps
+        // increasing across a restart.
+        for (restart, start_ms) in capture.clock_restarts.iter_mut().zip(&epochs.starts_ms) {
+            restart.markers = capture.markers.partition_point(|marker| marker.time_ms < *start_ms);
+            restart.pd_traces = capture.pd_traces.partition_point(|trace| trace.time_ms < *start_ms);
+        }
         capture.metadata =
             metadata.ok_or_else(|| CaptureError::NotACapture("the file has no km003c metadata".into()))?;
         capture.truncated = !finished;
@@ -89,11 +96,16 @@ impl Capture {
         time_ms: u64,
         data: &[u8],
         budget: &mut Budget,
+        epochs: &mut Epochs,
     ) -> Result<(), CaptureError> {
         let decode_error = |what| move |error: prost::DecodeError| CaptureError::corrupt(what, error);
         match topic {
             Some(TOPIC_PD) => {
                 let message = schema::PdPacket::decode(data).map_err(decode_error("PD packet"))?;
+                if let Some(raw) = message.payload.get(..4) {
+                    let raw = u32::from_le_bytes(raw.try_into().expect("four bytes"));
+                    epochs.observe(self, time_ms, raw, raw);
+                }
                 self.pd_packets.push(CapturedPayload {
                     time_ms,
                     payload: message.payload,
@@ -101,11 +113,19 @@ impl Capture {
             }
             Some(TOPIC_PD_STATUS) => {
                 let message = schema::PdStatusBlock::decode(data).map_err(decode_error("PD status block"))?;
-                self.pd_statuses.extend(decode_status_block(&message, budget)?);
+                let statuses = decode_status_block(&message, budget)?;
+                if let (Some(first), Some(last)) = (statuses.first(), statuses.last()) {
+                    epochs.observe(self, time_ms, first.timestamp.as_millis(), last.timestamp.as_millis());
+                }
+                self.pd_statuses.extend(statuses);
             }
             Some(TOPIC_ADC) => {
                 let message = schema::AdcQueueBlock::decode(data).map_err(decode_error("AdcQueue block"))?;
-                self.adc_blocks.push(decode_adc_block(&message, budget)?);
+                let block = decode_adc_block(&message, budget)?;
+                if let (Some(first), Some(last)) = (block.samples.first(), block.samples.last()) {
+                    epochs.observe(self, time_ms, first.timestamp.as_millis(), last.timestamp.as_millis());
+                }
+                self.adc_blocks.push(block);
             }
             Some(TOPIC_PD_TRACE) => {
                 let message = schema::PdTrace::decode(data).map_err(decode_error("PD trace"))?;
@@ -144,6 +164,53 @@ impl Capture {
             _ => {}
         }
         Ok(())
+    }
+}
+
+/// Follows what a capture's times add to the meter's clock, to find where
+/// it started over: a writer that was told the meter came back keeps its
+/// times increasing across a restart, so they differ from the meter's by
+/// another amount from there, not by whole wraps of its 32-bit clock.
+#[derive(Debug, Default)]
+struct Epochs {
+    /// The offset modulo the wrap, of the current clock.
+    current: Option<u64>,
+    /// The latest capture time seen.
+    latest_ms: u64,
+    /// Where each restart's clock begins, in capture time.
+    starts_ms: Vec<u64>,
+}
+
+impl Epochs {
+    /// A status block, AdcQueue block or PD packet at capture time
+    /// `time_ms` whose first and last meter times are `raw` and `last`,
+    /// before it is added.
+    fn observe(&mut self, capture: &mut Capture, time_ms: u64, raw: u32, last: u32) {
+        let offset = time_ms.wrapping_sub(u64::from(raw));
+        let key = offset & u64::from(u32::MAX);
+        match self.current {
+            None => self.current = Some(key),
+            Some(current) if current != key => {
+                self.current = Some(key);
+                capture.clock_restarts.push(super::ClockRestart {
+                    statuses: capture.pd_statuses.len(),
+                    samples: capture.adc_sample_count(),
+                    pd_packets: capture.pd_packets.len(),
+                    pd_traces: 0,
+                    markers: 0,
+                    away_ms: time_ms.saturating_sub(self.latest_ms),
+                    offset_ms: offset,
+                });
+                self.starts_ms.push(time_ms);
+            }
+            Some(_) => {}
+        }
+        // A block spans ten seconds at most; a sample sent again may lie
+        // before its first.
+        let span = Some(u64::from(last.wrapping_sub(raw)))
+            .filter(|&span| span <= 20_000)
+            .unwrap_or(0);
+        self.latest_ms = self.latest_ms.max(time_ms + span);
     }
 }
 

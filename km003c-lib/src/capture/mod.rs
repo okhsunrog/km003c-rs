@@ -276,6 +276,8 @@ pub struct Capture {
     pub raw_responses: Vec<CapturedRawResponse>,
     /// Markers, in the order they were added.
     pub markers: Vec<CapturedMarker>,
+    /// Where the meter's clock started over while recording, in order.
+    pub clock_restarts: Vec<ClockRestart>,
     /// The file ended early, as when the program writing it stopped: it was
     /// read up to its last complete chunk.
     pub truncated: bool,
@@ -319,10 +321,20 @@ impl Capture {
 
     /// The AdcQueue samples as measurements: repeats dropped, gaps counted,
     /// charge and energy integrated from the first sample.
+    ///
+    /// Where the meter's clock started over ([`Self::clock_restarts`]), the
+    /// time it was away is kept as a gap that is not integrated.
     pub fn measurements(&self) -> Vec<MeasurementSample> {
         let mut accumulator = MeasurementAccumulator::default();
+        let mut restarts = self.clock_restarts.iter().peekable();
         self.adc_samples()
-            .filter_map(|(rate, sample)| accumulator.push(sample, rate))
+            .enumerate()
+            .filter_map(|(index, (rate, sample))| {
+                if let Some(restart) = restarts.next_if(|restart| restart.samples == index) {
+                    accumulator.resume_after(restart.away_ms.saturating_mul(1000));
+                }
+                accumulator.push(sample, rate)
+            })
             .collect()
     }
 
@@ -438,7 +450,8 @@ impl Capture {
 
     /// The part of the capture between two meter times, inclusive, with the
     /// same metadata. Status blocks and samples are compared on the meter's
-    /// 32-bit clock, so a range spanning its wrap is not supported.
+    /// 32-bit clock, so a range spanning its wrap or a restart of the
+    /// meter's clock is not supported.
     pub fn slice(&self, range: &RangeInclusive<u64>) -> Self {
         let inside = |time_ms: u64| range.contains(&time_ms);
         let payloads = |items: &[CapturedPayload]| items.iter().filter(|item| inside(item.time_ms)).cloned().collect();
@@ -479,6 +492,7 @@ impl Capture {
                 .filter(|marker| inside(marker.time_ms))
                 .cloned()
                 .collect(),
+            clock_restarts: Vec::new(),
             truncated: false,
         }
     }
@@ -493,30 +507,71 @@ impl Capture {
     }
 }
 
-/// Extends the meter's 32-bit millisecond clock past its wrap.
+/// Extends the meter's 32-bit millisecond clock past its wrap, and past a
+/// restart the recorder was told to expect, so a capture's log times keep
+/// increasing.
 #[derive(Debug, Clone, Copy, Default)]
 struct ClockExtender {
     last: Option<u32>,
-    epoch: u64,
+    /// What the extended time adds to the meter's clock.
+    offset: u64,
+    /// The latest time extended.
+    latest: u64,
+    /// The meter came back after this many milliseconds away; the next time
+    /// tells whether its clock went on or started over.
+    away_ms: Option<u64>,
 }
 
 impl ClockExtender {
     fn extend(&mut self, time: DeviceTime) -> u64 {
         let millis = time.as_millis();
-        if let Some(last) = self.last
+        let latest = self.latest.checked_sub(self.offset).map(|latest| latest as u32);
+        if let (Some(latest), Some(away_ms)) = (latest.filter(|_| self.last.is_some()), self.away_ms.take())
+            && crate::device_time::clock_restarted(latest, millis, away_ms)
+        {
+            // The new clock goes on from where the old one would be now.
+            self.offset = (self.latest + away_ms.max(1)).saturating_sub(u64::from(millis));
+        } else if let Some(last) = self.last
             && millis < last
             && last - millis > u32::MAX / 2
         {
-            self.epoch += 1;
+            self.offset += 1 << 32;
         }
         self.last = Some(millis);
-        (self.epoch << 32) | u64::from(millis)
+        let extended = self.offset + u64::from(millis);
+        self.latest = self.latest.max(extended);
+        extended
     }
 
     /// The latest time extended, or zero before the first.
     fn current(&self) -> u64 {
-        self.last.map_or(0, |last| (self.epoch << 32) | u64::from(last))
+        self.last.map_or(0, |last| self.offset + u64::from(last))
     }
+
+    /// The meter is back after `away_ms`: if the next time shows that its
+    /// clock started over meanwhile, go on from where it would have been.
+    fn expect_restart(&mut self, away_ms: u64) {
+        self.away_ms = Some(away_ms);
+    }
+}
+
+/// Where the meter's clock started over in a capture, as when it lost power
+/// while the recorder waited for it to come back: from these items on, its
+/// times count from the restart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClockRestart {
+    /// The first status block, AdcQueue sample (counted across the blocks),
+    /// PD packet, trace read and marker of the new clock.
+    pub statuses: usize,
+    pub samples: usize,
+    pub pd_packets: usize,
+    pub pd_traces: usize,
+    pub markers: usize,
+    /// How long the meter was away, as the recorder measured it.
+    pub away_ms: u64,
+    /// What the capture's times add to the meter's clock from here: they
+    /// keep increasing across the restart.
+    pub offset_ms: u64,
 }
 
 #[cfg(test)]

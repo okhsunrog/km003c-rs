@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `record` rides out USB trouble. At the start it tries again every second
+  for up to `--connect-timeout` (30 s) while the meter cannot be reached,
+  as while it is being plugged in, saying so once. When the meter goes
+  away or stops answering during a recording, it is marked in the capture
+  (a `disconnected` marker), the file stays open, and `record` connects
+  again every second for up to `--reconnect-timeout` (5 min); once the
+  meter is back the recording goes on into the same capture with a
+  `reconnected` marker, and the time away is a gap in the measurements
+  (`missing_samples`, `gap_duration_us`). The text, JSON and the final
+  summary say when the meter went and came back. Only a meter that does
+  not come back in time ends the command with an error, with the capture
+  finished. A meter whose clock started over meanwhile (it lost power) is
+  told apart: the capture's times go on from where its old clock would
+  have been, and `Capture::clock_restarts` tells readers where its clock
+  started over (`CaptureWriter::reconnected`,
+  `Timeline::device_reconnected_after`, `Timeline::restart_clock`,
+  `MeasurementAccumulator::resume_after`).
 - Markers: while `record` runs, SIGUSR1 adds one, and so does each line
   read from stdin when it is a pipe or a FIFO (or a terminal, with
   `--stdin-marks`): `echo "phone plugged in" > fifo`. A marker is stored

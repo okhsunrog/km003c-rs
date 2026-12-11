@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use clap::Args;
 use km003c_lib::capture::{CAPTURE_EXTENSION, CaptureMetadata, CaptureWriter};
+use km003c_lib::error::KMError;
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks, direction};
 use km003c_lib::recording::RecordingFormat;
@@ -19,8 +20,8 @@ use km003c_lib::stream::{LiveStream, StreamPlan};
 use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::electric_potential::millivolt;
 use km003c_lib::{
-    KM003C, Marker, MarkerKind, MeasurementRow, PdLogEntry, PdLogKind, PdRecord, Pushed, SampleRate, Timeline,
-    TimelineCapacity,
+    DeviceConfig, KM003C, Marker, MarkerKind, MeasurementRow, PdLogEntry, PdLogKind, PdRecord, Pushed, SampleRate,
+    Timeline, TimelineCapacity,
 };
 use serde_json::json;
 
@@ -30,7 +31,7 @@ use crate::capture::with_unix_time;
 use crate::marks::Marks;
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::stop::Stop;
-use crate::time::{Clock, TimeBase};
+use crate::time::{Clock, TimeBase, parse_duration};
 
 /// A line on stderr that cannot panic: `watch 2>&1 | head` closes it too,
 /// and the stream must still stop on the meter.
@@ -155,6 +156,16 @@ pub struct RecordArgs {
     /// Keep every response whole as well, for protocol research.
     #[arg(long)]
     pub raw: bool,
+    /// How long to keep trying to reach the meter when the recording
+    /// starts, as while it is being plugged in: 30s, 2m.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "30s")]
+    pub connect_timeout: Duration,
+    /// How long to wait for the meter when it goes away or stops answering
+    /// while recording. The capture is kept, marked where the meter went
+    /// and came back, and goes on when it is back; past this the command
+    /// ends with an error, the capture finished.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "5m")]
+    pub reconnect_timeout: Duration,
     /// Take each line typed on stdin as a marker, also when it is a
     /// terminal. Lines from a pipe or a FIFO always are, and SIGUSR1 adds
     /// a marker too.
@@ -234,12 +245,19 @@ pub async fn watch(device: &mut KM003C, args: WatchArgs, stop: Stop) -> Result {
         &metadata,
         None,
         false,
+        None,
     )
     .await?;
     printer.finish(&ended, None)
 }
 
-pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop, mut marks: Marks) -> Result {
+pub async fn record(
+    device: &mut KM003C,
+    args: RecordArgs,
+    stop: Stop,
+    mut marks: Marks,
+    config: DeviceConfig,
+) -> Result {
     args.stream.check()?;
     if stop.requested() {
         note!("Stopped before recording.");
@@ -266,7 +284,6 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop, mut marks
     let mut printer = Printer::new(mode, every, &args.show, plan, metadata.started_unix_ms);
     let capture = Recording {
         path: &targets.capture,
-        metadata: &metadata,
         raw: args.raw,
         marks: &mut marks,
     };
@@ -279,6 +296,10 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop, mut marks
         &metadata,
         Some(capture),
         mode == Mode::Text,
+        Some(Reconnect {
+            config,
+            timeout: args.reconnect_timeout,
+        }),
     )
     .await?;
     let size = std::fs::metadata(&targets.capture).map_or(0, |metadata| metadata.len());
@@ -302,10 +323,16 @@ const fn text_every(rate: SampleRate) -> u64 {
 /// Where `record` writes its capture.
 struct Recording<'a> {
     path: &'a Path,
-    metadata: &'a CaptureMetadata,
     raw: bool,
     /// Where markers come from.
     marks: &'a mut Marks,
+}
+
+/// How `record` rides out losing the meter: it connects again with
+/// `config` for up to `timeout`.
+pub struct Reconnect {
+    pub config: DeviceConfig,
+    pub timeout: Duration,
 }
 
 /// Why a stream ended without an error.
@@ -316,139 +343,394 @@ enum Ended {
     OutputClosed,
 }
 
+/// How one run of the streams on one connection ended.
+enum Outcome {
+    Ended(Ended),
+    /// The meter went away or stopped answering.
+    Lost(String),
+}
+
+/// A connection attempt longer than this has failed.
+const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Connect to the meter, trying again every second for up to `timeout`
+/// while it cannot be reached, as while it is being plugged in. `None`
+/// when stopped meanwhile.
+pub async fn connect(config: &DeviceConfig, timeout: Duration, stop: &mut Stop) -> Result<Option<KM003C>> {
+    let started = Instant::now();
+    let mut waiting = false;
+    loop {
+        let error = match attempt(config).await {
+            Ok(device) => {
+                if waiting {
+                    note!("Connected after {:.1} s.", started.elapsed().as_secs_f64());
+                }
+                return Ok(Some(device));
+            }
+            Err(error) => error?,
+        };
+        if started.elapsed() >= timeout {
+            return Err(format!("cannot reach the meter within {}: {error}", seconds(timeout)).into());
+        }
+        if !waiting {
+            note!(
+                "Cannot reach the meter ({error}); trying again for up to {} (--connect-timeout)…",
+                seconds(timeout)
+            );
+            waiting = true;
+        }
+        tokio::select! {
+            () = stop.wait() => return Ok(None),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+}
+
+/// One connection attempt: the meter, or why it cannot be reached yet;
+/// an error that waiting cannot cure, such as several meters attached,
+/// ends the attempts.
+async fn attempt(config: &DeviceConfig) -> std::result::Result<KM003C, Result<String>> {
+    match tokio::time::timeout(ATTEMPT_TIMEOUT, KM003C::new(config.clone())).await {
+        Ok(Ok(device)) => Ok(device),
+        Ok(Err(error @ (KMError::SeveralDevices(_) | KMError::InBootloader))) => Err(Err(error.into())),
+        Ok(Err(error)) => Err(Ok(error.to_string())),
+        Err(_) => Err(Ok(format!("no answer within {}", seconds(ATTEMPT_TIMEOUT)))),
+    }
+}
+
+/// A duration for messages: `30 s`, `5 min`, `1 min 30 s`.
+fn seconds(duration: Duration) -> String {
+    let total = duration.as_secs();
+    match (total / 60, total % 60) {
+        (0, 0) => format!("{} ms", duration.as_millis()),
+        (0, _) => format!("{:.0} s", duration.as_secs_f64()),
+        (minutes, 0) => format!("{minutes} min"),
+        (minutes, seconds) => format!("{minutes} min {seconds} s"),
+    }
+}
+
+/// Everything one stream keeps across reconnections.
+struct Session<'a> {
+    plan: StreamPlan,
+    rate: SampleRate,
+    stop: Stop,
+    printer: &'a mut Printer,
+    metadata: &'a CaptureMetadata,
+    recording: Option<(&'a Path, bool)>,
+    marks: Option<&'a mut Marks>,
+    writer: Option<CaptureWriter<BufWriter<File>>>,
+    timeline: Timeline,
+    limit: Option<Duration>,
+    started: Instant,
+    progress: bool,
+    last_report: Duration,
+    /// When the meter last answered with data.
+    last_response: Option<Instant>,
+    /// The meter came back after this long; said with the first response.
+    back_after: Option<Duration>,
+    /// Whether the streams ran once: the capture and the headings exist.
+    began: bool,
+}
+
 /// Run the stream until Ctrl+C, SIGTERM, SIGHUP, the time limit, a closed
-/// stdout or an error, and stop it on the meter in every case.
+/// stdout or an error, and stop it on the meter in every case. With
+/// `reconnect`, a meter that goes away or stops answering is waited for and
+/// the stream goes on into the same capture, with markers where it went
+/// and came back.
 #[allow(clippy::too_many_arguments)]
 async fn run(
     device: &mut KM003C,
     plan: StreamPlan,
     duration: Option<u64>,
-    mut stop: Stop,
+    stop: Stop,
     printer: &mut Printer,
     metadata: &CaptureMetadata,
     recording: Option<Recording<'_>>,
     progress: bool,
+    reconnect: Option<Reconnect>,
 ) -> Result<Ended> {
-    let rate = plan.adc.unwrap_or(SampleRate::Sps1000);
-    let mut stream = LiveStream::start(device, plan).await?;
-    // The file exists only once the streams run: a failed start leaves no
-    // empty capture behind to block the next attempt under the same name.
-    let (mut recording, mut marks) = match recording {
-        Some(Recording {
-            path,
-            metadata,
-            raw,
-            marks,
-        }) => (Some((path, metadata, raw)), Some(marks)),
+    let (recording, marks) = match recording {
+        Some(Recording { path, raw, marks }) => (Some((path, raw)), Some(marks)),
         None => (None, None),
     };
-    let mut writer = match recording
-        .as_mut()
-        .map(|&mut (path, metadata, raw)| -> Result<_> {
-            let file = File::create_new(path)?;
-            Ok(CaptureWriter::new(BufWriter::new(file), metadata, raw)?)
-        })
-        .transpose()
-    {
-        Ok(writer) => writer,
-        Err(error) => {
-            let _ = stream.stop().await;
-            return Err(error);
+    let mut session = Session {
+        plan,
+        rate: plan.adc.unwrap_or(SampleRate::Sps1000),
+        stop,
+        printer,
+        metadata,
+        recording,
+        marks,
+        writer: None,
+        timeline: Timeline::live(TimelineCapacity {
+            samples: 1 << 14,
+            statuses: 1 << 10,
+            pd_entries: 1 << 14,
+            trace_entries: 1 << 12,
+        }),
+        limit: duration.map(Duration::from_secs),
+        started: Instant::now(),
+        progress,
+        last_report: Duration::ZERO,
+        last_response: None,
+        back_after: None,
+        began: false,
+    };
+    let outcome = loop {
+        let lost = match session.stream(device).await {
+            Ok(Outcome::Ended(ended)) => break Ok(ended),
+            Ok(Outcome::Lost(error)) => error,
+            Err(error) => break Err(error),
+        };
+        let Some(reconnect) = reconnect.as_ref().filter(|_| session.began) else {
+            break Err(lost.into());
+        };
+        match session.wait_for(device, reconnect, &lost).await {
+            Ok(Some(ended)) => break Ok(ended),
+            Ok(None) => {}
+            Err(error) => break Err(error),
         }
     };
+    session.finish(outcome)
+}
 
-    describe(plan, metadata, recording.as_ref().map(|&(path, _, _)| path));
-    let limit = duration.map(Duration::from_secs);
-    let started = Instant::now();
-    let mut timeline = Timeline::live(TimelineCapacity {
-        samples: 1 << 14,
-        statuses: 1 << 10,
-        pd_entries: 1 << 14,
-        trace_entries: 1 << 12,
-    });
-    let mut last_report = Duration::ZERO;
-    // Markers wait for the first response, which gives them a meter time.
-    let mut recorded = false;
-    let outcome: Result<Ended> = async {
-        printer.header(metadata, plan)?;
+impl Session<'_> {
+    /// Stream on the meter as it is connected now, until the stream ends
+    /// or the meter is lost; the streams are stopped either way.
+    async fn stream(&mut self, device: &mut KM003C) -> Result<Outcome> {
+        let mut stream = match LiveStream::start(device, self.plan).await {
+            Ok(stream) => stream,
+            Err(error) if self.began => return Ok(Outcome::Lost(error.to_string())),
+            Err(error) => return Err(error.into()),
+        };
+        if !self.began {
+            // The file exists only once the streams run: a failed start
+            // leaves no empty capture behind to block the next attempt.
+            if let Some((path, raw)) = self.recording {
+                let writer = File::create_new(path)
+                    .map_err(Into::into)
+                    .and_then(|file| CaptureWriter::new(BufWriter::new(file), self.metadata, raw).map_err(Into::into));
+                match writer {
+                    Ok(writer) => self.writer = Some(writer),
+                    Err(error) => {
+                        let _ = stream.stop().await;
+                        return Err::<_, Box<dyn std::error::Error>>(error);
+                    }
+                }
+            }
+            describe(self.plan, self.metadata, self.recording.map(|(path, _)| path));
+            self.began = true;
+            if let Err(error) = self.printer.header(self.metadata, self.plan) {
+                let _ = stream.stop().await;
+                return Err(error.into());
+            }
+        }
+        let outcome = self.poll(&mut stream).await;
+        let stopped = match &outcome {
+            // A meter that went away cannot be told to stop; one that stopped
+            // answering gets a moment.
+            Ok(Outcome::Lost(_)) => {
+                let _ = tokio::time::timeout(Duration::from_secs(2), stream.stop()).await;
+                Ok(())
+            }
+            _ => stream.stop().await,
+        };
+        let outcome = outcome?;
+        stopped?;
+        Ok(outcome)
+    }
+
+    async fn poll(&mut self, stream: &mut LiveStream<'_>) -> Result<Outcome> {
         loop {
-            if stop.requested() {
-                return Ok(Ended::Stopped);
+            if self.stop.requested() {
+                return Ok(Outcome::Ended(Ended::Stopped));
             }
-            if limit.is_some_and(|limit| started.elapsed() >= limit) {
-                return Ok(Ended::Elapsed);
+            if self.limit.is_some_and(|limit| self.started.elapsed() >= limit) {
+                return Ok(Outcome::Ended(Ended::Elapsed));
             }
+            // Markers wait for the first response, which gives them a time.
+            let recorded = self.last_response.is_some();
             tokio::select! {
                 biased;
-                () = stop.wait() => return Ok(Ended::Stopped),
-                marker = next_mark(&mut marks), if recorded => {
-                    if let Some(writer) = writer.as_mut() {
-                        let time_ms = writer.mark(&marker)?;
-                        // The low 32 bits are the meter's clock.
-                        timeline.push_marker(km003c_lib::DeviceTime::from_millis(time_ms as u32), marker);
-                        if let Err(error) = printer.marker(&timeline) {
-                            if error.kind() == io::ErrorKind::BrokenPipe {
-                                return Ok(Ended::OutputClosed);
-                            }
-                            return Err(error.into());
-                        }
+                () = self.stop.wait() => return Ok(Outcome::Ended(Ended::Stopped)),
+                marker = next_mark(&mut self.marks), if recorded => {
+                    if self.mark(marker)? {
+                        return Ok(Outcome::Ended(Ended::OutputClosed));
                     }
                     continue;
                 }
                 () = stream.wait() => {}
             }
-            let Some(frame) = stream.poll().await? else { continue };
-            if let Some(writer) = writer.as_mut() {
-                writer.record(&frame.frame, rate)?;
-                recorded = true;
+            let frame = match stream.poll().await {
+                Ok(Some(frame)) => frame,
+                Ok(None) => continue,
+                Err(error) => return Ok(Outcome::Lost(error.to_string())),
+            };
+            if let Some(writer) = self.writer.as_mut() {
+                writer.record(&frame.frame, self.rate)?;
             }
+            self.last_response = Some(Instant::now());
+            let epoch = self.timeline.epoch();
             match frame.packet {
                 Ok(packet) => {
-                    let pushed = timeline.push_packet(packet, km003c_lib::runtime::Instant::now());
-                    if let Err(error) = printer.show(&timeline, pushed) {
+                    let pushed = self.timeline.push_packet(packet, km003c_lib::runtime::Instant::now());
+                    if let Err(error) = self.printer.show(&self.timeline, pushed) {
                         if error.kind() == io::ErrorKind::BrokenPipe {
-                            return Ok(Ended::OutputClosed);
+                            return Ok(Outcome::Ended(Ended::OutputClosed));
                         }
                         return Err(error.into());
                     }
                 }
                 Err(error) => note!("A response did not decode ({error}); the capture keeps it whole."),
             }
-            if progress && started.elapsed().saturating_sub(last_report) >= Duration::from_secs(5) {
-                last_report = started.elapsed();
+            if let Some(away) = self.back_after.take() {
+                let restarted = if self.timeline.epoch() > epoch {
+                    "; its clock started over"
+                } else {
+                    ""
+                };
+                let text = format!("back after {:.1} s{restarted}", away.as_secs_f64());
+                note!(
+                    "The meter is back after {:.1} s{restarted}; recording goes on.",
+                    away.as_secs_f64()
+                );
+                if self.mark(Marker::now(MarkerKind::Reconnected, text))? {
+                    return Ok(Outcome::Ended(Ended::OutputClosed));
+                }
+            }
+            if self.progress && self.started.elapsed().saturating_sub(self.last_report) >= Duration::from_secs(5) {
+                self.last_report = self.started.elapsed();
                 note!(
                     "[{:>7.1} s] {} samples, {} PD messages",
-                    last_report.as_secs_f64(),
-                    printer.totals.samples,
-                    printer.totals.pd_messages
+                    self.last_report.as_secs_f64(),
+                    self.printer.totals.samples,
+                    self.printer.totals.pd_messages
                 );
             }
         }
     }
-    .await;
-    // What the text held back, such as a run of repeated exchanges.
-    if let Err(error) = printer.flush(&timeline)
-        && error.kind() != io::ErrorKind::BrokenPipe
-    {
-        note!("Could not show the end of the stream: {error}");
+
+    /// Store and show a marker; `true` when the output went away.
+    fn mark(&mut self, marker: Marker) -> Result<bool> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Ok(false);
+        };
+        let time_ms = writer.mark(&marker)?;
+        // At the meter's latest time, as the writer places it; its times
+        // go on across a restart of the meter's clock, the timeline's
+        // epochs tell it apart.
+        let sample = self
+            .timeline
+            .samples()
+            .back()
+            .map(|sample| (sample.time_ms, sample.value.timestamp));
+        let status = self
+            .timeline
+            .statuses()
+            .back()
+            .map(|status| (status.time_ms, status.value.timestamp));
+        let timestamp = [sample, status]
+            .into_iter()
+            .flatten()
+            .max_by_key(|(time_ms, _)| *time_ms)
+            .map_or(km003c_lib::DeviceTime::from_millis(time_ms as u32), |(_, timestamp)| {
+                timestamp
+            });
+        self.timeline.push_marker(timestamp, marker);
+        match self.printer.marker(&self.timeline) {
+            Ok(()) => Ok(false),
+            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Ok(true),
+            Err(error) => Err(error.into()),
+        }
     }
 
-    // Stop the streams and close the file after an error or a signal too.
-    let stopped = stream.stop().await;
-    let finished = writer.map(|writer| -> Result {
-        let file = writer.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
-        file.sync_all()?;
-        Ok(())
-    });
-    if let (Err(error), Some(Err(_))) = (&outcome, &finished) {
-        note!("Recording failed: {error}");
+    /// The meter went away or stopped answering: mark it, and connect again
+    /// until it is back (`None`), the recording is stopped or ends, or the
+    /// time to wait runs out.
+    async fn wait_for(&mut self, device: &mut KM003C, reconnect: &Reconnect, error: &str) -> Result<Option<Ended>> {
+        let lost = Instant::now();
+        let since = self.last_response.unwrap_or(lost);
+        self.printer.totals.lost += 1;
+        note!(
+            "Lost the meter: {error}. The capture is kept; waiting up to {} for the meter to come back \
+             (--reconnect-timeout, Ctrl+C stops).",
+            seconds(reconnect.timeout)
+        );
+        if self.mark(Marker::now(MarkerKind::Disconnected, error))? {
+            return Ok(Some(Ended::OutputClosed));
+        }
+        self.timeline.device_disconnected();
+        let mut reported = lost;
+        loop {
+            if self.stop.requested() {
+                return Ok(Some(Ended::Stopped));
+            }
+            if self.limit.is_some_and(|limit| self.started.elapsed() >= limit) {
+                return Ok(Some(Ended::Elapsed));
+            }
+            if lost.elapsed() >= reconnect.timeout {
+                let file = self
+                    .recording
+                    .map(|(path, _)| format!("; {} keeps what was recorded", path.display()))
+                    .unwrap_or_default();
+                return Err(format!(
+                    "the meter did not come back within {}{file}",
+                    seconds(reconnect.timeout)
+                )
+                .into());
+            }
+            tokio::select! {
+                () = self.stop.wait() => return Ok(Some(Ended::Stopped)),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            }
+            match attempt(&reconnect.config).await {
+                Ok(connected) => {
+                    *device = connected;
+                    break;
+                }
+                Err(Err(error)) => return Err(error),
+                Err(Ok(error)) if reported.elapsed() >= Duration::from_secs(30) => {
+                    reported = Instant::now();
+                    note!(
+                        "Still waiting for the meter ({:.0} s): {error}",
+                        lost.elapsed().as_secs_f64()
+                    );
+                }
+                Err(Ok(_)) => {}
+            }
+        }
+        let away = since.elapsed();
+        self.printer.totals.away += away;
+        if let Some(writer) = self.writer.as_mut() {
+            writer.reconnected(away)?;
+        }
+        self.timeline.device_reconnected_after(away);
+        self.back_after = Some(away);
+        Ok(None)
     }
-    if let Some(finished) = finished {
-        finished.map_err(|error| format!("could not finish the capture: {error}"))?;
+
+    /// Show what the text held back and finish the capture, after an error
+    /// or a signal too.
+    fn finish(self, outcome: Result<Ended>) -> Result<Ended> {
+        // What the text held back, such as a run of repeated exchanges.
+        if let Err(error) = self.printer.flush(&self.timeline)
+            && error.kind() != io::ErrorKind::BrokenPipe
+        {
+            note!("Could not show the end of the stream: {error}");
+        }
+        let finished = self.writer.map(|writer| -> Result {
+            let file = writer.finish()?.into_inner().map_err(io::IntoInnerError::into_error)?;
+            file.sync_all()?;
+            Ok(())
+        });
+        if let (Err(error), Some(Err(_))) = (&outcome, &finished) {
+            note!("Recording failed: {error}");
+        }
+        if let Some(finished) = finished {
+            finished.map_err(|error| format!("could not finish the capture: {error}"))?;
+        }
+        outcome
     }
-    let ended = outcome?;
-    stopped?;
-    Ok(ended)
 }
 
 /// The next marker, or never without a source of them.
@@ -497,6 +779,9 @@ struct Totals {
     first_us: Option<u64>,
     last_us: u64,
     vbus_uv: Option<(i64, i64)>,
+    /// How many times the meter went away, and for how long in all.
+    lost: u32,
+    away: Duration,
 }
 
 impl Totals {
@@ -916,6 +1201,8 @@ impl Printer {
                 "discarded_repeats": totals.repeats,
                 "delivered_sps": totals.delivered_rate(),
                 "pd_messages": totals.pd_messages,
+                "meter_lost": totals.lost,
+                "meter_away_ms": u64::try_from(totals.away.as_millis()).unwrap_or(u64::MAX),
                 "file": file.map(|file| file.display().to_string()),
             });
             // A reader that left gets no summary.
@@ -942,6 +1229,14 @@ impl Printer {
         }
         if self.plan.pd {
             parts.push(format!("{} PD messages", totals.pd_messages));
+        }
+        if totals.lost > 0 {
+            parts.push(format!(
+                "the meter away {} time{} ({:.1} s)",
+                totals.lost,
+                if totals.lost == 1 { "" } else { "s" },
+                totals.away.as_secs_f64()
+            ));
         }
         note!("Ended ({reason}): {}.", parts.join(", "));
         Ok(())
@@ -1014,6 +1309,8 @@ mod tests {
             note: None,
             identify: false,
             raw: false,
+            connect_timeout: Duration::from_secs(30),
+            reconnect_timeout: Duration::from_secs(300),
             stdin_marks: false,
         };
         let targets = args.targets(0).unwrap();

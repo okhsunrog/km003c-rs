@@ -130,10 +130,25 @@ impl<W: Write + Seek> CaptureWriter<W> {
     /// with the open block, so that a recording cut short keeps it. Returns
     /// the time it was logged at.
     pub fn mark(&mut self, marker: &Marker) -> Result<u64, CaptureError> {
+        // The blocks first, so that a marker never comes before the data
+        // it follows in the file.
+        self.flush_blocks()?;
         let time_ms = self.latest_ms;
         self.write_marker(time_ms, marker)?;
-        self.flush_blocks()?;
+        self.mcap.flush()?;
         Ok(time_ms)
+    }
+
+    /// The meter is back after being away for `away`, as when it was
+    /// unplugged or stopped answering: write out what came before, and if
+    /// its clock started over meanwhile, go on from where it would have
+    /// been, so the capture's times keep increasing and a reader can tell
+    /// the restart ([`Capture::clock_restarts`]).
+    pub fn reconnected(&mut self, away: std::time::Duration) -> Result<(), CaptureError> {
+        self.flush_blocks()?;
+        self.clock
+            .expect_restart(u64::try_from(away.as_millis()).unwrap_or(u64::MAX));
+        Ok(())
     }
 
     fn write_marker(&mut self, time_ms: u64, marker: &Marker) -> Result<(), CaptureError> {
