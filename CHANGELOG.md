@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `km003c export --force` replaces an existing output file, through a new
+  file renamed over it, so a failed export leaves the old one; it still
+  refuses to write over the capture it reads.
 - Time bases in the CLI: `--time elapsed|meter|local|utc` shows samples, PD
   messages and contracts as seconds since the recording started, on the
   meter's clock, or as the host's wall-clock time (local time of day or

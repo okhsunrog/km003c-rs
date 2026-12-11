@@ -69,9 +69,14 @@ impl InfoArgs {
 pub struct ExportArgs {
     /// The capture to read.
     pub file: PathBuf,
-    /// Output file, .parquet or .csv; never overwritten.
+    /// Output file, .parquet or .csv; an existing one is kept unless
+    /// --force.
     #[arg(short, long)]
     pub output: PathBuf,
+    /// Replace the output file if it exists. The new file is written beside
+    /// it and renamed over it, so a failed export leaves the old one.
+    #[arg(long)]
+    pub force: bool,
     /// Output format; inferred from --output.
     #[arg(short, long, value_enum)]
     pub format: Option<ExportFormat>,
@@ -370,12 +375,29 @@ pub fn export(args: &ExportArgs) -> Result {
         (None, None) => return Err("cannot tell the format from --output; use --format".into()),
     };
     if args.output.exists() {
-        return Err(format!("{} exists; not overwriting it", args.output.display()).into());
+        if !args.force {
+            return Err(format!(
+                "{} exists; not overwriting it (--force replaces it)",
+                args.output.display()
+            )
+            .into());
+        }
+        if same_file(&args.output, &args.file) {
+            return Err(format!("{} is the capture being exported", args.output.display()).into());
+        }
     }
     let rows = export_measurements(&args.file, &args.output, format, args.unix_time)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
     Ok(())
+}
+
+/// Whether two paths name the same existing file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => false,
+    }
 }
 
 /// Write the measurements of the capture at `path` to `output`, with a
@@ -476,4 +498,79 @@ fn inspect_json(
     serde_json::to_writer_pretty(&mut stdout, &document)?;
     writeln!(stdout)?;
     Ok(())
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use km003c_lib::capture::{CaptureMetadata, CaptureWriter, CapturedAdcBlock};
+    use km003c_lib::{AdcQueueSampleRaw, DeviceTime, SampleRate};
+
+    /// A directory of its own under the system's temporary one, removed
+    /// when dropped.
+    pub struct Scratch(pub PathBuf);
+
+    impl Scratch {
+        pub fn new(name: &str) -> Self {
+            let path = std::env::temp_dir().join(format!("km003c-cli-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A capture of `seconds` at 10 SPS, 9 V and -1 A, written to `path`.
+    pub fn write_capture(path: &Path, seconds: u32) {
+        let mut capture = Capture::default();
+        capture.adc_blocks.push(CapturedAdcBlock {
+            rate: SampleRate::Sps10,
+            samples: (0..seconds * 10)
+                .map(|n| AdcQueueSampleRaw {
+                    timestamp: DeviceTime::from_millis(10_000 + n * 100),
+                    vbus_uv: 9_000_000,
+                    ibus_ua: -1_000_000,
+                    cc1_raw: 0,
+                    cc2_raw: 0,
+                    vdp_raw: 0,
+                    vdm_raw: 0,
+                })
+                .collect(),
+        });
+        let file = std::fs::File::create_new(path).unwrap();
+        let mut writer = CaptureWriter::new(file, &CaptureMetadata::new("KM003C", "2.0.7", "2.1"), false).unwrap();
+        writer.write_capture(&capture).unwrap();
+        writer.finish().unwrap();
+    }
+
+    #[test]
+    fn export_replaces_an_existing_file_only_with_force() {
+        let scratch = Scratch::new("force");
+        let capture = scratch.0.join("run.km003c");
+        write_capture(&capture, 2);
+        let output = scratch.0.join("run.csv");
+        std::fs::write(&output, "old").unwrap();
+        let args = |output: &Path, force| ExportArgs {
+            file: capture.clone(),
+            output: output.to_path_buf(),
+            format: Some(ExportFormat::Csv),
+            force,
+            unix_time: false,
+        };
+        let refused = export(&args(&output, false)).unwrap_err().to_string();
+        assert!(refused.contains("--force"), "{refused}");
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
+        export(&args(&output, true)).unwrap();
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.starts_with("elapsed_us,"), "{written}");
+        assert_eq!(written.lines().count(), 21);
+        // Not even --force writes a table over the capture it reads.
+        assert!(export(&args(&capture, true)).is_err());
+        assert!(Capture::read(&std::fs::read(&capture).unwrap()).is_ok());
+    }
 }

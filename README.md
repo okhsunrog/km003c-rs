@@ -247,7 +247,8 @@ numbered `A<number>.d`; the meter keeps no timestamps), and writes CSV,
 Parquet or JSON by the output's extension; an extension it does not know is
 refused rather than written as CSV.
 
-No command writes over an existing file. With several meters attached, a
+No command writes over an existing file, except `export --force`, which
+replaces its output. With several meters attached, a
 command needs `--serial` rather than picking one.
 
 ### Firmware

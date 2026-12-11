@@ -238,6 +238,7 @@ mod tests {
             vec!["--interface", "hid", "measure"],
             vec!["inspect", "a.km003c", "--json"],
             vec!["export", "a.km003c", "-o", "a.csv"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--force"],
             vec!["recordings", "list", "--json"],
             vec!["recordings", "download", "--latest", "-o", "recording.csv"],
             vec!["debug", "trace", "--polls", "2"],
