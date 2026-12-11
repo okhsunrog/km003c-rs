@@ -276,7 +276,7 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop) -> Result
     let size = std::fs::metadata(&targets.capture).map_or(0, |metadata| metadata.len());
     note!("Saved {} ({:.1} KiB)", targets.capture.display(), size as f64 / 1024.0);
     if let Some((table, format)) = &targets.table {
-        let rows = crate::capture::export_measurements(&targets.capture, table, *format, false)?;
+        let rows = crate::capture::export_measurements(&targets.capture, table, *format, false, None)?;
         note!("Exported {rows} measurements to {}", table.display());
     }
     printer.finish(&ended, Some(&targets.capture))

@@ -262,6 +262,30 @@ impl TimeSpec {
     }
 }
 
+/// A duration on the command line: `500ms`, `1s`, `2.5s`, `5m` or
+/// `5min`, `1h`, or bare seconds; at least a millisecond.
+pub fn parse_duration(text: &str) -> Result<std::time::Duration, String> {
+    let text = text.trim();
+    let split = text
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(text.len());
+    let (number, unit) = text.split_at(split);
+    let scale = match unit.trim() {
+        "ms" => 1e-3,
+        "" | "s" | "sec" => 1.0,
+        "m" | "min" => 60.0,
+        "h" => 3600.0,
+        _ => f64::NAN,
+    };
+    let seconds = number.parse::<f64>().map(|number| number * scale);
+    match seconds {
+        Ok(seconds) if (1e-3..1e9).contains(&seconds) => Ok(std::time::Duration::from_secs_f64(seconds)),
+        _ => Err(format!(
+            "`{text}` is not a duration: give a number with ms, s, m or h, such as 500ms, 1s or 5m"
+        )),
+    }
+}
+
 /// What the axis adds to the meter's clock, in the timeline's latest epoch.
 fn meter_offset(timeline: &Timeline) -> Option<i64> {
     let end = *timeline.time_range_ms()?.end();
@@ -334,6 +358,20 @@ pub(crate) mod tests {
         assert!(matches!(parse("2026-12-09T20:25:30+03:00"), TimeSpec::Zoned(_)));
         assert!("soon".parse::<TimeSpec>().is_err());
         assert!("nan".parse::<TimeSpec>().is_err());
+    }
+
+    #[test]
+    fn durations_parse_with_their_units() {
+        let ms = |text: &str| parse_duration(text).map(|duration| duration.as_millis());
+        assert_eq!(ms("500ms"), Ok(500));
+        assert_eq!(ms("1s"), Ok(1_000));
+        assert_eq!(ms("2.5"), Ok(2_500));
+        assert_eq!(ms("5m"), Ok(300_000));
+        assert_eq!(ms("5min"), Ok(300_000));
+        assert_eq!(ms("1h"), Ok(3_600_000));
+        for bad in ["", "0", "0.1ms", "-1s", "1d", "s", "1.2.3s"] {
+            assert!(parse_duration(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

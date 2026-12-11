@@ -11,14 +11,14 @@ use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
 use km003c_lib::recording::{
     RecordingFormat, RecordingMetadata, write_measurement_recording, write_measurement_recording_with_unix_time,
 };
-use km003c_lib::{PdLogEntry, PdRecord, Timed, Timeline};
+use km003c_lib::{DeviceTime, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
 
 use crate::Result;
 use crate::live::pd_line;
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::summary::{Contract, End, Stats, contracts};
-use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, wall_clock};
+use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
 
 #[derive(Debug, Args)]
 pub struct InfoArgs {
@@ -27,9 +27,10 @@ pub struct InfoArgs {
     /// Print every PD message, decoded, with what it answers.
     #[arg(long)]
     pub pd: bool,
-    /// Print the summary, the contracts and the PD messages as one JSON
-    /// document, the messages with the fields of the PD table and their
-    /// `unix_time_ms`. --type, --from and --to select the messages.
+    /// Print the summary, the contracts, the windows of --every and the PD
+    /// messages as one JSON document, the messages with the fields of the
+    /// PD table and their `unix_time_ms`. --type selects the messages,
+    /// --from and --to everything.
     #[arg(long, conflicts_with = "pd")]
     pub json: bool,
     /// How to show times: on the meter's clock, as seconds since the
@@ -42,15 +43,21 @@ pub struct InfoArgs {
     /// events: connect, disconnect, hard_reset… Implies --pd.
     #[arg(long = "type", value_name = "TYPE", value_delimiter = ',', value_parser = parse_type)]
     pub types: Vec<String>,
-    /// Only PD messages from TIME on: seconds in the --time base (since the
-    /// start for local and utc), a time of day (20:25:30.5) or a date and
-    /// time (2026-12-09 20:25:30, or ISO 8601 with Z or an offset), local
-    /// unless --time utc. Implies --pd.
+    /// Only what happened from TIME on: the measurements, the contracts,
+    /// cut to the interval, the windows of --every and the PD messages.
+    /// TIME is seconds in the --time base (since the start for local and
+    /// utc), a time of day (20:25:30.5) or a date and time (2026-12-09
+    /// 20:25:30, or ISO 8601 with Z or an offset), local unless --time utc.
     #[arg(long, value_name = "TIME")]
     pub from: Option<TimeSpec>,
-    /// Only PD messages up to TIME, given as for --from. Implies --pd.
+    /// Only what happened up to TIME, given as for --from.
     #[arg(long, value_name = "TIME")]
     pub to: Option<TimeSpec>,
+    /// Add a table of VBUS, current and power (mean over time, minimum and
+    /// maximum), charge and energy for each window of this length: 500ms,
+    /// 1s, 5m, 1h. Windows start at --from, or at the first sample.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub every: Option<std::time::Duration>,
     /// Show a run of identical exchanges once, such as a PPS sink's Request
     /// repeated every few seconds with its Accept and PS_RDY, and then one
     /// line with how many more came and until when. Implies --pd.
@@ -61,7 +68,7 @@ pub struct InfoArgs {
 impl InfoArgs {
     /// Whether text lists the PD messages.
     fn lists_pd(&self) -> bool {
-        self.pd || !self.types.is_empty() || self.from.is_some() || self.to.is_some() || self.collapse
+        self.pd || !self.types.is_empty() || self.collapse
     }
 }
 
@@ -85,6 +92,13 @@ pub struct ExportArgs {
     /// the capture's start time.
     #[arg(long)]
     pub unix_time: bool,
+    /// One row per window of this length (500ms, 1s, 5m) instead of one
+    /// per sample: VBUS, IBUS, power and the CC and D± lines are their
+    /// means over time in the window, the cumulative columns their values
+    /// at its end, the gap columns sums over it; windows without samples
+    /// are left out.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
+    pub resample: Option<std::time::Duration>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -103,10 +117,26 @@ pub fn inspect(args: &InfoArgs) -> Result {
     let timeline = Timeline::from_capture(&capture)?;
     let clock = Clock::of(args.time, capture.metadata.started_unix_ms, &timeline);
     let window = Window::new(args, &clock, &timeline)?;
-    let contracts = contracts(&capture, &timeline)?;
-    let stats = Stats::over(timeline.samples(), 0..timeline.samples().len());
+    let samples = window.samples(&timeline);
+    let contracts: Vec<_> = contracts(&capture, &timeline)?
+        .into_iter()
+        .filter_map(|contract| contract.within(window.from_ms, window.to_ms, timeline.samples()))
+        .collect();
+    let stats = Stats::over(timeline.samples(), samples.clone());
+    let windows = args
+        .every
+        .map(|every| windows(&timeline, samples, &window, every))
+        .unwrap_or_default();
     if args.json {
-        return inspect_json(&capture, &timeline, &clock, &window, stats.as_ref(), &contracts);
+        return inspect_json(
+            &capture,
+            &timeline,
+            &clock,
+            &window,
+            stats.as_ref(),
+            &contracts,
+            &windows,
+        );
     }
     let metadata = &capture.metadata;
     println!(
@@ -177,14 +207,32 @@ pub fn inspect(args: &InfoArgs) -> Result {
     if kept > 0 {
         println!("Raw:          {kept} responses kept whole");
     }
-    if let Some(stats) = &stats {
-        print_stats(stats);
+    if window.from_ms.is_some() || window.to_ms.is_some() {
+        let stamp = |time_ms: Option<i64>, or: &str| {
+            time_ms.map_or_else(
+                || or.to_owned(),
+                |time_ms| clock.bracketed(&timeline, time_ms.max(0) as u64),
+            )
+        };
+        println!(
+            "Interval:     {} to {}",
+            stamp(window.from_ms, "the start"),
+            stamp(window.to_ms, "the end")
+        );
+    }
+    match &stats {
+        Some(stats) => print_stats(stats),
+        None if !timeline.samples().is_empty() => println!("Measurements: none in the interval"),
+        None => {}
     }
     if capture.truncated {
         println!("The file ends early: it was read up to its last complete block.");
     }
     if !contracts.is_empty() {
         print_contracts(&contracts, &timeline, &clock);
+    }
+    if let Some(every) = args.every {
+        print_windows(&windows, every, &timeline, &clock);
     }
     if args.lists_pd() {
         println!();
@@ -236,7 +284,7 @@ fn print_contracts(contracts: &[Contract], timeline: &Timeline, clock: &Clock) {
     let duration_width = rows.iter().map(|(_, duration)| duration.len()).max().unwrap_or(0);
     for (contract, (stamp, duration)) in contracts.iter().zip(rows) {
         let until = match contract.ended_by {
-            End::Request | End::Capture => String::new(),
+            End::Request | End::Capture | End::Interval => String::new(),
             ended_by => format!("; until {}", ended_by.name().replace('_', " ")),
         };
         println!(
@@ -259,7 +307,7 @@ fn duration(ms: u64) -> String {
     }
 }
 
-/// The PD messages `--type`, `--from` and `--to` select.
+/// What `--from` and `--to` select, and the PD messages `--type` does.
 struct Window {
     types: Vec<String>,
     from_ms: Option<i64>,
@@ -282,11 +330,171 @@ impl Window {
         })
     }
 
+    /// The samples inside the interval, by index: from `--from` on, before
+    /// `--to`.
+    fn samples(&self, timeline: &Timeline) -> std::ops::Range<usize> {
+        let samples = timeline.samples();
+        let start = self.from_ms.map_or(0, |from| {
+            samples.partition_point(|sample| (sample.time_ms as i64) < from)
+        });
+        let end = self.to_ms.map_or(samples.len(), |to| {
+            samples.partition_point(|sample| (sample.time_ms as i64) < to)
+        });
+        start..end.max(start)
+    }
+
     fn keeps(&self, timed: &Timed<PdLogEntry>) -> bool {
         let time_ms = timed.time_ms as i64;
         type_matches(&self.types, &timed.value)
             && self.from_ms.is_none_or(|from| time_ms >= from)
             && self.to_ms.is_none_or(|to| time_ms <= to)
+    }
+}
+
+/// One window of `--every`: where it starts on the axis, and what it held.
+struct Slice {
+    start_ms: u64,
+    /// Its samples, by index.
+    samples: std::ops::Range<usize>,
+    stats: Option<Stats>,
+}
+
+/// The samples at `range` in windows of `every`, from the interval's start
+/// or the first sample to its end or the last sample.
+fn windows(
+    timeline: &Timeline,
+    range: std::ops::Range<usize>,
+    window: &Window,
+    every: std::time::Duration,
+) -> Vec<Slice> {
+    let samples = timeline.samples();
+    let (Some(first), Some(last)) = (
+        samples.get(range.start),
+        range.end.checked_sub(1).and_then(|end| samples.get(end)),
+    ) else {
+        return Vec::new();
+    };
+    let every_ms = u64::try_from(every.as_millis()).unwrap_or(u64::MAX).max(1);
+    let mut start_ms = window.from_ms.map_or(first.time_ms, |from| from.max(0) as u64);
+    let end_ms = window
+        .to_ms
+        .map_or(last.time_ms + 1, |to| (to.max(0) as u64).max(start_ms));
+    let mut slices = Vec::new();
+    let mut index = range.start;
+    while start_ms < end_ms {
+        let stop_ms = start_ms.saturating_add(every_ms).min(end_ms);
+        let begin = index;
+        while index < range.end && samples[index].time_ms < stop_ms {
+            index += 1;
+        }
+        slices.push(Slice {
+            start_ms,
+            samples: begin..index,
+            stats: Stats::over(samples, begin..index),
+        });
+        start_ms = stop_ms;
+    }
+    slices
+}
+
+/// A capture's measurements as one row per window of `every` that has
+/// samples, in the recording schema: means over time, the cumulative
+/// columns at the window's end (its last interval closed by the next
+/// window's first sample) and the gap columns summed over the window.
+fn resampled(timeline: &Timeline, every: std::time::Duration) -> Vec<MeasurementSample> {
+    let samples = timeline.samples();
+    let all = Window {
+        types: Vec::new(),
+        from_ms: None,
+        to_ms: None,
+    };
+    let rows = windows(timeline, 0..samples.len(), &all, every);
+    rows.iter()
+        .filter_map(|slice| Some((slice, slice.stats.as_ref()?)))
+        .enumerate()
+        .map(|(row, (slice, stats))| {
+            let first = &samples[slice.samples.start];
+            let last = &samples[slice.samples.end - 1].value;
+            let closing = &samples[slice.samples.end.min(samples.len() - 1)].value;
+            let lead_ms = first.time_ms - slice.start_ms;
+            let window = || samples.range(slice.samples.clone()).map(|sample| &sample.value);
+            MeasurementSample {
+                elapsed_us: first.value.elapsed_us.saturating_sub(lead_ms * 1000),
+                sample_index: row as u64,
+                timestamp: DeviceTime::from_millis(
+                    first
+                        .value
+                        .timestamp
+                        .as_millis()
+                        .wrapping_sub(u32::try_from(lead_ms).unwrap_or(u32::MAX)),
+                ),
+                sample_rate_hz: first.value.sample_rate_hz,
+                missing_samples: window()
+                    .map(|sample| sample.missing_samples)
+                    .fold(0u16, u16::saturating_add),
+                gap_duration_us: window().map(|sample| sample.gap_duration_us).sum(),
+                interpolated: window().any(|sample| sample.interpolated),
+                cumulative_missing_samples: last.cumulative_missing_samples,
+                cumulative_interpolated_duration_us: last.cumulative_interpolated_duration_us,
+                discarded_repeats: window().map(|sample| sample.discarded_repeats).sum(),
+                cumulative_discarded_repeats: last.cumulative_discarded_repeats,
+                vbus_uv: stats.vbus_uv.mean.round() as i64,
+                ibus_ua: stats.ibus_ua.mean.round() as i64,
+                power_uw: stats.power_uw.mean.round() as i64,
+                charge_uah: closing.charge_uah,
+                energy_uwh: closing.energy_uwh,
+                charge_throughput_uah: closing.charge_throughput_uah,
+                energy_throughput_uwh: closing.energy_throughput_uwh,
+                cc1_uv: stats.lines_uv[0].round() as i64,
+                cc2_uv: stats.lines_uv[1].round() as i64,
+                dp_uv: stats.lines_uv[2].round() as i64,
+                dm_uv: stats.lines_uv[3].round() as i64,
+            }
+        })
+        .collect()
+}
+
+/// The windows of `--every` as a table.
+fn print_windows(slices: &[Slice], every: std::time::Duration, timeline: &Timeline, clock: &Clock) {
+    println!();
+    println!(
+        "Every {}:",
+        duration(u64::try_from(every.as_millis()).unwrap_or(u64::MAX))
+    );
+    let width = clock.width();
+    println!(
+        "  {:>width$}  {:>7}  {:>26}  {:>26}  {:>26}  {:>10}  {:>10}",
+        clock.heading(),
+        "samples",
+        "VBUS [V] mean / min / max",
+        "IBUS [A] mean / min / max",
+        "P [W] mean / min / max",
+        "Q [mAh]",
+        "E [Wh]"
+    );
+    for slice in slices {
+        let stamp = clock.stamp(timeline, slice.start_ms);
+        let Some(stats) = &slice.stats else {
+            println!("  {stamp:>width$}  {:>7}  no samples", 0);
+            continue;
+        };
+        let spread = |spread: crate::summary::Spread| {
+            format!(
+                "{:>8.3} {:>8.3} {:>8.3}",
+                spread.mean / 1e6,
+                spread.min as f64 / 1e6,
+                spread.max as f64 / 1e6
+            )
+        };
+        println!(
+            "  {stamp:>width$}  {:>7}  {}  {}  {}  {:>10.3}  {:>10.4}",
+            stats.samples,
+            spread(stats.vbus_uv),
+            spread(stats.ibus_ua),
+            spread(stats.power_uw),
+            stats.charge_uah / 1e3,
+            stats.energy_uwh / 1e6
+        );
     }
 }
 
@@ -389,7 +597,7 @@ pub fn export(args: &ExportArgs) -> Result {
             return Err(format!("{} is the capture being exported", args.output.display()).into());
         }
     }
-    let rows = export_measurements(&args.file, &args.output, format, args.unix_time)?;
+    let rows = export_measurements(&args.file, &args.output, format, args.unix_time, args.resample)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
     Ok(())
@@ -405,9 +613,21 @@ fn same_file(a: &Path, b: &Path) -> bool {
 
 /// Write the measurements of the capture at `path` to `output`, with a
 /// `unix_time_ms` column if asked; returns how many.
-pub fn export_measurements(path: &Path, output: &Path, format: RecordingFormat, unix_time: bool) -> Result<usize> {
+pub fn export_measurements(
+    path: &Path,
+    output: &Path,
+    format: RecordingFormat,
+    unix_time: bool,
+    resample: Option<std::time::Duration>,
+) -> Result<usize> {
     let capture = read(path)?;
-    let samples = capture.measurements();
+    let (samples, source) = match resample {
+        None => (capture.measurements(), "capture".to_owned()),
+        Some(every) => (
+            resampled(&Timeline::from_capture(&capture)?, every),
+            format!("capture, mean per {} ms", every.as_millis()),
+        ),
+    };
     let metadata = RecordingMetadata::new(
         &capture.metadata.model,
         &capture.metadata.firmware,
@@ -418,12 +638,12 @@ pub fn export_measurements(path: &Path, output: &Path, format: RecordingFormat, 
             output,
             format,
             &metadata,
-            "capture",
+            &source,
             &samples,
             capture.metadata.started_unix_ms,
         )?;
     } else {
-        write_measurement_recording(output, format, &metadata, "capture", &samples)?;
+        write_measurement_recording(output, format, &metadata, &source, &samples)?;
     }
     Ok(samples.len())
 }
@@ -447,6 +667,7 @@ fn inspect_json(
     window: &Window,
     stats: Option<&Stats>,
     contracts: &[Contract],
+    windows: &[Slice],
 ) -> Result {
     let links = PdLinks::new(
         timeline,
@@ -492,8 +713,21 @@ fn inspect_json(
             "pd_messages": entries.len(),
             "trace_reads": capture.pd_traces.len(),
             "truncated": capture.truncated,
+            "interval": (window.from_ms.is_some() || window.to_ms.is_some()).then(|| {
+                let place = |time_ms: Option<i64>| time_ms.map(|time_ms| json!({
+                    "elapsed_us": (timeline.seconds(time_ms.max(0) as u64) * 1e6).round() as i64,
+                    "unix_ms": clock.unix_ms(timeline, time_ms.max(0) as u64),
+                }));
+                json!({"from": place(window.from_ms), "to": place(window.to_ms)})
+            }),
             "measurements": stats.map(Stats::json),
             "contracts": contracts.iter().map(|contract| contract.json(timeline, clock)).collect::<Vec<_>>(),
+            "windows": windows.iter().map(|slice| json!({
+                "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
+                "start_device_time_ms": timeline.device_ms(slice.start_ms),
+                "start_unix_ms": clock.unix_ms(timeline, slice.start_ms),
+                "measurements": slice.stats.as_ref().map(Stats::json),
+            })).collect::<Vec<_>>(),
         },
         "messages": messages,
     });
@@ -552,6 +786,101 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn an_interval_and_its_windows_sum_up_what_happened_in_them() {
+        let scratch = Scratch::new("windows");
+        let path = scratch.0.join("run.km003c");
+        write_capture(&path, 10);
+        let capture = read(&path).unwrap();
+        let timeline = Timeline::from_capture(&capture).unwrap();
+        // Meter time 12.0 s to 14.95 s: 30 samples.
+        let window = Window {
+            types: Vec::new(),
+            from_ms: Some(12_000),
+            to_ms: Some(14_950),
+        };
+        let range = window.samples(&timeline);
+        assert_eq!(range.len(), 30);
+        let stats = Stats::over(timeline.samples(), range.clone()).unwrap();
+        assert_eq!(stats.vbus_uv.mean, 9e6);
+        // Three seconds at -1 A, the sample after the interval closing it.
+        assert!(
+            (stats.charge_uah + 1e6 * 3.0 / 3600.0).abs() < 1e-6,
+            "{}",
+            stats.charge_uah
+        );
+
+        let slices = windows(&timeline, range, &window, std::time::Duration::from_secs(1));
+        assert_eq!(
+            slices.iter().map(|slice| slice.start_ms).collect::<Vec<_>>(),
+            [12_000, 13_000, 14_000]
+        );
+        for slice in &slices {
+            let stats = slice.stats.unwrap();
+            assert_eq!(stats.samples, 10);
+            assert!((stats.charge_uah + 1e6 / 3600.0).abs() < 1e-6);
+            assert_eq!((stats.ibus_ua.min, stats.ibus_ua.max), (-1_000_000, -1_000_000));
+        }
+
+        // Without an interval, from the first sample; a window past the
+        // samples says it had none.
+        let all = Window {
+            types: Vec::new(),
+            from_ms: None,
+            to_ms: Some(21_000),
+        };
+        let slices = windows(
+            &timeline,
+            all.samples(&timeline),
+            &all,
+            std::time::Duration::from_millis(2_500),
+        );
+        assert_eq!(slices.len(), 5);
+        assert_eq!(slices[0].start_ms, 10_000);
+        assert_eq!(slices[3].stats.unwrap().samples, 25);
+        assert!(slices[4].stats.is_none());
+    }
+
+    #[test]
+    fn a_resampled_export_has_a_row_per_window() {
+        let scratch = Scratch::new("resample");
+        let capture = scratch.0.join("run.km003c");
+        write_capture(&capture, 10);
+        let output = scratch.0.join("run.csv");
+        let rows = export_measurements(
+            &capture,
+            &output,
+            RecordingFormat::Csv,
+            true,
+            Some(std::time::Duration::from_millis(2_500)),
+        )
+        .unwrap();
+        assert_eq!(rows, 4);
+        let timeline = Timeline::from_capture(&read(&capture).unwrap()).unwrap();
+        let rows = resampled(&timeline, std::time::Duration::from_millis(2_500));
+        assert_eq!(
+            rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
+            [0, 2_500_000, 5_000_000, 7_500_000]
+        );
+        assert!(
+            rows.iter()
+                .all(|row| row.vbus_uv == 9_000_000 && row.ibus_ua == -1_000_000)
+        );
+        // The cumulative charge at each window's end: 2.5 s at -1 A each,
+        // the last ending at the last sample, 9.9 s in.
+        let expected = [2.5, 5.0, 7.5, 9.9].map(|seconds| -1e6 * seconds / 3600.0);
+        for (row, expected) in rows.iter().zip(expected) {
+            assert!(
+                (row.charge_uah - expected).abs() < 1e-6,
+                "{} {expected}",
+                row.charge_uah
+            );
+        }
+        let csv = std::fs::read_to_string(&output).unwrap();
+        assert!(csv.lines().next().unwrap().ends_with(",unix_time_ms"));
+        assert_eq!(csv.lines().count(), 5);
+    }
+
+    #[test]
     fn export_replaces_an_existing_file_only_with_force() {
         let scratch = Scratch::new("force");
         let capture = scratch.0.join("run.km003c");
@@ -564,6 +893,7 @@ pub(crate) mod tests {
             format: Some(ExportFormat::Csv),
             force,
             unix_time: false,
+            resample: None,
         };
         let refused = export(&args(&output, false)).unwrap_err().to_string();
         assert!(refused.contains("--force"), "{refused}");

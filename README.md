@@ -126,6 +126,7 @@ km003c measure                                # one measurement
 km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD contract
 km003c inspect capture.km003c --pd            # or --json
 km003c inspect capture.km003c --time local --type Request --collapse
+km003c inspect capture.km003c --time local --from 19:22:30 --to 19:25 --every 10s
 km003c export capture.km003c -o power.parquet --unix-time
 km003c recordings list                        # recordings stored on the meter
 km003c recordings download --latest --output recording.parquet
@@ -223,8 +224,20 @@ the RDO is shown every way it can be read, the well-formed reading first:
 give the range of each reading.
 
 `--pd` adds the PD
-messages, which `--type`, `--from`, `--to` and `--collapse` select as for
-`watch`; `--json` puts everything in one document.
+messages, which `--type` and `--collapse` select as for `watch`; `--json`
+puts everything in one document.
+
+`--from` and `--to` narrow all of it to an interval, given as `--time`
+shows times: `--time local --from 19:22:30 --to 19:25` sums up those
+minutes, with each contract cut to them (what it requested stays the whole
+contract's). `--every 1s` (or `500ms`, `5m`, `1h`) adds a table with VBUS,
+current and power (mean, minimum, maximum), charge and energy for each
+window, the first starting at `--from` or at the first sample. Means are
+over time, as for the whole capture, and a window without samples says
+so. `export --resample 1s` writes the same windows as rows of the
+recording schema: VBUS, IBUS, power and the CC and D± lines are means over
+the window, the cumulative charge and energy their values at its end, the
+gap columns sums over it, and a window without samples is left out.
 
 `record` saves what the meter sends — PD event records, the PD status
 block of every poll and AdcQueue samples (1000 SPS by default) — to a

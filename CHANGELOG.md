@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Statistics over an interval and in windows: `inspect --from` and `--to`
+  now select the measurements and the contracts too (cut to the interval,
+  `ended_by: interval_end` for one that went on), so `inspect run.km003c
+  --time local --from 19:22:30 --to 19:25` gives VBUS, current and power
+  (mean over time, minimum, maximum), charge and energy for those minutes.
+  `inspect --every 1s` adds a table with the same for each window (JSON
+  `windows`), from `--from` or the first sample; `export --resample 1s`
+  writes one row per window in the recording schema, the electrical
+  columns as means over time, the cumulative ones at the window's end and
+  the gap columns summed. Durations take `ms`, `s`, `m` and `h`.
 - Requests that come without Source_Capabilities, as when the meter is
   plugged in mid-negotiation, are no longer shown as a raw RDO. A capture
   reads them against the same source's capabilities from elsewhere in it:
@@ -329,6 +339,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `inspect --from` and `--to` no longer imply `--pd`: they select an
+  interval for everything `inspect` shows, the PD messages listed with
+  `--pd`, `--type` or `--collapse`. The interval runs from `--from` up to,
+  for measurements not including, `--to`.
 - The CLI's commands follow what they do: `watch` and `record` replace `adc
   stream`, `pd capture` and `capture record`; `measure` replaces `adc read`,
   `inspect` and `export` replace `capture info` and `capture export`,

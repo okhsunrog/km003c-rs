@@ -75,6 +75,8 @@ pub struct Stats {
     pub energy_uwh: f64,
     pub charge_throughput_uah: f64,
     pub energy_throughput_uwh: f64,
+    /// Means over time of CC1, CC2, D+ and D−, in µV.
+    pub lines_uv: [f64; 4],
 }
 
 impl Stats {
@@ -96,8 +98,20 @@ impl Stats {
                 *spread = (spread.0.min(value), spread.1.max(value));
             }
         }
-        // ∫ value dt in µ-units × µs, and the time integrated.
-        let mut integrals = [0.0f64; 3];
+        // ∫ value dt in µ-units × µs, and the time integrated: VBUS, IBUS,
+        // power, CC1, CC2, D+ and D−.
+        let values = |sample: &MeasurementSample| {
+            [
+                sample.vbus_uv,
+                sample.ibus_ua,
+                sample.power_uw,
+                sample.cc1_uv,
+                sample.cc2_uv,
+                sample.dp_uv,
+                sample.dm_uv,
+            ]
+        };
+        let mut integrals = [0.0f64; 7];
         let mut integrated_us = 0u64;
         for index in range.start..closing {
             let (a, b) = (&samples[index].value, &samples[index + 1].value);
@@ -106,8 +120,7 @@ impl Stats {
                 continue;
             }
             integrated_us += dt;
-            let values = [(a.vbus_uv, b.vbus_uv), (a.ibus_ua, b.ibus_ua), (a.power_uw, b.power_uw)];
-            for (integral, (left, right)) in integrals.iter_mut().zip(values) {
+            for (integral, (left, right)) in integrals.iter_mut().zip(values(a).into_iter().zip(values(b))) {
                 *integral += (left + right) as f64 / 2.0 * dt as f64;
             }
         }
@@ -137,6 +150,7 @@ impl Stats {
             energy_uwh: integrals[2] / MICROSECONDS_PER_HOUR,
             charge_throughput_uah: last.charge_throughput_uah - first.charge_throughput_uah,
             energy_throughput_uwh: last.energy_throughput_uwh - first.energy_throughput_uwh,
+            lines_uv: [3, 4, 5, 6].map(|index| mean(index, &mut window().map(|sample| values(sample)[index]))),
         })
     }
 
@@ -460,6 +474,8 @@ pub enum End {
     SoftReset,
     /// The capture ended first.
     Capture,
+    /// It went on past the end of the interval asked for.
+    Interval,
 }
 
 impl End {
@@ -471,6 +487,7 @@ impl End {
             Self::HardReset => "hard_reset",
             Self::SoftReset => "soft_reset",
             Self::Capture => "capture_end",
+            Self::Interval => "interval_end",
         }
     }
 }
@@ -495,6 +512,34 @@ impl Contract {
             || "made before the capture began (no Request seen)".to_owned(),
             Requested::text,
         )
+    }
+
+    /// The part of the contract between `from_ms` and `to_ms` on the axis,
+    /// with the measurements of that part; `None` when it lies outside.
+    pub fn within(
+        mut self,
+        from_ms: Option<i64>,
+        to_ms: Option<i64>,
+        samples: &VecDeque<Timed<MeasurementSample>>,
+    ) -> Option<Self> {
+        if from_ms.is_none() && to_ms.is_none() {
+            return Some(self);
+        }
+        let from = from_ms.map_or(self.start_ms, |from| from.max(0) as u64);
+        let to = to_ms.map_or(self.end_ms, |to| to.max(0) as u64);
+        if self.end_ms < from || self.start_ms > to || (self.end_ms == from && self.end_ms > self.start_ms) {
+            return None;
+        }
+        let ends_inside = self.end_ms <= to;
+        self.start_ms = self.start_ms.max(from);
+        self.end_ms = self.end_ms.min(to);
+        let ended_by = if ends_inside { self.ended_by } else { End::Interval };
+        if !ends_inside {
+            self.ended_by = End::Interval;
+        }
+        let range = samples_between(samples, self.start_ms, self.end_ms, ended_by);
+        self.stats = Stats::over(samples, range);
+        Some(self)
     }
 
     pub fn json(&self, timeline: &Timeline, clock: &Clock) -> Value {

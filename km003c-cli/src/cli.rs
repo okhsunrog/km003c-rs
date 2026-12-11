@@ -239,6 +239,10 @@ mod tests {
             vec!["inspect", "a.km003c", "--json"],
             vec!["export", "a.km003c", "-o", "a.csv"],
             vec!["export", "a.km003c", "-o", "a.csv", "--force"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--resample", "1s"],
+            vec![
+                "inspect", "a.km003c", "--every", "500ms", "--from", "19:22:30", "--to", "19:23",
+            ],
             vec!["recordings", "list", "--json"],
             vec!["recordings", "download", "--latest", "-o", "recording.csv"],
             vec!["debug", "trace", "--polls", "2"],
