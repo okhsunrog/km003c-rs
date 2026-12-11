@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Requests that come without Source_Capabilities, as when the meter is
+  plugged in mid-negotiation, are no longer shown as a raw RDO. A capture
+  reads them against the same source's capabilities from elsewhere in it:
+  offered earlier on the same attachment (before a Hard Reset), then later
+  on it, then on an earlier attachment, then on a later one; the PDO at
+  the position must be of a known type and hold a PPS or AVS voltage. The
+  text says where they came from, `RDO: PPS PDO#6 @ 9.00V / 2.20A (PDO type
+  from later Source_Capabilities)`; `watch` and `record` use those seen
+  before. Without any, the RDO is read every way, `as PPS: 9.00V / 2.20A;
+  as Fixed/Variable: 2.25A (Max 0.44A), unlikely` (and as AVS where that
+  is well formed), the plausible reading first. The contracts of `inspect`
+  do the same, with `inferred_from` and `readings` in JSON
+  (`RequestCapabilities`, `PdRequest::inferred`, `RdoReading`,
+  `Timeline::infer_requests`).
 - What a PD message answers follows every message still waiting for an
   answer, on each SOP and from each end: a VDM REQ waits for its ACK, NAK,
   BUSY or Not_Supported, a Get_* message for its reply, a swap or

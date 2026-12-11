@@ -12,13 +12,13 @@ use std::collections::VecDeque;
 use std::ops::Range;
 
 use km003c_lib::capture::Capture;
-use km003c_lib::pd_log::format_pdo;
+use km003c_lib::pd_log::{Inferred, RdoKind, RdoReading, RequestCapabilities, format_pdo};
 use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::electric_potential::millivolt;
 use km003c_lib::uom::si::power::milliwatt;
 use km003c_lib::usbpd::protocol_layer::message::data::request::{Avs, FixedVariableSupply, PowerSource};
 use km003c_lib::usbpd::protocol_layer::message::data::source_capabilities::PowerDataObject;
-use km003c_lib::usbpd::protocol_layer::message::header::{ControlMessageType, MessageType};
+use km003c_lib::usbpd::protocol_layer::message::header::{ControlMessageType, DataMessageType, MessageType};
 use km003c_lib::{
     DecodedPdEvent, MeasurementSample, PdContract, PdContractStage, PdLinkEvent, PdRequest, PdSessionDecoder, Timed,
     Timeline,
@@ -236,6 +236,68 @@ pub struct Requested {
     pub current_ma: Option<Extent>,
     /// The operating power requested from a battery supply, in mW.
     pub power_mw: Option<Extent>,
+    /// Where the capabilities that typed the PDO came from, when they were
+    /// not offered before the Request.
+    pub inferred: Option<Inferred>,
+    /// For a PDO of unknown type, what the requests would ask of each type.
+    pub readings: Vec<Readings>,
+}
+
+/// What requests for a PDO of unknown type would ask if it were of one
+/// type: the range of voltages and currents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Readings {
+    pub kind: RdoKind,
+    pub voltage_mv: Option<Extent>,
+    pub current_ma: Extent,
+    pub max_current_ma: Option<Extent>,
+    /// Whether every request was well formed as this type.
+    pub plausible: bool,
+}
+
+impl Readings {
+    fn of(reading: RdoReading) -> Self {
+        Self {
+            kind: reading.kind,
+            voltage_mv: reading.voltage_mv.map(Extent::of),
+            current_ma: Extent::of(reading.current_ma),
+            max_current_ma: reading.max_current_ma.map(Extent::of),
+            plausible: reading.plausible,
+        }
+    }
+
+    fn absorb(&mut self, other: &Self) {
+        Extent::widen_with(&mut self.voltage_mv, other.voltage_mv);
+        self.current_ma.widen(other.current_ma.min);
+        self.current_ma.widen(other.current_ma.max);
+        Extent::widen_with(&mut self.max_current_ma, other.max_current_ma);
+        self.plausible &= other.plausible;
+    }
+
+    /// `as PPS 9.00–9.64 V at 1.75–2.45 A`, `as Fixed/Variable 2.21–2.41 A
+    /// (max 0.35–5.61 A), unlikely`.
+    fn text(&self) -> String {
+        let mut text = format!("as {} ", self.kind.label());
+        match (self.voltage_mv, self.max_current_ma) {
+            (Some(voltage), _) => text.push_str(&format!("{} at {}", voltage.text("V"), self.current_ma.text("A"))),
+            (None, Some(max)) => text.push_str(&format!("{} (max {})", self.current_ma.text("A"), max.text("A"))),
+            (None, None) => text.push_str(&self.current_ma.text("A")),
+        }
+        if !self.plausible {
+            text.push_str(", unlikely");
+        }
+        text
+    }
+
+    fn json(&self) -> Value {
+        json!({
+            "kind": self.kind.name(),
+            "voltage_mv": Extent::json(self.voltage_mv),
+            "current_ma": Extent::json(Some(self.current_ma)),
+            "max_current_ma": Extent::json(self.max_current_ma),
+            "plausible": self.plausible,
+        })
+    }
 }
 
 impl Requested {
@@ -306,6 +368,13 @@ impl Requested {
             voltage_mv,
             current_ma,
             power_mw,
+            inferred: request.inferred_from(),
+            readings: request
+                .readings()
+                .unwrap_or_default()
+                .into_iter()
+                .map(Readings::of)
+                .collect(),
         }
     }
 
@@ -319,6 +388,14 @@ impl Requested {
         Extent::widen_with(&mut self.voltage_mv, other.voltage_mv);
         Extent::widen_with(&mut self.current_ma, other.current_ma);
         Extent::widen_with(&mut self.power_mw, other.power_mw);
+        self.inferred = self.inferred.or(other.inferred);
+        for reading in &other.readings {
+            match self.readings.iter_mut().find(|own| own.kind == reading.kind) {
+                Some(own) => own.absorb(reading),
+                None => self.readings.push(*reading),
+            }
+        }
+        self.readings.sort_by_key(|reading| !reading.plausible);
     }
 
     /// `PDO#5 PPS 5.0-11.0V @ 3.0A (33W), requested 8.44–9.42 V at
@@ -326,10 +403,21 @@ impl Requested {
     pub fn text(&self) -> String {
         let pdo = match (&self.pdo, self.kind) {
             (Some(pdo), _) => format_pdo(pdo),
-            (None, "unknown") => "of unknown type (no Source_Capabilities in the capture)".to_owned(),
+            (None, "unknown") => {
+                let readings: Vec<_> = self.readings.iter().map(Readings::text).collect();
+                format!(
+                    "of unknown type (no Source_Capabilities in the capture), requested {}",
+                    readings.join(" or ")
+                )
+            }
             (None, kind) => kind.to_uppercase(),
         };
         let mut text = format!("PDO#{} {pdo}", self.position);
+        match self.inferred {
+            Some(Inferred::Earlier) => text.push_str(" (type from Source_Capabilities before a reset or reconnect)"),
+            Some(Inferred::Later) => text.push_str(" (type from later Source_Capabilities)"),
+            None => {}
+        }
         match (self.voltage_mv, self.current_ma, self.power_mw) {
             (Some(voltage), Some(current), _) => {
                 text.push_str(&format!(", requested {} at {}", voltage.text("V"), current.text("A")));
@@ -353,6 +441,9 @@ impl Requested {
             "voltage_mv": Extent::json(self.voltage_mv),
             "current_ma": Extent::json(self.current_ma),
             "power_mw": Extent::json(self.power_mw),
+            "inferred_from": self.inferred.map(Inferred::name),
+            "readings": (!self.readings.is_empty())
+                .then(|| self.readings.iter().map(Readings::json).collect::<Vec<_>>()),
         })
     }
 }
@@ -434,16 +525,26 @@ pub fn contracts(capture: &Capture, timeline: &Timeline) -> Result<Vec<Contract>
     let start_ms = samples.front().map_or(*range.start(), |sample| sample.time_ms);
     let end_ms = *range.end();
 
+    let inferred = RequestCapabilities::infer(&events);
     let mut decoder = PdSessionDecoder::new();
     let mut contract = PdContract::default();
+    // The event of the latest Request on SOP, to read it against inferred
+    // capabilities.
+    let mut request_event = None;
     let mut found = Vec::new();
     let mut current: Option<Contract> = None;
     // Whether anything told what held before the first event: a Connect
     // says nothing did.
     let mut settled = false;
-    for (event, entry) in events.iter().zip(entries) {
+    for (index, (event, entry)) in events.iter().zip(entries).enumerate() {
         let time_ms = entry.time_ms;
         let decoded = decoder.decode_event(event);
+        if let DecodedPdEvent::Message(message) = &decoded
+            && message.sop.is_port()
+            && message.message.header.message_type() == MessageType::Data(DataMessageType::Request)
+        {
+            request_event = Some(index);
+        }
         let before = contract.stage();
         contract.observe(&decoded);
         let after = contract.stage();
@@ -482,6 +583,10 @@ pub fn contracts(capture: &Capture, timeline: &Timeline) -> Result<Vec<Contract>
             .source_capabilities()
             .map(|capabilities| capabilities.pdos().to_vec())
             .unwrap_or_default();
+        let request = request_event
+            .and_then(|index| inferred.get(index))
+            .filter(|_| request.readings().is_some())
+            .unwrap_or(request);
         let requested = Requested::new(request, &offered);
         if !settled {
             found.push(before_capture(start_ms, time_ms, End::Request));
@@ -753,6 +858,47 @@ mod tests {
         let requested = contracts[1].requested.as_ref().unwrap();
         assert_eq!(requested.kind, "pps");
         assert_eq!(requested.voltage_mv, Some(Extent { min: 8_780, max: 9_080 }));
+    }
+
+    #[test]
+    fn requests_without_capabilities_are_read_against_later_ones_or_both_ways() {
+        let connect = PdEvent {
+            timestamp: DeviceTime::from_millis(1_000),
+            sent_by_meter: false,
+            data: PdEventData::Connect { cc: CcLine::Cc2 },
+        };
+        // The meter missed the capabilities: PPS PDO#5 at 9.00 V / 2.20 A,
+        // then the source offers them and the sink asks for 9 V fixed.
+        let mut events = vec![connect];
+        events.extend(negotiation(1_200, "2c840353"));
+        events.push(message(20_000, SOURCE_CAPABILITIES));
+        events.extend(negotiation(20_100, "dc700323"));
+        let samples: Vec<_> = (0..300).map(|n| sample(n * 100, 9.0, -1.5)).collect();
+        let mut timeline = timeline_of(&samples, SampleRate::Sps10);
+        timeline.push_pd_events(&events, Instant::now());
+        let found = contracts(&capture_of(&events), &timeline).unwrap();
+        let requested = found[0].requested.as_ref().unwrap();
+        assert_eq!(requested.kind, "pps");
+        assert_eq!(requested.inferred, Some(Inferred::Later));
+        assert_eq!(
+            requested.text(),
+            "PDO#5 PPS 5.0-11.0V @ 3.0A (33W) (type from later Source_Capabilities), requested 9.00 V at 2.20 A"
+        );
+        assert_eq!(found[1].requested.as_ref().unwrap().inferred, None);
+
+        // Without them anywhere, both readings, the well-formed one first.
+        let events = &events[..4];
+        let mut timeline = timeline_of(&samples, SampleRate::Sps10);
+        timeline.push_pd_events(events, Instant::now());
+        let found = contracts(&capture_of(events), &timeline).unwrap();
+        let requested = found[0].requested.as_ref().unwrap();
+        assert_eq!(requested.kind, "unknown");
+        assert_eq!(
+            requested.text(),
+            "PDO#5 of unknown type (no Source_Capabilities in the capture), requested as PPS 9.00 V at 2.20 A \
+             or as Fixed/Variable 2.25 A (max 0.44 A), unlikely"
+        );
+        assert_eq!(requested.json()["readings"][0]["kind"], "pps");
     }
 
     #[test]

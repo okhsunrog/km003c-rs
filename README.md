@@ -204,7 +204,25 @@ charge and energy, and the PD contracts in turn. A contract runs from an
 accepted Request to the next one for another PDO, or to a Disconnect or a
 reset; a PPS sink that requests again every few seconds, 20 mV at a time,
 stays one contract with the range of voltages and currents it asked for.
-Each has its start, duration, means, charge and energy. `--pd` adds the PD
+Each has its start, duration, means, charge and energy.
+
+A Request selects a PDO by its position in the source's
+Source_Capabilities, and its RDO means something else for a fixed supply
+than for PPS or AVS. When the meter missed the capabilities (plugged in or
+started mid-negotiation), a capture reads the Request against the same
+source's capabilities from elsewhere in it, in this order: offered earlier
+on the same attachment (before a Hard Reset), offered later on it, offered
+on an earlier attachment (before a Disconnect), offered on a later one.
+The PDO at the position must be of a known type and, for PPS and AVS, hold
+the requested voltage. Such a Request says where its PDO type came from:
+`RDO: PPS PDO#6 @ 9.00V / 2.20A (PDO type from later Source_Capabilities)`.
+`watch` and `record` can only use capabilities seen before. Without any,
+the RDO is shown every way it can be read, the well-formed reading first:
+`Unknown PDO type, read as PPS: 9.00V / 2.20A; as Fixed/Variable: 2.25A
+(Max 0.44A), unlikely` (and as AVS where that is well formed); contracts
+give the range of each reading.
+
+`--pd` adds the PD
 messages, which `--type`, `--from`, `--to` and `--collapse` select as for
 `watch`; `--json` puts everything in one document.
 

@@ -127,9 +127,12 @@ impl Timeline {
         for status in &capture.pd_statuses {
             timeline.push_status(*status, now);
         }
+        let mut events = Vec::new();
         for stream in capture.pd_streams() {
-            timeline.push_pd_events(&stream?.events, now);
+            events.extend(stream?.events);
         }
+        timeline.push_pd_events(&events, now);
+        timeline.infer_requests(&events);
         for block in &capture.adc_blocks {
             let samples: Vec<_> = block
                 .samples
@@ -139,6 +142,23 @@ impl Timeline {
             timeline.push_samples(&samples, block.rate);
         }
         Ok(timeline)
+    }
+
+    /// Read the Requests among `events`, the last PD events added, that
+    /// came without Source_Capabilities against capabilities from elsewhere
+    /// in them, as [`RequestCapabilities`](crate::pd_log::RequestCapabilities)
+    /// finds them; a whole recording can look ahead, a live stream cannot.
+    pub fn infer_requests(&mut self, events: &[PdEvent]) {
+        let inferred = crate::pd_log::RequestCapabilities::infer(events);
+        let Some(first) = self.pd_entries.len().checked_sub(events.len()) else {
+            return;
+        };
+        for (index, request) in inferred.iter() {
+            if let Some(entry) = self.pd_entries.get_mut(first + index) {
+                entry.value.details = crate::pd_log::request_details(request);
+            }
+        }
+        self.version += 1;
     }
 
     /// Add AdcQueue samples; repeats are dropped and gaps counted, as

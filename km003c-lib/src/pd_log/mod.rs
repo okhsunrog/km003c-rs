@@ -8,6 +8,7 @@
 
 mod extended;
 mod format;
+mod infer;
 mod request;
 
 use bytes::Bytes;
@@ -22,7 +23,8 @@ pub use extended::{
 };
 pub(crate) use format::set_flags;
 pub use format::{format_header, format_hex, format_pdo, message_type_name};
-pub use request::PdRequest;
+pub use infer::RequestCapabilities;
+pub use request::{Inferred, PdRequest, RdoKind, RdoReading};
 
 use crate::DeviceTime;
 use crate::pd::{CcLine, PdEvent, PdEventData, PdLinkEvent, Sop};
@@ -136,6 +138,9 @@ impl PdLogEntry {
 #[derive(Debug, Clone, Default)]
 pub struct PdLogger {
     decoder: PdSessionDecoder,
+    /// The latest SPR capabilities seen, kept across resets and
+    /// reconnections to read a Request that comes without them.
+    remembered: Option<SourceCapabilities>,
 }
 
 impl PdLogger {
@@ -162,6 +167,9 @@ impl PdLogger {
     pub fn decode_and_log(&mut self, event: &PdEvent) -> (DecodedPdEvent, PdLogEntry) {
         let decoded = self.decoder.decode_event(event);
         let mut entry = self.describe(&decoded);
+        if let Some(capabilities) = self.decoder.source_capabilities() {
+            self.remembered = Some(capabilities.clone());
+        }
         entry.raw = match &event.data {
             PdEventData::PdMessage { wire_data, .. } => wire_data.clone(),
             PdEventData::UnknownStatus { raw, .. } => raw.clone(),
@@ -208,10 +216,19 @@ impl PdLogger {
             ),
             Some(Payload::Data(Data::Request(request))) => {
                 let offered = self.source_capabilities().map_or(&[][..], SourceCapabilities::pdos);
-                (
-                    PdLogCategory::Request,
-                    vec![format!("RDO: {}", PdRequest::new(*request, offered))],
-                )
+                let mut request = PdRequest::new(*request, offered);
+                // Without capabilities on this connection, those seen
+                // before it, if they have the PDO.
+                if decoded.sop.is_port()
+                    && request.readings().is_some()
+                    && let Some(earlier) = self
+                        .remembered
+                        .as_ref()
+                        .and_then(|remembered| PdRequest::inferred(request.rdo(), remembered.pdos(), Inferred::Earlier))
+                {
+                    request = earlier;
+                }
+                (PdLogCategory::Request, request_details(&request))
             }
             Some(Payload::Data(Data::EprMode(mode))) => (PdLogCategory::Extended, vec![format!("EPR Mode: {mode:?}")]),
             Some(Payload::Data(Data::VendorDefined((header, vdos)))) => {
@@ -268,6 +285,16 @@ impl PdLogger {
             )
         }
     }
+}
+
+/// The detail lines of a Request: the RDO, and for a PDO of unknown type
+/// what it would ask of each type.
+pub fn request_details(request: &PdRequest) -> Vec<String> {
+    let mut details = vec![format!("RDO: {request}")];
+    if let Some(readings) = request.readings() {
+        details.push(format!("Unknown PDO type, read {}", RdoReading::text(&readings)));
+    }
+    details
 }
 
 fn connection_entry(timestamp: DeviceTime, connected: bool, cc: CcLine) -> PdLogEntry {
@@ -396,8 +423,83 @@ mod tests {
     #[test]
     fn a_request_without_capabilities_shows_the_raw_rdo() {
         let entry = PdLogger::new().log_event(&message(10, REQUEST));
-        // usbpd cannot type the RDO without the PDO it selects.
-        assert_eq!(entry.details, ["RDO: PDO#2 (Raw=0x230370DC)"]);
+        // usbpd cannot type the RDO without the PDO it selects; both
+        // readings are given, the well-formed one first.
+        assert_eq!(
+            entry.details,
+            [
+                "RDO: PDO#2 of unknown type (Raw=0x230370DC)",
+                "Unknown PDO type, read as Fixed/Variable: 2.20A (Max 2.20A); as PPS: 8.80V / 4.60A, unlikely"
+            ]
+        );
+    }
+
+    /// A charger's capabilities with PPS 5-21 V at PDO 6, and a PPS
+    /// Request for it at 9.00 V / 2.20 A (B1-tcpm-loop.km003c).
+    const PPS_CAPS: &str = "a1612c91910a2cd112002cc113002cb11400f44116006432a4c9";
+    const PPS_REQUEST: &str = "82162c840363";
+
+    fn connect(timestamp_ms: u32) -> PdEvent {
+        PdEvent {
+            timestamp: crate::DeviceTime::from_millis(timestamp_ms),
+            sent_by_meter: false,
+            data: PdEventData::Connect { cc: CcLine::Cc1 },
+        }
+    }
+
+    #[test]
+    fn a_pps_request_without_capabilities_reads_as_pps_first() {
+        let entry = PdLogger::new().log_event(&message(10, PPS_REQUEST));
+        assert_eq!(
+            entry.details,
+            [
+                "RDO: PDO#6 of unknown type (Raw=0x6303842C)",
+                "Unknown PDO type, read as PPS: 9.00V / 2.20A; as Fixed/Variable: 2.25A (Max 0.44A), unlikely"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_request_after_a_reconnect_is_read_against_the_earlier_capabilities() {
+        let mut logger = PdLogger::new();
+        logger.log_event(&message(0, PPS_CAPS));
+        logger.log_event(&connect(100));
+        let entry = logger.log_event(&message(110, PPS_REQUEST));
+        assert_eq!(
+            entry.details,
+            ["RDO: PPS PDO#6 @ 9.00V / 2.20A (PDO type from Source_Capabilities before a reset or reconnect)"]
+        );
+    }
+
+    #[test]
+    fn a_recording_reads_requests_against_capabilities_found_elsewhere() {
+        let events = [
+            message(0, PPS_REQUEST),
+            message(5, REQUEST),
+            connect(100),
+            message(110, PPS_REQUEST),
+            message(120, PPS_CAPS),
+            message(130, PPS_REQUEST),
+            connect(200),
+            message(210, PPS_REQUEST),
+            // Out of the PDO's 5-21 V range: 23 V.
+            message(220, "82162cfc0863"),
+        ];
+        let inferred = RequestCapabilities::infer(&events);
+        let read = |index| inferred.get(index).map(ToString::to_string);
+        // Later on the same attachment comes before an earlier attachment.
+        assert_eq!(
+            read(3).as_deref(),
+            Some("PPS PDO#6 @ 9.00V / 2.20A (PDO type from later Source_Capabilities)")
+        );
+        // The Request after them was read against them as usual.
+        assert_eq!(read(5), None);
+        // A later attachment when nothing else has them.
+        assert!(read(0).unwrap().ends_with("(PDO type from later Source_Capabilities)"));
+        assert!(read(1).unwrap().starts_with("PDO#2 (Fixed 9V @ 3.0A (27W)) @ 2.2A"));
+        assert_eq!(inferred.get(7).unwrap().inferred_from(), Some(Inferred::Earlier));
+        assert_eq!(read(8), None);
+        assert_eq!(inferred.iter().count(), 4);
     }
 
     #[test]
