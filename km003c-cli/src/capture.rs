@@ -11,11 +11,11 @@ use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
 use km003c_lib::recording::{
     RecordingFormat, RecordingMetadata, write_measurement_recording, write_measurement_recording_with_unix_time,
 };
-use km003c_lib::{DeviceTime, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
+use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
 
 use crate::Result;
-use crate::live::pd_line;
+use crate::live::{marker_text, pd_line};
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::summary::{Contract, End, Stats, contracts};
 use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
@@ -99,6 +99,10 @@ pub struct ExportArgs {
     /// are left out.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
     pub resample: Option<std::time::Duration>,
+    /// Also write the capture's markers to this CSV file: elapsed_us,
+    /// device_time_ms, unix_time_ms, kind and text, one row each.
+    #[arg(long, value_name = "FILE")]
+    pub markers: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -231,6 +235,22 @@ pub fn inspect(args: &InfoArgs) -> Result {
     if !contracts.is_empty() {
         print_contracts(&contracts, &timeline, &clock);
     }
+    let markers: Vec<_> = timeline
+        .markers()
+        .iter()
+        .filter(|marker| window.contains(marker.time_ms))
+        .collect();
+    if !markers.is_empty() {
+        println!();
+        println!("Markers:");
+        for marker in markers {
+            println!(
+                "  {}  {}",
+                clock.bracketed(&timeline, marker.time_ms),
+                marker_text(&marker.value)
+            );
+        }
+    }
     if let Some(every) = args.every {
         print_windows(&windows, every, &timeline, &clock);
     }
@@ -344,10 +364,13 @@ impl Window {
     }
 
     fn keeps(&self, timed: &Timed<PdLogEntry>) -> bool {
-        let time_ms = timed.time_ms as i64;
-        type_matches(&self.types, &timed.value)
-            && self.from_ms.is_none_or(|from| time_ms >= from)
-            && self.to_ms.is_none_or(|to| time_ms <= to)
+        type_matches(&self.types, &timed.value) && self.contains(timed.time_ms)
+    }
+
+    /// Whether a time on the axis lies in the interval.
+    fn contains(&self, time_ms: u64) -> bool {
+        let time_ms = time_ms as i64;
+        self.from_ms.is_none_or(|from| time_ms >= from) && self.to_ms.is_none_or(|to| time_ms <= to)
     }
 }
 
@@ -548,11 +571,26 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
             Shown::<usize>::repeats_text(count, &title, exchange, &clock.bracketed(timeline, last_ms))
         ),
     };
+    let mut markers = timeline
+        .markers()
+        .iter()
+        .filter(|marker| window.contains(marker.time_ms))
+        .peekable();
+    let print_marker = |marker: &Timed<Marker>| {
+        println!(
+            "{} ** MARK ** {}",
+            clock.bracketed(timeline, marker.time_ms),
+            marker_text(&marker.value)
+        );
+    };
     let mut collapser = Collapser::default();
     let mut shown = Vec::new();
     for (position, timed) in entries.iter().enumerate() {
         if !window.keeps(timed) {
             continue;
+        }
+        while let Some(marker) = markers.next_if(|marker| marker.time_ms < timed.time_ms) {
+            print_marker(marker);
         }
         if !args.collapse {
             print(position);
@@ -570,6 +608,7 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
     }
     collapser.finish(&mut shown);
     shown.into_iter().for_each(print_shown);
+    markers.for_each(print_marker);
 }
 
 pub fn export(args: &ExportArgs) -> Result {
@@ -597,9 +636,20 @@ pub fn export(args: &ExportArgs) -> Result {
             return Err(format!("{} is the capture being exported", args.output.display()).into());
         }
     }
+    if let Some(markers) = &args.markers
+        && markers.exists()
+        && !args.force
+    {
+        return Err(format!("{} exists; not overwriting it (--force replaces it)", markers.display()).into());
+    }
     let rows = export_measurements(&args.file, &args.output, format, args.unix_time, args.resample)?;
     let mut stdout = std::io::stdout().lock();
     writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
+    if let Some(path) = &args.markers {
+        let timeline = Timeline::from_capture(&read(&args.file)?)?;
+        let count = write_markers(path, &timeline, args.force)?;
+        writeln!(stdout, "Wrote {count} markers to {}", path.display())?;
+    }
     Ok(())
 }
 
@@ -646,6 +696,50 @@ pub fn export_measurements(
         write_measurement_recording(output, format, &metadata, &source, &samples)?;
     }
     Ok(samples.len())
+}
+
+/// A marker as JSON: where it lies on the capture's time axis, the host's
+/// time when it was added, its kind and text.
+fn marker_json(timeline: &Timeline, marker: &Timed<Marker>) -> Value {
+    json!({
+        "elapsed_us": (timeline.seconds(marker.time_ms) * 1e6).round() as i64,
+        "device_time_ms": timeline.device_ms(marker.time_ms),
+        "unix_time_ms": marker.value.unix_ms,
+        "kind": marker.value.kind.name(),
+        "text": marker.value.text,
+    })
+}
+
+/// Write a capture's markers as CSV: `elapsed_us`, `device_time_ms`,
+/// `unix_time_ms` (the host's time when each was added), `kind` and `text`.
+fn write_markers(path: &Path, timeline: &Timeline, force: bool) -> Result<usize> {
+    let mut text = String::from("elapsed_us,device_time_ms,unix_time_ms,kind,text\n");
+    for marker in timeline.markers() {
+        let json = marker_json(timeline, marker);
+        let field = |value: &Value| match value {
+            Value::Null => String::new(),
+            Value::String(text) => format!("\"{}\"", text.replace('"', "\"\"")),
+            other => other.to_string(),
+        };
+        let row: Vec<_> = ["elapsed_us", "device_time_ms", "unix_time_ms", "kind", "text"]
+            .iter()
+            .map(|key| field(&json[*key]))
+            .collect();
+        text.push_str(&row.join(","));
+        text.push('\n');
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    if force {
+        options.create(true).truncate(true);
+    } else {
+        options.create_new(true);
+    }
+    let mut file = options
+        .open(path)
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    file.write_all(text.as_bytes())?;
+    Ok(timeline.markers().len())
 }
 
 /// A serialized record with `unix_time_ms` added.
@@ -729,6 +823,12 @@ fn inspect_json(
                 "measurements": slice.stats.as_ref().map(Stats::json),
             })).collect::<Vec<_>>(),
         },
+        "markers": timeline
+            .markers()
+            .iter()
+            .filter(|marker| window.contains(marker.time_ms))
+            .map(|marker| marker_json(timeline, marker))
+            .collect::<Vec<_>>(),
         "messages": messages,
     });
     let mut stdout = std::io::stdout().lock();
@@ -764,6 +864,11 @@ pub(crate) mod tests {
 
     /// A capture of `seconds` at 10 SPS, 9 V and -1 A, written to `path`.
     pub fn write_capture(path: &Path, seconds: u32) {
+        write_marked_capture(path, seconds, &[]);
+    }
+
+    /// The same with these markers at its end.
+    pub fn write_marked_capture(path: &Path, seconds: u32, markers: &[Marker]) {
         let mut capture = Capture::default();
         capture.adc_blocks.push(CapturedAdcBlock {
             rate: SampleRate::Sps10,
@@ -782,7 +887,36 @@ pub(crate) mod tests {
         let file = std::fs::File::create_new(path).unwrap();
         let mut writer = CaptureWriter::new(file, &CaptureMetadata::new("KM003C", "2.0.7", "2.1"), false).unwrap();
         writer.write_capture(&capture).unwrap();
+        for marker in markers {
+            writer.mark(marker).unwrap();
+        }
         writer.finish().unwrap();
+    }
+
+    #[test]
+    fn markers_are_listed_and_exported() {
+        let scratch = Scratch::new("markers");
+        let path = scratch.0.join("run.km003c");
+        let note = Marker {
+            kind: km003c_lib::MarkerKind::Note,
+            text: "phone \"A\", plugged".into(),
+            unix_ms: 1_797_000_000_000,
+        };
+        write_marked_capture(&path, 2, std::slice::from_ref(&note));
+        let timeline = Timeline::from_capture(&read(&path).unwrap()).unwrap();
+        assert_eq!(timeline.markers().len(), 1);
+        let marker = &timeline.markers()[0];
+        // At the last sample, 1.9 s in.
+        assert_eq!(marker.time_ms, 11_900);
+        assert_eq!(marker.value, note);
+        let csv = scratch.0.join("markers.csv");
+        assert_eq!(write_markers(&csv, &timeline, false).unwrap(), 1);
+        assert_eq!(
+            std::fs::read_to_string(&csv).unwrap(),
+            "elapsed_us,device_time_ms,unix_time_ms,kind,text\n1900000,11900,1797000000000,\"note\",\"phone \"\"A\"\", plugged\"\n"
+        );
+        assert!(write_markers(&csv, &timeline, false).is_err());
+        assert!(write_markers(&csv, &timeline, true).is_ok());
     }
 
     #[test]
@@ -894,6 +1028,7 @@ pub(crate) mod tests {
             force,
             unix_time: false,
             resample: None,
+            markers: None,
         };
         let refused = export(&args(&output, false)).unwrap_err().to_string();
         assert!(refused.contains("--force"), "{refused}");

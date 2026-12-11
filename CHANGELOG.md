@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Markers: while `record` runs, SIGUSR1 adds one, and so does each line
+  read from stdin when it is a pipe or a FIFO (or a terminal, with
+  `--stdin-marks`): `echo "phone plugged in" > fifo`. A marker is stored
+  in the capture at the meter's latest time with the host's time and
+  shown at once (`mark` in text, a `marker` record in JSON). `inspect`
+  lists them after the contracts and among the PD messages (`** MARK **`),
+  with `markers` in JSON, and `export --markers markers.csv` writes them
+  out. Captures get a `/marker` channel; the format stays
+  `km003c-capture/1`, since readers skip channels they do not know, so
+  older versions read new captures without their markers
+  (`CaptureWriter::mark`, `Capture::markers`, `Timeline::markers`).
 - Statistics over an interval and in windows: `inspect --from` and `--to`
   now select the measurements and the contracts too (cut to the interval,
   `ended_by: interval_end` for one that went on), so `inspect run.km003c

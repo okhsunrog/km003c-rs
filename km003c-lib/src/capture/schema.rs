@@ -60,6 +60,16 @@ message RawResponse {
   bytes frame = 1;
   string reason = 2;  // empty when kept on request
 }
+
+// /marker: a note on the time axis, logged at the meter's latest time when
+// it was added. Kinds: note (from the user), disconnected and reconnected
+// (the meter went away and came back while recording). Added after
+// km003c-rs 0.4; older readers skip the channel.
+message Marker {
+  string kind = 1;
+  string text = 2;
+  uint64 unix_ms = 3;  // the host's time when it was added
+}
 "#;
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -116,6 +126,16 @@ pub(crate) struct PdTrace {
 pub(crate) struct AdcSnapshot {
     #[prost(bytes = "bytes", tag = "1")]
     pub payload: Bytes,
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(crate) struct Marker {
+    #[prost(string, tag = "1")]
+    pub kind: String,
+    #[prost(string, tag = "2")]
+    pub text: String,
+    #[prost(uint64, tag = "3")]
+    pub unix_ms: u64,
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

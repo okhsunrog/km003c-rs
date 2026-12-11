@@ -122,6 +122,7 @@ km003c watch --json | jq 'select(.type == "pd")'
 km003c record --duration 60 --title "charger ↔ phone"
 km003c record run.parquet                     # records run.km003c, exports the table on stop
 km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
+km003c record run.km003c < marks.fifo          # each line written to the FIFO is a marker
 km003c measure                                # one measurement
 km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD contract
 km003c inspect capture.km003c --pd            # or --json
@@ -167,6 +168,14 @@ fields of the PD table (`sender`, `message_type`, `reply_to`,
 `reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status` records without
 AdcQueue, `trace` records, and a `summary` at the end. Every record has
 `unix_time_ms` besides `elapsed_us` and `device_time_ms`.
+
+While `record` runs, markers note what happened when: SIGUSR1 adds one
+(`kill -USR1 PID`), and each line read from stdin adds one with that text
+when stdin is a pipe or a FIFO, or a terminal with `--stdin-marks`. A
+script can keep a FIFO open (`mkfifo marks; km003c record run.km003c <
+marks & exec 3>marks; echo "phone plugged in" >&3`). A marker is placed at
+the meter's latest time, within a poll of the moment, keeps the host's
+time too, and shows in the stream at once.
 
 Without `--duration` a stream runs until Ctrl+C, SIGTERM or SIGHUP (SIGHUP
 only where the process can see that it is not ignored, as under `nohup`: on
@@ -249,8 +258,16 @@ All streams use the meter's millisecond clock, so PD messages and samples
 line up without host timestamps. `--trace` adds the firmware's PD trace,
 `--raw` keeps every response whole, and `--identify` stores the meter's
 serial number and UUID, which are left out by default. A capture cut short
-reads up to its last ten-second block. The app records and opens the same
-files.
+reads up to its last ten-second block, and with every marker added before
+it stopped. The app records and opens the same files.
+
+`inspect` lists the markers after the contracts and among the PD messages
+(`** MARK ** phone plugged in`), and `export --markers markers.csv` writes
+them as CSV: `elapsed_us`, `device_time_ms`, `unix_time_ms` (the host's
+time when it was added), `kind` and `text`. They are kept on a `/marker`
+channel of their own; the format stays `km003c-capture/1` because readers
+skip channels they do not know, so versions before markers read such
+captures, without them.
 
 ### Recordings
 

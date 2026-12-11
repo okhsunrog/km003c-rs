@@ -171,6 +171,7 @@ impl Command {
                     note: args.note,
                     identify: args.identify,
                     raw: args.raw,
+                    stdin_marks: false,
                 })
             }
             Self::Capture {

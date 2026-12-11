@@ -9,12 +9,13 @@ use zerocopy::FromBytes;
 
 use super::schema::{self, PROTO};
 use super::{
-    Capture, CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_PD,
-    TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_MARKER,
+    TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueRawData, AdcQueueSampleRaw, SampleRate};
 use crate::constants::PD_STATUS_SIZE;
 use crate::device_time::DeviceTime;
+use crate::marker::Marker;
 use crate::packet::{Attribute, RawPacket};
 use crate::pd::PdStatusRaw;
 
@@ -42,7 +43,10 @@ pub struct CaptureWriter<W: Write + Seek> {
     pd_trace: Channel,
     adc_snapshot: Channel,
     raw: Channel,
+    marker: Channel,
     clock: ClockExtender,
+    /// The latest meter time of a status block or sample, extended.
+    latest_ms: u64,
     keep_raw: bool,
     adc_rate: Option<SampleRate>,
     adc_samples: Vec<AdcQueueSampleRaw>,
@@ -74,6 +78,7 @@ impl<W: Write + Seek> CaptureWriter<W> {
         let pd_trace = channel("PdTrace", TOPIC_PD_TRACE)?;
         let adc_snapshot = channel("AdcSnapshot", TOPIC_ADC_SNAPSHOT)?;
         let raw = channel("RawResponse", TOPIC_RAW)?;
+        let marker = channel("Marker", TOPIC_MARKER)?;
         mcap.write_metadata(&Metadata {
             name: PROFILE.to_string(),
             metadata: metadata.to_map(),
@@ -86,7 +91,9 @@ impl<W: Write + Seek> CaptureWriter<W> {
             pd_trace,
             adc_snapshot,
             raw,
+            marker,
             clock: ClockExtender::default(),
+            latest_ms: 0,
             keep_raw,
             adc_rate: None,
             adc_samples: Vec::new(),
@@ -119,6 +126,25 @@ impl<W: Write + Seek> CaptureWriter<W> {
         }
     }
 
+    /// Add a marker at the meter's latest time, and write it out at once
+    /// with the open block, so that a recording cut short keeps it. Returns
+    /// the time it was logged at.
+    pub fn mark(&mut self, marker: &Marker) -> Result<u64, CaptureError> {
+        let time_ms = self.latest_ms;
+        self.write_marker(time_ms, marker)?;
+        self.flush_blocks()?;
+        Ok(time_ms)
+    }
+
+    fn write_marker(&mut self, time_ms: u64, marker: &Marker) -> Result<(), CaptureError> {
+        let message = schema::Marker {
+            kind: marker.kind.name().to_string(),
+            text: marker.text.clone(),
+            unix_ms: marker.unix_ms,
+        };
+        self.write(Kind::Marker, time_ms, &message)
+    }
+
     /// Write the contents of `capture` (not its metadata), as when saving a
     /// slice of one.
     pub fn write_capture(&mut self, capture: &Capture) -> Result<(), CaptureError> {
@@ -146,6 +172,9 @@ impl<W: Write + Seek> CaptureWriter<W> {
                 reason: raw.reason.clone().unwrap_or_default(),
             };
             self.write(Kind::Raw, raw.time_ms, &message)?;
+        }
+        for marker in &capture.markers {
+            self.write_marker(marker.time_ms, &marker.marker)?;
         }
         Ok(())
     }
@@ -188,8 +217,15 @@ impl<W: Write + Seek> CaptureWriter<W> {
         Ok(None)
     }
 
+    /// Follow the meter's clock to its latest time.
+    fn follow(&mut self, time: DeviceTime) {
+        let time_ms = self.clock.extend(time);
+        self.latest_ms = self.latest_ms.max(time_ms);
+    }
+
     fn push_status(&mut self, status: PdStatusRaw) -> Result<(), CaptureError> {
         let time = DeviceTime::from_millis(status.timestamp_ms.get());
+        self.follow(time);
         let first = self
             .statuses
             .first()
@@ -207,6 +243,7 @@ impl<W: Write + Seek> CaptureWriter<W> {
         }
         self.adc_rate = Some(rate);
         for sample in samples {
+            self.follow(sample.timestamp);
             let first = self.adc_samples.first().map(|first| first.timestamp);
             if block_full(self.adc_samples.len(), first, sample.timestamp) {
                 self.flush_blocks()?;
@@ -278,6 +315,7 @@ impl<W: Write + Seek> CaptureWriter<W> {
             Kind::PdTrace => &mut self.pd_trace,
             Kind::AdcSnapshot => &mut self.adc_snapshot,
             Kind::Raw => &mut self.raw,
+            Kind::Marker => &mut self.marker,
         };
         let header = MessageHeader {
             channel_id: channel.id,
@@ -307,6 +345,7 @@ enum Kind {
     PdTrace,
     AdcSnapshot,
     Raw,
+    Marker,
 }
 
 /// Whether a block holding `len` values starting at `first` must end before

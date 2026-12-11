@@ -17,6 +17,7 @@ use std::ops::RangeInclusive;
 
 use crate::adcqueue::{AdcQueueSample, SampleRate};
 use crate::device_time::DeviceTime;
+use crate::marker::Marker;
 use crate::measurement::{MeasurementAccumulator, MeasurementSample};
 use crate::message::{Packet, PayloadData};
 use crate::pd::{PdEvent, PdStatus};
@@ -84,12 +85,14 @@ pub struct Timeline {
     statuses: VecDeque<Timed<PdStatus>>,
     pd_entries: VecDeque<Timed<PdLogEntry>>,
     trace_entries: VecDeque<Timed<PdTraceEntry>>,
+    markers: VecDeque<Timed<Marker>>,
     accumulator: MeasurementAccumulator,
     monitor: PdMonitor,
     sample_clock: AxisClock,
     status_clock: AxisClock,
     pd_clock: AxisClock,
     trace_clock: AxisClock,
+    marker_clock: AxisClock,
     /// The earliest and the latest time added.
     earliest_ms: Option<u64>,
     latest_ms: Option<u64>,
@@ -133,6 +136,10 @@ impl Timeline {
         }
         timeline.push_pd_events(&events, now);
         timeline.infer_requests(&events);
+        for marker in &capture.markers {
+            // The low 32 bits are the meter's clock; the rest counts its wraps.
+            timeline.push_marker(DeviceTime::from_millis(marker.time_ms as u32), marker.marker.clone());
+        }
         for block in &capture.adc_blocks {
             let samples: Vec<_> = block
                 .samples
@@ -227,6 +234,7 @@ impl Timeline {
             Stream::Statuses => &mut self.status_clock,
             Stream::PdEvents => &mut self.pd_clock,
             Stream::Trace => &mut self.trace_clock,
+            Stream::Markers => &mut self.marker_clock,
         }
     }
 
@@ -263,6 +271,7 @@ impl Timeline {
                 &mut self.status_clock,
                 &mut self.pd_clock,
                 &mut self.trace_clock,
+                &mut self.marker_clock,
             ] {
                 clock.last_raw = None;
             }
@@ -305,6 +314,18 @@ impl Timeline {
             trim(&mut self.trace_entries, capacity.trace_entries);
         }
         self.version += 1;
+    }
+
+    /// Add a marker made when the meter's clock read `timestamp`.
+    pub fn push_marker(&mut self, timestamp: DeviceTime, marker: Marker) {
+        let time_ms = self.extend(Stream::Markers, timestamp);
+        self.markers.push_back(Timed { time_ms, value: marker });
+        self.version += 1;
+    }
+
+    /// The markers, in the order they were added.
+    pub fn markers(&self) -> &VecDeque<Timed<Marker>> {
+        &self.markers
     }
 
     /// Add a PD status block; `now` drives the sink detection.
@@ -501,6 +522,7 @@ enum Stream {
     Statuses,
     PdEvents,
     Trace,
+    Markers,
 }
 
 /// The last meter time one stream saw, in the current epoch.

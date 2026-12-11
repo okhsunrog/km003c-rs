@@ -12,6 +12,7 @@
 //! | `/pd_trace` | `PdTrace` | PdTrace payloads, when requested |
 //! | `/adc_snapshot` | `AdcSnapshot` | Adc payloads, when requested |
 //! | `/raw` | `RawResponse` | whole responses, on request or when one does not parse |
+//! | `/marker` | `Marker` | notes on the time axis: the user's, and where the meter went away and came back |
 //!
 //! Messages are Protobuf; the schema is in the file as `.proto` text, and
 //! each channel's `message` metadata names its message type. A
@@ -25,6 +26,10 @@
 //! most 10 000 values or ten seconds and ends an MCAP chunk with each, so a
 //! capture that never finished still reads up to its last complete chunk;
 //! [`Capture::truncated`] tells.
+//!
+//! The format stays `km003c-capture/1` as channels are added: a reader
+//! skips the channels it does not know, so `/marker`, added after
+//! km003c-rs 0.4, is lost to older readers but does not stop them.
 
 mod reader;
 mod schema;
@@ -40,6 +45,7 @@ use crate::device::DeviceState;
 use crate::device_time::DeviceTime;
 use crate::error::KMError;
 use crate::firmware_version::{FirmwareVersion, ParseContext};
+use crate::marker::Marker;
 use crate::measurement::{MeasurementAccumulator, MeasurementSample};
 use crate::packet::{Attribute, RawPacket};
 use crate::pd::{PdEvent, PdEventStream, PdStatus, PdStatusRaw};
@@ -61,6 +67,7 @@ const TOPIC_ADC: &str = "/adc";
 const TOPIC_PD_TRACE: &str = "/pd_trace";
 const TOPIC_ADC_SNAPSHOT: &str = "/adc_snapshot";
 const TOPIC_RAW: &str = "/raw";
+const TOPIC_MARKER: &str = "/marker";
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -245,6 +252,15 @@ pub struct CapturedRawResponse {
     pub reason: Option<String>,
 }
 
+/// A marker with the capture time it was logged at.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedMarker {
+    /// The meter's latest time when it was added, in milliseconds,
+    /// extended as [`CapturedPayload::time_ms`] is.
+    pub time_ms: u64,
+    pub marker: Marker,
+}
+
 /// A capture read back from a file.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
@@ -258,6 +274,8 @@ pub struct Capture {
     pub pd_traces: Vec<CapturedPayload>,
     pub adc_snapshots: Vec<CapturedPayload>,
     pub raw_responses: Vec<CapturedRawResponse>,
+    /// Markers, in the order they were added.
+    pub markers: Vec<CapturedMarker>,
     /// The file ended early, as when the program writing it stopped: it was
     /// read up to its last complete chunk.
     pub truncated: bool,
@@ -453,6 +471,12 @@ impl Capture {
                 .raw_responses
                 .iter()
                 .filter(|raw| inside(raw.time_ms))
+                .cloned()
+                .collect(),
+            markers: self
+                .markers
+                .iter()
+                .filter(|marker| inside(marker.time_ms))
                 .cloned()
                 .collect(),
             truncated: false,

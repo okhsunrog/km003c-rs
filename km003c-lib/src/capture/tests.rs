@@ -1,6 +1,7 @@
 use std::io::Cursor;
 
 use super::*;
+use crate::marker::MarkerKind;
 use crate::packet::Attribute;
 use crate::packet::{DataHeader, LogicalPacket, PacketType, RawPacket};
 
@@ -350,4 +351,57 @@ fn a_stricter_limit_refuses_a_longer_capture() {
         Capture::read_with_limits(&file, ReadLimits { max_rows: rows - 1 }),
         Err(CaptureError::TooLarge { .. })
     ));
+}
+
+#[test]
+fn markers_read_back_at_the_meter_time_they_were_added() {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    let marker = |kind, text: &str| crate::marker::Marker {
+        kind,
+        text: text.into(),
+        unix_ms: 1_764_000_000_500,
+    };
+    writer
+        .record(
+            &frame(1, &[(Attribute::AdcQueue, 3, adc_payload(998, 3))]),
+            SampleRate::Sps1000,
+        )
+        .unwrap();
+    assert_eq!(
+        writer.mark(&marker(MarkerKind::Note, "phone plugged in")).unwrap(),
+        1_000
+    );
+    writer
+        .record(
+            &frame(2, &[(Attribute::PdPacket, 0, pd_payload(1_500))]),
+            SampleRate::Sps1000,
+        )
+        .unwrap();
+    writer.mark(&marker(MarkerKind::Disconnected, "gone")).unwrap();
+    // A recording cut short keeps what was marked before it stopped.
+    let partial = writer.into_partial();
+    let capture = Capture::read(&partial).unwrap();
+    assert!(capture.truncated);
+    assert_eq!(
+        capture.markers,
+        [
+            CapturedMarker {
+                time_ms: 1_000,
+                marker: marker(MarkerKind::Note, "phone plugged in")
+            },
+            CapturedMarker {
+                time_ms: 1_500,
+                marker: marker(MarkerKind::Disconnected, "gone")
+            },
+        ]
+    );
+    assert_eq!(capture.adc_sample_count(), 3);
+
+    // Saved again, as a slice is, they come along.
+    let mut copy = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    copy.write_capture(&capture.slice(&(1_200..=2_000))).unwrap();
+    let copy = Capture::read(&copy.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(copy.markers.len(), 1);
+    assert_eq!(copy.markers[0].marker.kind, MarkerKind::Disconnected);
+    assert_eq!(MarkerKind::from_name("from a newer writer"), MarkerKind::Note);
 }

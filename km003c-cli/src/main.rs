@@ -6,6 +6,7 @@ mod firmware;
 mod legacy;
 mod live;
 mod logs;
+mod marks;
 mod memory;
 mod pd;
 mod pd_filter;
@@ -78,10 +79,21 @@ async fn run(args: Cli) -> Result {
     };
     // Before connecting, so a Ctrl+C while the meter initializes is not lost.
     let stop = command.streams().then(stop::Stop::install);
+    let marks = match &command {
+        Command::Record(args) => {
+            use std::io::IsTerminal;
+            Some(marks::Marks::install(
+                args.stdin_marks || !std::io::stdin().is_terminal(),
+            ))
+        }
+        _ => None,
+    };
     let mut device = KM003C::new(connection.config()).await?;
     let result = match (command, stop) {
         (Command::Watch(args), Some(stop)) => live::watch(&mut device, args, stop).await,
-        (Command::Record(args), Some(stop)) => live::record(&mut device, args, stop).await,
+        (Command::Record(args), Some(stop)) => {
+            live::record(&mut device, args, stop, marks.expect("installed for record")).await
+        }
         (Command::Measure, _) => adc::read(&mut device).await,
         (Command::Info, _) => {
             println!("{}", device.state().ok_or("device information is unavailable")?);

@@ -9,11 +9,13 @@ use prost::Message as _;
 
 use super::schema;
 use super::{
-    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedPayload, CapturedRawResponse, PROFILE,
-    ReadLimits, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedMarker, CapturedPayload, CapturedRawResponse,
+    PROFILE, ReadLimits, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_MARKER, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE,
+    TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueSampleRaw, SampleRate};
 use crate::device_time::DeviceTime;
+use crate::marker::{Marker, MarkerKind};
 use crate::pd::{PdStatus, PdStatusRaw};
 use zerocopy::byteorder::little_endian::{I16, U16, U32};
 
@@ -125,6 +127,17 @@ impl Capture {
                     time_ms,
                     frame: message.frame,
                     reason: (!message.reason.is_empty()).then_some(message.reason),
+                });
+            }
+            Some(TOPIC_MARKER) => {
+                let message = schema::Marker::decode(data).map_err(decode_error("marker"))?;
+                self.markers.push(CapturedMarker {
+                    time_ms,
+                    marker: Marker {
+                        kind: MarkerKind::from_name(&message.kind),
+                        text: message.text,
+                        unix_ms: message.unix_ms,
+                    },
                 });
             }
             // A channel from a newer writer.

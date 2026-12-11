@@ -19,13 +19,15 @@ use km003c_lib::stream::{LiveStream, StreamPlan};
 use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::electric_potential::millivolt;
 use km003c_lib::{
-    KM003C, MeasurementRow, PdLogEntry, PdLogKind, PdRecord, Pushed, SampleRate, Timeline, TimelineCapacity,
+    KM003C, Marker, MarkerKind, MeasurementRow, PdLogEntry, PdLogKind, PdRecord, Pushed, SampleRate, Timeline,
+    TimelineCapacity,
 };
 use serde_json::json;
 
 use crate::Result;
 use crate::adc::RateArg;
 use crate::capture::with_unix_time;
+use crate::marks::Marks;
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::stop::Stop;
 use crate::time::{Clock, TimeBase};
@@ -153,6 +155,11 @@ pub struct RecordArgs {
     /// Keep every response whole as well, for protocol research.
     #[arg(long)]
     pub raw: bool,
+    /// Take each line typed on stdin as a marker, also when it is a
+    /// terminal. Lines from a pipe or a FIFO always are, and SIGUSR1 adds
+    /// a marker too.
+    #[arg(long)]
+    pub stdin_marks: bool,
 }
 
 /// The files a recording writes.
@@ -232,7 +239,7 @@ pub async fn watch(device: &mut KM003C, args: WatchArgs, stop: Stop) -> Result {
     printer.finish(&ended, None)
 }
 
-pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop) -> Result {
+pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop, mut marks: Marks) -> Result {
     args.stream.check()?;
     if stop.requested() {
         note!("Stopped before recording.");
@@ -261,6 +268,7 @@ pub async fn record(device: &mut KM003C, args: RecordArgs, stop: Stop) -> Result
         path: &targets.capture,
         metadata: &metadata,
         raw: args.raw,
+        marks: &mut marks,
     };
     let ended = run(
         device,
@@ -296,6 +304,8 @@ struct Recording<'a> {
     path: &'a Path,
     metadata: &'a CaptureMetadata,
     raw: bool,
+    /// Where markers come from.
+    marks: &'a mut Marks,
 }
 
 /// Why a stream ended without an error.
@@ -323,15 +333,20 @@ async fn run(
     let mut stream = LiveStream::start(device, plan).await?;
     // The file exists only once the streams run: a failed start leaves no
     // empty capture behind to block the next attempt under the same name.
+    let (mut recording, mut marks) = match recording {
+        Some(Recording {
+            path,
+            metadata,
+            raw,
+            marks,
+        }) => (Some((path, metadata, raw)), Some(marks)),
+        None => (None, None),
+    };
     let mut writer = match recording
-        .as_ref()
-        .map(|recording| -> Result<_> {
-            let file = File::create_new(recording.path)?;
-            Ok(CaptureWriter::new(
-                BufWriter::new(file),
-                recording.metadata,
-                recording.raw,
-            )?)
+        .as_mut()
+        .map(|&mut (path, metadata, raw)| -> Result<_> {
+            let file = File::create_new(path)?;
+            Ok(CaptureWriter::new(BufWriter::new(file), metadata, raw)?)
         })
         .transpose()
     {
@@ -342,7 +357,7 @@ async fn run(
         }
     };
 
-    describe(plan, metadata, recording.as_ref().map(|recording| recording.path));
+    describe(plan, metadata, recording.as_ref().map(|&(path, _, _)| path));
     let limit = duration.map(Duration::from_secs);
     let started = Instant::now();
     let mut timeline = Timeline::live(TimelineCapacity {
@@ -352,6 +367,8 @@ async fn run(
         trace_entries: 1 << 12,
     });
     let mut last_report = Duration::ZERO;
+    // Markers wait for the first response, which gives them a meter time.
+    let mut recorded = false;
     let outcome: Result<Ended> = async {
         printer.header(metadata, plan)?;
         loop {
@@ -364,11 +381,26 @@ async fn run(
             tokio::select! {
                 biased;
                 () = stop.wait() => return Ok(Ended::Stopped),
+                marker = next_mark(&mut marks), if recorded => {
+                    if let Some(writer) = writer.as_mut() {
+                        let time_ms = writer.mark(&marker)?;
+                        // The low 32 bits are the meter's clock.
+                        timeline.push_marker(km003c_lib::DeviceTime::from_millis(time_ms as u32), marker);
+                        if let Err(error) = printer.marker(&timeline) {
+                            if error.kind() == io::ErrorKind::BrokenPipe {
+                                return Ok(Ended::OutputClosed);
+                            }
+                            return Err(error.into());
+                        }
+                    }
+                    continue;
+                }
                 () = stream.wait() => {}
             }
             let Some(frame) = stream.poll().await? else { continue };
             if let Some(writer) = writer.as_mut() {
                 writer.record(&frame.frame, rate)?;
+                recorded = true;
             }
             match frame.packet {
                 Ok(packet) => {
@@ -417,6 +449,14 @@ async fn run(
     let ended = outcome?;
     stopped?;
     Ok(ended)
+}
+
+/// The next marker, or never without a source of them.
+async fn next_mark(marks: &mut Option<&mut Marks>) -> Marker {
+    match marks {
+        Some(marks) => marks.next().await,
+        None => std::future::pending().await,
+    }
 }
 
 /// Tell what streams, on stderr.
@@ -586,6 +626,36 @@ impl Printer {
             "trace": plan.trace,
         });
         record_line(&mut self.out, "header", &header.to_string())?;
+        self.out.flush()
+    }
+
+    /// Show the marker just added: in the text with the rest, as a
+    /// `marker` record in JSON, and on stderr when the stream shows nothing
+    /// else there.
+    fn marker(&mut self, timeline: &Timeline) -> io::Result<()> {
+        let Some(timed) = timeline.markers().back() else {
+            return Ok(());
+        };
+        let marker = &timed.value;
+        let stamp = self.clock.stamp(timeline, timed.time_ms);
+        match self.mode {
+            Mode::Text => {
+                let width = self.clock.width();
+                self.line(format_args!("{stamp:>width$}  {:<7}  {}", "mark", marker_text(marker)))?;
+            }
+            Mode::Json => {
+                let line = json!({
+                    "elapsed_us": (timeline.seconds(timed.time_ms) * 1e6).round() as i64,
+                    "device_time_ms": timeline.device_ms(timed.time_ms),
+                    "unix_time_ms": marker.unix_ms,
+                    "kind": marker.kind.name(),
+                    "text": marker.text,
+                });
+                record_line(&mut self.out, "marker", &line.to_string())?;
+                note!("Marked at {stamp}: {}", marker_text(marker));
+            }
+            Mode::Quiet => note!("Marked at {stamp}: {}", marker_text(marker)),
+        }
         self.out.flush()
     }
 
@@ -889,6 +959,15 @@ pub fn pd_line(entry: &PdLogEntry) -> String {
     }
 }
 
+/// A marker as text: its text, with what kind it is unless a note.
+pub fn marker_text(marker: &Marker) -> String {
+    match marker.kind {
+        MarkerKind::Note => marker.text.clone(),
+        MarkerKind::Disconnected => format!("meter disconnected: {}", marker.text),
+        MarkerKind::Reconnected => format!("meter reconnected: {}", marker.text),
+    }
+}
+
 /// A serialized record with its `type` first.
 fn record_line(out: &mut impl Write, kind: &str, record: &str) -> io::Result<()> {
     let fields = record.strip_prefix('{').unwrap_or(record);
@@ -935,6 +1014,7 @@ mod tests {
             note: None,
             identify: false,
             raw: false,
+            stdin_marks: false,
         };
         let targets = args.targets(0).unwrap();
         assert_eq!(targets.capture, PathBuf::from("/nonexistent/run.km003c"));
