@@ -1,4 +1,5 @@
-//! DataFrames in the recording schema, and the files written from them.
+//! Recordings and exports as files on the desktop and Android, through the
+//! shared [table](super::table) encoder.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -6,64 +7,32 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::thread::{self, JoinHandle};
 
-use polars::prelude::{
-    CsvReadOptions, CsvWriter, DataFrame, KeyValueMetadata, ParquetReader, ParquetWriter, PolarsResult, Schema,
-    SerReader, SerWriter,
-};
+use bytes::Bytes;
 use uom::si::time::microsecond;
 
-use super::row::{COLUMNS, Cell, Cells, ColumnKind, MeasurementRow, RecordingOrigin};
-use super::{OfflineExportEvent, RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
+use super::row::{COLUMN_COUNT, COLUMNS, Cell, MeasurementRow, RecordingOrigin};
+use super::table::{
+    ROW_GROUP_ROWS, RecordingFile, TableWriter, columns_with_unix_time, parquet_metadata, read_recording_bytes,
+};
+use super::{OfflineExportEvent, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::measurement::MeasurementSample;
 use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
 
-const ROW_GROUP_SIZE: usize = 8_192;
-
-/// The columns every recording and export has, with their types.
-pub fn recording_schema() -> Schema {
-    rows_to_dataframe(&[])
-        .expect("an empty frame")
-        .schema()
-        .as_ref()
-        .clone()
+/// Read a Parquet or CSV recording, choosing the format by extension.
+pub fn read_recording(path: &Path) -> Result<RecordingFile, RecordingError> {
+    let format = RecordingFormat::from_path(path).ok_or_else(|| RecordingError::UnknownFormat(path.to_path_buf()))?;
+    read_recording_bytes(Bytes::from(std::fs::read(path)?), format)
 }
 
-/// Measurements as a frame in the recording schema, on their own timeline:
-/// times and totals are the accumulator's, not relative to the first sample.
-pub fn measurements_to_dataframe(samples: &[MeasurementSample]) -> PolarsResult<DataFrame> {
-    let rows = samples
-        .iter()
-        .map(|&sample| MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index))
-        .collect::<Vec<_>>();
-    rows_to_dataframe(&rows)
-}
-
-impl OfflineRecordingView {
-    /// The recording as a frame in the recording schema. Columns the device
-    /// does not store (device time, gap quality, CC1/CC2 and D+/D-) are null
-    /// rather than zero.
-    pub fn to_dataframe(&self) -> PolarsResult<DataFrame> {
-        cells_to_dataframe(self.samples.iter().map(OfflineViewSample::cells))
-    }
-}
-
-/// Read a Parquet or CSV recording, choosing the format by extension. CSV
-/// columns get the recording schema's types.
-pub fn read_recording(path: &Path) -> Result<DataFrame, RecordingError> {
-    match RecordingFormat::from_path(path) {
-        Some(RecordingFormat::Parquet) => Ok(ParquetReader::new(File::open(path)?).finish()?),
-        Some(RecordingFormat::Csv) => Ok(CsvReadOptions::default()
-            .with_has_header(true)
-            .with_schema(Some(Arc::new(recording_schema())))
-            .try_into_reader_with_file_path(Some(path.to_path_buf()))?
-            .finish()?),
-        None => Err(RecordingError::UnknownFormat(path.to_path_buf())),
-    }
+/// The row of a measurement on its own timeline: times and totals are the
+/// accumulator's, not relative to the first sample.
+fn own_row(sample: MeasurementSample) -> MeasurementRow {
+    MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index)
 }
 
 /// Write measurements, such as those of a capture, in one go, on their own
-/// timeline as [`measurements_to_dataframe`] lays them out. `source` names
-/// where they came from in the Parquet metadata, such as `capture`.
+/// timeline. `source` names where they came from in the Parquet metadata,
+/// such as `capture`.
 pub fn write_measurement_recording(
     path: &Path,
     format: RecordingFormat,
@@ -73,9 +42,13 @@ pub fn write_measurement_recording(
 ) -> Result<(), RecordingError> {
     let entries = parquet_metadata(metadata, source, "host_trapezoidal");
     write_atomically(path, |partial| {
-        let mut output = OutputFile::create(partial, format, entries)?;
-        output.write(&measurements_to_dataframe(samples)?)?;
-        output.finish()
+        let mut table = TableWriter::new(File::create(partial)?, format, COLUMNS.to_vec(), entries)?;
+        for chunk in samples.chunks(ROW_GROUP_ROWS) {
+            let rows: Vec<_> = chunk.iter().map(|&sample| own_row(sample).cells()).collect();
+            table.write(&rows)?;
+        }
+        table.finish()?;
+        Ok(())
     })
 }
 
@@ -94,25 +67,27 @@ pub fn write_measurement_recording_with_unix_time(
 ) -> Result<(), RecordingError> {
     let mut entries = parquet_metadata(metadata, source, "host_trapezoidal");
     entries.push(("km003c.started_unix_ms".to_string(), started_unix_ms.to_string()));
-    let mut frame = measurements_to_dataframe(samples)?;
     let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
-    let unix_ms: Vec<u64> = samples
-        .iter()
-        .map(|sample| started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000)
-        .collect();
-    frame.with_column(polars::prelude::Column::new(UNIX_TIME_COLUMN.into(), unix_ms))?;
-    let schema = frame.schema().as_ref().clone();
     write_atomically(path, |partial| {
-        let mut output = OutputFile::create_with_schema(partial, format, entries, &schema)?;
-        output.write(&frame)?;
-        output.finish()
+        let mut table = TableWriter::new(File::create(partial)?, format, columns_with_unix_time(), entries)?;
+        for chunk in samples.chunks(ROW_GROUP_ROWS) {
+            let rows: Vec<[Option<Cell>; COLUMN_COUNT + 1]> = chunk
+                .iter()
+                .map(|&sample| {
+                    let cells = own_row(sample).cells();
+                    let unix_ms = started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000;
+                    std::array::from_fn(|index| cells.get(index).copied().unwrap_or(Some(Cell::U64(unix_ms))))
+                })
+                .collect();
+            table.write(&rows)?;
+        }
+        table.finish()?;
+        Ok(())
     })
 }
 
-/// The column [`write_measurement_recording_with_unix_time`] adds.
-pub const UNIX_TIME_COLUMN: &str = "unix_time_ms";
-
-/// Write a downloaded offline recording in one go.
+/// Write a downloaded offline recording in one go. The columns the meter
+/// does not store are left empty.
 pub fn write_offline_recording(
     path: &Path,
     format: RecordingFormat,
@@ -139,120 +114,14 @@ pub fn write_offline_recording(
         ),
     ]);
     write_atomically(path, |partial| {
-        let mut output = OutputFile::create(partial, format, entries)?;
-        output.write(&view.to_dataframe()?)?;
-        output.finish()
+        let mut table = TableWriter::new(File::create(partial)?, format, COLUMNS.to_vec(), entries)?;
+        for chunk in view.samples.chunks(ROW_GROUP_ROWS) {
+            let rows: Vec<_> = chunk.iter().map(OfflineViewSample::cells).collect();
+            table.write(&rows)?;
+        }
+        table.finish()?;
+        Ok(())
     })
-}
-
-pub(crate) fn rows_to_dataframe(rows: &[MeasurementRow]) -> PolarsResult<DataFrame> {
-    cells_to_dataframe(rows.iter().map(MeasurementRow::cells))
-}
-
-/// A frame with one typed column per schema column, null where a cell is
-/// empty.
-fn cells_to_dataframe(rows: impl Iterator<Item = Cells>) -> PolarsResult<DataFrame> {
-    let rows = rows.collect::<Vec<_>>();
-    let columns = COLUMNS
-        .iter()
-        .enumerate()
-        .map(|(index, column)| {
-            macro_rules! values {
-                ($variant:ident) => {
-                    rows.iter()
-                        .map(|row| match row[index] {
-                            Some(Cell::$variant(value)) => Some(value),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                };
-            }
-            let name = column.name.into();
-            match column.kind {
-                ColumnKind::U32 => polars::prelude::Column::new(name, values!(U32)),
-                ColumnKind::U64 => polars::prelude::Column::new(name, values!(U64)),
-                ColumnKind::I64 => polars::prelude::Column::new(name, values!(I64)),
-                ColumnKind::F64 => polars::prelude::Column::new(name, values!(F64)),
-                ColumnKind::Bool => polars::prelude::Column::new(name, values!(Bool)),
-            }
-        })
-        .collect();
-    DataFrame::new(rows.len(), columns)
-}
-
-/// Parquet key-value metadata shared by live and offline files.
-pub(crate) fn parquet_metadata(
-    metadata: &RecordingMetadata,
-    source: &str,
-    accumulator_source: &str,
-) -> Vec<(String, String)> {
-    vec![
-        (
-            "km003c.schema_version".to_string(),
-            RECORDING_SCHEMA_VERSION.to_string(),
-        ),
-        ("km003c.source".to_string(), source.to_string()),
-        ("km003c.accumulator_source".to_string(), accumulator_source.to_string()),
-        ("km003c.model".to_string(), metadata.model.clone()),
-        ("km003c.firmware".to_string(), metadata.firmware.clone()),
-        ("km003c.serial".to_string(), metadata.serial.clone()),
-    ]
-}
-
-/// A Parquet or CSV file written batch by batch.
-pub(crate) enum OutputFile {
-    Parquet(Box<polars::io::parquet::write::BatchedWriter<File>>),
-    Csv(polars::io::csv::write::BatchedWriter<File>),
-}
-
-impl OutputFile {
-    pub(crate) fn create(
-        path: &Path,
-        format: RecordingFormat,
-        parquet_metadata: Vec<(String, String)>,
-    ) -> Result<Self, RecordingError> {
-        Self::create_with_schema(path, format, parquet_metadata, &recording_schema())
-    }
-
-    /// A file of `schema`'s columns rather than the recording schema's.
-    pub(crate) fn create_with_schema(
-        path: &Path,
-        format: RecordingFormat,
-        parquet_metadata: Vec<(String, String)>,
-        schema: &Schema,
-    ) -> Result<Self, RecordingError> {
-        // No BufWriter: the writers buffer internally, and a BufWriter's last
-        // flush would happen on drop, where an error is lost while the file
-        // is then synced and renamed as complete.
-        let file = File::create(path)?;
-        Ok(match format {
-            RecordingFormat::Parquet => Self::Parquet(Box::new(
-                ParquetWriter::new(file)
-                    .with_key_value_metadata(Some(KeyValueMetadata::from_static(parquet_metadata)))
-                    .with_row_group_size(Some(ROW_GROUP_SIZE))
-                    .batched(schema)?,
-            )),
-            RecordingFormat::Csv => Self::Csv(CsvWriter::new(file).batched(schema)?),
-        })
-    }
-
-    pub(crate) fn write(&mut self, frame: &DataFrame) -> Result<(), RecordingError> {
-        match self {
-            Self::Parquet(writer) => writer.write_batch(frame)?,
-            Self::Csv(writer) => writer.write_batch(frame)?,
-        }
-        Ok(())
-    }
-
-    pub(crate) fn finish(self) -> Result<(), RecordingError> {
-        match self {
-            Self::Parquet(writer) => {
-                writer.finish()?;
-            }
-            Self::Csv(mut writer) => writer.finish()?,
-        }
-        Ok(())
-    }
 }
 
 /// Write through a unique temporary file in the destination directory, then
@@ -362,55 +231,50 @@ mod tests {
 
     #[test]
     fn the_schema_has_the_documented_columns() {
-        let schema = recording_schema();
-        assert_eq!(schema.len(), 22);
-        assert_eq!(schema.get_at_index(0).unwrap().0.as_str(), "elapsed_us");
-        assert_eq!(schema.get_at_index(21).unwrap().0.as_str(), "dm_uv");
+        assert_eq!(COLUMNS.len(), 22);
+        assert_eq!(COLUMNS[0].name, "elapsed_us");
+        assert_eq!(COLUMNS[21].name, "dm_uv");
     }
 
     #[test]
     fn measurements_keep_their_own_timeline() {
-        let frame = measurements_to_dataframe(&[test_sample(1_000, 0, 0)]).unwrap();
+        let path = test_path("parquet");
+        let metadata = RecordingMetadata::new("KM003C", "2.0.7", "");
+        write_measurement_recording(
+            &path,
+            RecordingFormat::Parquet,
+            &metadata,
+            "capture",
+            &[test_sample(1_000, 0, 0)],
+        )
+        .unwrap();
+        let file = read_recording(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
 
-        assert_eq!(frame.shape(), (1, 22));
-        assert_eq!(frame.column("elapsed_us").unwrap().u64().unwrap().get(0), Some(1_000));
-        assert_eq!(frame.column("sample_index").unwrap().u64().unwrap().get(0), Some(100));
-        assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(5_000_000));
-    }
-
-    #[test]
-    fn offline_frames_mark_unavailable_channels_null() {
-        let frame = captured_test_view().to_dataframe().unwrap();
-
-        assert_eq!(frame.shape(), (3, 22));
-        assert_eq!(frame.column("device_time_ms").unwrap().null_count(), 3);
-        assert_eq!(frame.column("cc1_uv").unwrap().null_count(), 3);
-        assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(4_999_553));
-        assert_eq!(
-            frame.column("energy_throughput_uwh").unwrap().f64().unwrap().get(2),
-            Some(5_747_232.0)
-        );
+        assert_eq!(file.columns.len(), 1);
+        assert_eq!(file.columns.elapsed_us, [1_000]);
+        assert_eq!(file.columns.sample_index, [100]);
+        assert_eq!(file.columns.vbus_uv, [5_000_000]);
+        assert!(file.metadata.contains(&("km003c.source".into(), "capture".into())));
     }
 
     #[test]
     fn offline_exports_read_back_in_both_formats() {
         let view = captured_test_view();
-        let metadata = RecordingMetadata::new("KM003C", "1.9.9", "test");
-
+        let metadata = RecordingMetadata::new("KM003C", "1.9.9", "");
         for format in RecordingFormat::ALL {
             let path = test_path(format.extension());
-            std::fs::write(&path, b"previous recording").unwrap();
             write_offline_recording(&path, format, &metadata, &view).unwrap();
-            let frame = read_recording(&path).unwrap();
+            let file = read_recording(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
 
-            assert_eq!(frame.shape(), (3, 22));
-            assert_eq!(frame.column("device_time_ms").unwrap().null_count(), 3);
-            assert_eq!(
-                frame.column("charge_uah").unwrap().f64().unwrap().get(2),
-                Some(-810_335.0)
-            );
-            assert_eq!(frame.schema().as_ref(), &recording_schema());
-            std::fs::remove_file(path).unwrap();
+            assert_eq!(file.columns.len(), 3, "{format:?}");
+            // The columns the meter does not store stay empty, not zero.
+            assert_eq!(file.columns.device_time_ms, None);
+            assert_eq!(file.columns.cc1_uv, None);
+            assert_eq!(file.columns.vbus_uv[0], 4_999_553);
+            assert_eq!(file.columns.energy_throughput_uwh[2], 5_747_232.0);
+            assert_eq!(file.columns, crate::recording::MeasurementColumns::from_offline(&view));
         }
     }
 
@@ -433,28 +297,19 @@ mod tests {
                 1_796_837_130_474,
             )
             .unwrap();
-            let frame = match format {
-                RecordingFormat::Parquet => read_recording(&path).unwrap(),
-                RecordingFormat::Csv => CsvReadOptions::default()
-                    .with_has_header(true)
-                    .try_into_reader_with_file_path(Some(path.clone()))
-                    .unwrap()
-                    .finish()
-                    .unwrap(),
-            };
-            assert_eq!(frame.shape(), (3, 23));
+            if format == RecordingFormat::Csv {
+                let header = std::fs::read_to_string(&path).unwrap();
+                let names: Vec<_> = header.lines().next().unwrap().split(',').collect();
+                assert_eq!(names.len(), 23);
+                assert_eq!(names[..22], COLUMNS.map(|column| column.name)[..]);
+            }
+            let file = read_recording(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            assert_eq!(file.columns.len(), 3);
             assert_eq!(
-                frame.get_column_names()[..22],
-                recording_schema().iter_names().collect::<Vec<_>>()[..]
+                file.unix_time_ms.unwrap(),
+                [1_796_837_130_474, 1_796_837_130_494, 1_796_837_132_974]
             );
-            let unix = frame
-                .column(UNIX_TIME_COLUMN)
-                .unwrap()
-                .cast(&polars::prelude::DataType::UInt64)
-                .unwrap();
-            let unix: Vec<_> = unix.u64().unwrap().into_no_null_iter().collect();
-            assert_eq!(unix, [1_796_837_130_474, 1_796_837_130_494, 1_796_837_132_974]);
-            std::fs::remove_file(path).unwrap();
         }
     }
 

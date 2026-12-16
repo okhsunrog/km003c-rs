@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `MeasurementColumns`: measurements as a vector per column, named and
+  typed as the recording columns, from `from_samples`, `from_offline` or a
+  file; the columns a recording stored on the meter lacks are `None`.
+  `into_named` gives each as `ColumnValues`, which a data frame library
+  takes in a few lines (the crate's README shows polars).
+  `read_recording_bytes` reads a Parquet or CSV recording from memory, also
+  in the browser, as a `RecordingFile`: the columns, `unix_time_ms` when
+  the file has it, and the Parquet metadata.
+
 - `record` rides out USB trouble. At the start it tries again every second
   for up to `--connect-timeout` (30 s) while the meter cannot be reached,
   as while it is being plugged in, saying so once. When the meter goes
@@ -366,6 +375,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   limit of about 4 million rows.
 
 ### Changed
+
+- Parquet and CSV are written by one encoder on every platform, the
+  `parquet` crate the browser already used, in place of polars: the
+  `tables` feature replaces `polars` (and `browser` includes it), and
+  `read_recording` returns a `RecordingFile` rather than a `DataFrame`. The
+  files keep their columns, types and metadata keys, and files polars wrote
+  read back. Parquet is zstd at level 3 on the desktop and Android, as
+  before, and Snappy in the browser, where zstd would need a C compiler for
+  wasm; without dictionary encoding, a recording comes out within about 5 %
+  of the size polars wrote. Exports go through in chunks of 8192 rows
+  rather than as one table in memory. Without polars the CLI's release
+  binary went from 46 to 17 MB and builds from clean in 155 s instead of
+  206, and the library with tables has 118 dependencies instead of 201.
 
 - `inspect --from` and `--to` no longer imply `--pd`: they select an
   interval for everything `inspect` shows, the PD messages listed with
@@ -832,6 +854,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the archive, which is why 0.4.0 reached PyPI as wheels only.
 
 ### Removed
+
+- The `polars` feature and what it brought: `measurements_to_dataframe`,
+  `OfflineRecordingView::to_dataframe`, `recording_schema`, the
+  `km003c_lib::polars` re-export and `RecordingError::Polars`. Use
+  `MeasurementColumns` instead, which ties the crate to no data frame
+  library or its version.
 
 - `km003c-egui`. The Slint app (`km003c-slint`) replaces it on the desktop,
   in the browser and on Android, with the same library underneath, and

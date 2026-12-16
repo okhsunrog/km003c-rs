@@ -2,13 +2,10 @@
 //! and the row's fixed-size journal encoding.
 
 // Without a table writer only the row type is used, as by `watch --json`.
-#![cfg_attr(
-    not(any(feature = "polars", all(feature = "browser", any(target_arch = "wasm32", test)))),
-    allow(dead_code)
-)]
+#![cfg_attr(not(feature = "tables"), allow(dead_code))]
 
 use crate::measurement::MeasurementSample;
-use crate::offline_view::OfflineViewSample;
+use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
 
 /// Where a recording starts on the accumulator's timeline and totals.
 ///
@@ -69,7 +66,7 @@ macro_rules! recording_schema {
 
         /// Journal record size: the columns in order, little-endian, with a
         /// `bool` as one byte.
-        #[cfg(feature = "polars")]
+        #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
         pub(crate) const ROW_SIZE: usize = 0 $(+ <$ty as ColumnValue>::SIZE)*;
 
         impl MeasurementRow {
@@ -77,12 +74,12 @@ macro_rules! recording_schema {
                 [$(Some(self.$field.into_cell())),*]
             }
 
-            #[cfg(feature = "polars")]
+            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
             pub(crate) fn encode(&self, out: &mut Vec<u8>) {
                 $(self.$field.write_le(out);)*
             }
 
-            #[cfg(feature = "polars")]
+            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
             // The last field's split leaves an empty rest that is not read.
             #[allow(unused_assignments)]
             pub(crate) fn decode(record: &[u8; ROW_SIZE]) -> Self {
@@ -103,6 +100,130 @@ macro_rules! recording_schema {
             pub(crate) fn cells(&self) -> Cells {
                 [$(recording_schema!(@cell self, $field $(, $offline)?)),*]
             }
+        }
+
+        /// Measurements by column, named and typed as the columns of Parquet
+        /// and CSV recordings. The columns a recording stored on the meter
+        /// lacks (its device time, sample quality, CC and D+/D−) are
+        /// `Option`s: whole for measurements from a stream or a capture,
+        /// `None` for such a recording.
+        ///
+        /// Plain vectors, for computing on directly or handing to a data
+        /// frame library, as with polars:
+        ///
+        /// ```ignore
+        /// use km003c_lib::recording::{ColumnValues, MeasurementColumns};
+        /// use polars::prelude::*;
+        ///
+        /// fn to_dataframe(columns: MeasurementColumns) -> PolarsResult<DataFrame> {
+        ///     let columns: Vec<Column> = columns
+        ///         .into_named()
+        ///         .map(|(name, values)| match values {
+        ///             ColumnValues::U32(v) => Column::new(name.into(), v),
+        ///             ColumnValues::U64(v) => Column::new(name.into(), v),
+        ///             ColumnValues::I64(v) => Column::new(name.into(), v),
+        ///             ColumnValues::F64(v) => Column::new(name.into(), v),
+        ///             ColumnValues::Bool(v) => Column::new(name.into(), v),
+        ///         })
+        ///         .collect();
+        ///     DataFrame::new_infer_height(columns)
+        /// }
+        /// ```
+        #[derive(Debug, Clone, PartialEq)]
+        #[allow(missing_docs)]
+        pub struct MeasurementColumns {
+            $(pub $field: recording_schema!(@column $ty $(, $offline)?),)*
+        }
+
+        impl Default for MeasurementColumns {
+            /// No rows, with every column present.
+            fn default() -> Self {
+                Self {
+                    $($field: recording_schema!(@empty $($offline)?),)*
+                }
+            }
+        }
+
+        impl MeasurementColumns {
+            /// Rows as columns.
+            pub fn from_rows(rows: impl IntoIterator<Item = MeasurementRow>) -> Self {
+                let mut columns = Self::default();
+                for row in rows {
+                    $(recording_schema!(@push columns.$field, row.$field $(, $offline)?);)*
+                }
+                columns
+            }
+
+            /// A recording stored on the meter, by column; the columns it
+            /// does not store are `None`.
+            pub fn from_offline(view: &OfflineRecordingView) -> Self {
+                Self {
+                    $($field: recording_schema!(@offline_column view, $field $(, $offline)?),)*
+                }
+            }
+
+            /// The columns present, in file order, by their names in the
+            /// schema.
+            pub fn into_named(self) -> impl Iterator<Item = (&'static str, ColumnValues)> {
+                let mut named = Vec::with_capacity(COLUMN_COUNT);
+                $(
+                    if let Some(values) = recording_schema!(@present self.$field $(, $offline)?) {
+                        named.push((stringify!($field), ColumnValue::into_values(values)));
+                    }
+                )*
+                named.into_iter()
+            }
+
+            /// Columns by name, as a file reader found them; `None` for a
+            /// column the file does not have or leaves empty.
+            pub(crate) fn from_named(
+                mut take: impl FnMut(&'static str) -> Option<ColumnValues>,
+            ) -> Result<Self, String> {
+                let columns = Self {
+                    $($field: recording_schema!(@take take, $field, $ty $(, $offline)?),)*
+                };
+                let rows = columns.len();
+                let mut lengths = Vec::new();
+                $(lengths.push((stringify!($field), recording_schema!(@length columns.$field $(, $offline)?)));)*
+                match lengths.into_iter().find(|(_, length)| length.is_some_and(|length| length != rows)) {
+                    Some((name, _)) => Err(format!("column {name} is not as long as elapsed_us")),
+                    None => Ok(columns),
+                }
+            }
+        }
+    };
+    (@column $ty:ty, offline) => { Vec<$ty> };
+    (@column $ty:ty) => { Option<Vec<$ty>> };
+    (@empty offline) => { Vec::new() };
+    (@empty) => { Some(Vec::new()) };
+    (@push $column:expr, $value:expr, offline) => { $column.push($value) };
+    (@push $column:expr, $value:expr) => {
+        if let Some(column) = $column.as_mut() {
+            column.push($value);
+        }
+    };
+    (@offline_column $view:ident, $field:ident, offline) => {
+        $view.samples.iter().map(|sample| sample.$field).collect()
+    };
+    (@offline_column $view:ident, $field:ident) => { None };
+    (@present $column:expr, offline) => { Some($column) };
+    (@present $column:expr) => { $column };
+    (@length $column:expr, offline) => { Some($column.len()) };
+    (@length $column:expr) => { $column.as_ref().map(Vec::len) };
+    (@take $take:ident, $field:ident, $ty:ty, offline) => {
+        $take(stringify!($field))
+            .ok_or(concat!("column ", stringify!($field), " is missing or empty"))?
+            .into_vec::<$ty>()
+            .ok_or(concat!("column ", stringify!($field), " has the wrong type"))?
+    };
+    (@take $take:ident, $field:ident, $ty:ty) => {
+        match $take(stringify!($field)) {
+            Some(values) => Some(
+                values
+                    .into_vec::<$ty>()
+                    .ok_or(concat!("column ", stringify!($field), " has the wrong type"))?,
+            ),
+            None => None,
         }
     };
     (@offline offline) => { true };
@@ -181,16 +302,61 @@ impl std::fmt::Display for Cell {
 /// A row as cells in column order; `None` where a value is unavailable.
 pub(crate) type Cells = [Option<Cell>; COLUMN_COUNT];
 
+/// The values of one column, typed as the recording schema types it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColumnValues {
+    U32(Vec<u32>),
+    U64(Vec<u64>),
+    I64(Vec<i64>),
+    F64(Vec<f64>),
+    Bool(Vec<bool>),
+}
+
+impl ColumnValues {
+    /// No values yet, of `kind`.
+    pub(crate) const fn new(kind: ColumnKind) -> Self {
+        match kind {
+            ColumnKind::U32 => Self::U32(Vec::new()),
+            ColumnKind::U64 => Self::U64(Vec::new()),
+            ColumnKind::I64 => Self::I64(Vec::new()),
+            ColumnKind::F64 => Self::F64(Vec::new()),
+            ColumnKind::Bool => Self::Bool(Vec::new()),
+        }
+    }
+
+    pub fn len(&self) -> usize {
+        match self {
+            Self::U32(values) => values.len(),
+            Self::U64(values) => values.len(),
+            Self::I64(values) => values.len(),
+            Self::F64(values) => values.len(),
+            Self::Bool(values) => values.len(),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The values as a vector of `T`, if they are of that type.
+    #[allow(private_bounds)]
+    pub fn into_vec<T: ColumnValue>(self) -> Option<Vec<T>> {
+        T::from_values(self)
+    }
+}
+
 /// A Rust type a column holds.
 pub(crate) trait ColumnValue: Copy {
     const KIND: ColumnKind;
+    fn into_values(values: Vec<Self>) -> ColumnValues;
+    fn from_values(values: ColumnValues) -> Option<Vec<Self>>;
     /// Bytes in a journal record.
-    #[cfg(feature = "polars")]
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     const SIZE: usize;
     fn into_cell(self) -> Cell;
-    #[cfg(feature = "polars")]
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     fn write_le(self, out: &mut Vec<u8>);
-    #[cfg(feature = "polars")]
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     fn read_le(bytes: &[u8]) -> Self;
 }
 
@@ -198,16 +364,25 @@ macro_rules! numeric_column {
     ($($ty:ty => $kind:ident),*) => {$(
         impl ColumnValue for $ty {
             const KIND: ColumnKind = ColumnKind::$kind;
-            #[cfg(feature = "polars")]
+            fn into_values(values: Vec<Self>) -> ColumnValues {
+                ColumnValues::$kind(values)
+            }
+            fn from_values(values: ColumnValues) -> Option<Vec<Self>> {
+                match values {
+                    ColumnValues::$kind(values) => Some(values),
+                    _ => None,
+                }
+            }
+            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
             const SIZE: usize = size_of::<$ty>();
             fn into_cell(self) -> Cell {
                 Cell::$kind(self)
             }
-            #[cfg(feature = "polars")]
+            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
             fn write_le(self, out: &mut Vec<u8>) {
                 out.extend_from_slice(&self.to_le_bytes());
             }
-            #[cfg(feature = "polars")]
+            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
             fn read_le(bytes: &[u8]) -> Self {
                 Self::from_le_bytes(bytes.try_into().expect("a field of SIZE bytes"))
             }
@@ -219,18 +394,44 @@ numeric_column!(u32 => U32, u64 => U64, i64 => I64, f64 => F64);
 
 impl ColumnValue for bool {
     const KIND: ColumnKind = ColumnKind::Bool;
-    #[cfg(feature = "polars")]
+    fn into_values(values: Vec<Self>) -> ColumnValues {
+        ColumnValues::Bool(values)
+    }
+    fn from_values(values: ColumnValues) -> Option<Vec<Self>> {
+        match values {
+            ColumnValues::Bool(values) => Some(values),
+            _ => None,
+        }
+    }
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     const SIZE: usize = 1;
     fn into_cell(self) -> Cell {
         Cell::Bool(self)
     }
-    #[cfg(feature = "polars")]
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     fn write_le(self, out: &mut Vec<u8>) {
         out.push(u8::from(self));
     }
-    #[cfg(feature = "polars")]
+    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
     fn read_le(bytes: &[u8]) -> Self {
         bytes[0] != 0
+    }
+}
+
+impl MeasurementColumns {
+    /// Measurements by column, on their own timeline: times and totals are
+    /// the accumulator's, not relative to the first sample.
+    pub fn from_samples(samples: &[MeasurementSample]) -> Self {
+        Self::from_rows(samples.iter().map(|&sample| MeasurementRow::new(sample)))
+    }
+
+    /// Rows, the same in every column.
+    pub fn len(&self) -> usize {
+        self.elapsed_us.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.elapsed_us.is_empty()
     }
 }
 
@@ -274,7 +475,7 @@ impl MeasurementRow {
     }
 }
 
-#[cfg(all(test, feature = "polars"))]
+#[cfg(all(test, feature = "tables", not(target_arch = "wasm32")))]
 pub(crate) fn test_sample(elapsed_us: u64, missing: u64, interpolated_us: u64) -> MeasurementSample {
     MeasurementSample {
         elapsed_us,
@@ -302,7 +503,7 @@ pub(crate) fn test_sample(elapsed_us: u64, missing: u64, interpolated_us: u64) -
     }
 }
 
-#[cfg(all(test, feature = "polars"))]
+#[cfg(all(test, feature = "tables", not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
 

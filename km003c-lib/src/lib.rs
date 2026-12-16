@@ -81,19 +81,21 @@ pub use pd_trace::{
     PdProtocolTraceEventKind, PdTrace, PdTraceCategory, PdTraceEntry, PdTraceProtocolEvent, PdTraceStateEvent,
     PdTypeCState,
 };
-#[cfg(feature = "polars")]
-pub use polars;
 #[cfg(feature = "preferences")]
 pub use preferences::{AppearanceTheme, PlotScaleMode, Preferences, PreferencesError};
-pub use recording::{MeasurementRow, RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata, RecordingSummary};
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub use recording::{OfflineExport, OfflineExportEvent, Recorder, RecordingError, RecordingEvent};
-#[cfg(feature = "polars")]
 pub use recording::{
-    OfflineExport, OfflineExportEvent, Recorder, RecordingError, RecordingEvent, RecoveryOutcome,
-    measurements_to_dataframe, read_recording, recording_schema, recover_interrupted, write_measurement_recording,
+    ColumnValues, MeasurementColumns, MeasurementRow, RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata,
+    RecordingSummary,
+};
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+pub use recording::{OfflineExport, Recorder};
+#[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
+pub use recording::{
+    OfflineExport, Recorder, RecoveryOutcome, read_recording, recover_interrupted, write_measurement_recording,
     write_measurement_recording_with_unix_time, write_offline_recording,
 };
+#[cfg(feature = "tables")]
+pub use recording::{OfflineExportEvent, RecordingError, RecordingEvent, RecordingFile, read_recording_bytes};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
     DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations, Settings,

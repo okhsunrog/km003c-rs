@@ -396,7 +396,8 @@ What it covers:
 - The firmware's Type-C and protocol-engine trace.
 - The meter's settings, read and written; device information; memory reads.
 - The recordings stored on the meter, and live recording and export to
-  Parquet/CSV with crash recovery (`polars` feature).
+  Parquet/CSV with crash recovery, read back as plain columns (`tables`
+  feature).
 - `.km003c` captures (`capture` feature).
 - `Session`, the long-running connection the app is built on: streaming,
   reconnection, offline downloads and settings between polls, and a USB

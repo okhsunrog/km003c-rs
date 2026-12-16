@@ -34,12 +34,36 @@ Firmware Type-C and protocol-engine traces are available separately as a typed
 Unknown codes remain available losslessly for firmware variants that have not
 yet been reverse engineered.
 
-The optional `polars` feature records live measurements to Parquet or CSV on a
+The optional `tables` feature records live measurements to Parquet or CSV on a
 background thread through a crash-safe journal (`Recorder`,
-`recover_interrupted`), exports downloaded offline logs, and converts
-measurements and offline logs to polars `DataFrame`s. `read_recording` reads a
-file back with the recording schema's types. Use the re-exported
-`km003c_lib::polars`, whose version is part of this feature's API. The
+`recover_interrupted`), and exports captures and downloaded offline logs. It
+has one encoder on every platform, the `parquet` crate, with zstd on the
+desktop and Android and Snappy in the browser. `read_recording` reads a file
+back, ours or one polars wrote before 0.5, as `MeasurementColumns`: a vector
+per column, with the columns a stored recording lacks as `None`. They need
+no data frame library, and turn into one in a few lines:
+
+```rust,ignore
+use km003c_lib::{ColumnValues, read_recording};
+use polars::prelude::*;
+
+let columns = read_recording("run.parquet".as_ref())?.columns;
+let frame = DataFrame::new_infer_height(
+    columns
+        .into_named()
+        .map(|(name, values)| match values {
+            ColumnValues::U32(v) => Column::new(name.into(), v),
+            ColumnValues::U64(v) => Column::new(name.into(), v),
+            ColumnValues::I64(v) => Column::new(name.into(), v),
+            ColumnValues::F64(v) => Column::new(name.into(), v),
+            ColumnValues::Bool(v) => Column::new(name.into(), v),
+        })
+        .collect(),
+)?;
+```
+
+`MeasurementColumns::from_samples` gives the same columns for measurements
+in memory, such as `Capture::measurements()`, without a file. The
 `preferences` feature adds the settings the GUIs share, saved as JSON.
 
 ```rust,no_run

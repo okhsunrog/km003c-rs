@@ -426,19 +426,14 @@ mod tests {
             let path =
                 std::env::temp_dir().join(format!("km003c-export-{}.{}", std::process::id(), format.extension()));
             write_log(&path, format, &device, captured_log()).unwrap();
-            let frame = read_recording(&path).unwrap();
-            assert_eq!(frame.shape(), (1, 22));
-            assert_eq!(frame.column("vbus_uv").unwrap().i64().unwrap().get(0), Some(4_999_553));
-            assert_eq!(frame.column("ibus_ua").unwrap().i64().unwrap().get(0), Some(-1_904_607));
-            assert_eq!(
-                frame.column("charge_uah").unwrap().f64().unwrap().get(0),
-                Some(-5_290.0)
-            );
-            assert_eq!(
-                frame.column("energy_uwh").unwrap().f64().unwrap().get(0),
-                Some(-26_439.0)
-            );
-            assert_eq!(frame.column("cc1_uv").unwrap().null_count(), 1);
+            let columns = read_recording(&path).unwrap().columns;
+            assert_eq!(columns.len(), 1);
+            assert_eq!(columns.vbus_uv, [4_999_553]);
+            assert_eq!(columns.ibus_ua, [-1_904_607]);
+            assert_eq!(columns.charge_uah, [-5_290.0]);
+            assert_eq!(columns.energy_uwh, [-26_439.0]);
+            // The meter stores no CC voltages; the column stays empty.
+            assert_eq!(columns.cc1_uv, None);
             std::fs::remove_file(path).unwrap();
         }
     }

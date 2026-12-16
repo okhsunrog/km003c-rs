@@ -30,9 +30,12 @@ pub enum RecordingError {
     Browser(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    #[cfg(feature = "polars")]
     #[error(transparent)]
-    Polars(#[from] polars::prelude::PolarsError),
+    Parquet(#[from] parquet::errors::ParquetError),
+    /// A file read as a recording is not one: a column has the wrong type,
+    /// is missing or is only partly filled.
+    #[error("not a recording: {0}")]
+    InvalidRecording(String),
 }
 
 /// What a [`Recorder`](super::Recorder) reports when it ends.

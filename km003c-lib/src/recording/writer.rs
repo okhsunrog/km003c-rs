@@ -8,14 +8,15 @@ use std::thread::{self, JoinHandle};
 
 use tracing::warn;
 
-use super::export::{OutputFile, parquet_metadata, rows_to_dataframe, write_atomically};
+use super::export::write_atomically;
 use super::journal::{self, JournalHeader, JournalReader, JournalWriter};
-use super::row::{MeasurementRow, RecordingOrigin};
+use super::row::{COLUMNS, MeasurementRow, RecordingOrigin};
+use super::table::{ROW_GROUP_ROWS, TableWriter, parquet_metadata};
 use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::measurement::MeasurementSample;
 
 /// Rows per Parquet row group and per conversion step.
-const CHUNK_ROWS: usize = 8_192;
+const CHUNK_ROWS: usize = ROW_GROUP_ROWS;
 /// Batches the UI may queue before the writer counts as behind.
 const CHANNEL_CAPACITY: usize = 32;
 
@@ -249,9 +250,10 @@ fn convert(mut reader: JournalReader) -> Result<RecordingSummary, RecordingError
     let header = reader.header().clone();
     let mut summary = RecordingSummary::new(header.path.clone());
     write_atomically(&header.path, |partial| {
-        let mut output = OutputFile::create(
-            partial,
+        let mut table = TableWriter::new(
+            File::create(partial)?,
             header.format,
+            COLUMNS.to_vec(),
             parquet_metadata(&header.metadata, "live", "host_trapezoidal"),
         )?;
         loop {
@@ -260,9 +262,11 @@ fn convert(mut reader: JournalReader) -> Result<RecordingSummary, RecordingError
                 break;
             };
             update_summary(&mut summary, last);
-            output.write(&rows_to_dataframe(&rows)?)?;
+            let cells: Vec<_> = rows.iter().map(MeasurementRow::cells).collect();
+            table.write(&cells)?;
         }
-        output.finish()
+        table.finish()?;
+        Ok(())
     })?;
     Ok(summary)
 }
@@ -321,12 +325,12 @@ mod tests {
             let RecordingEvent::Finished(summary) = wait_for(&mut recorder) else {
                 panic!("the capture did not finish");
             };
-            let frame = read_recording(&path).unwrap();
+            let columns = read_recording(&path).unwrap().columns;
 
             assert_eq!(summary.rows, 2);
             assert_eq!(summary.missing_samples, 1);
-            assert_eq!(frame.shape(), (2, 22));
-            assert_eq!(frame.column("elapsed_us").unwrap().u64().unwrap().get(1), Some(40_000));
+            assert_eq!(columns.len(), 2);
+            assert_eq!(columns.elapsed_us[1], 40_000);
             assert_eq!(std::fs::read_dir(&journals).unwrap().count(), 0, "journal left behind");
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -358,7 +362,7 @@ mod tests {
         let summary = outcomes[0].result.as_ref().unwrap();
         assert_eq!(summary.rows, 3);
         assert_eq!(summary.path, path);
-        assert_eq!(read_recording(&path).unwrap().shape(), (3, 22));
+        assert_eq!(read_recording(&path).unwrap().columns.len(), 3);
         assert!(recover_interrupted(&journals).unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -389,7 +393,6 @@ mod tests {
     fn records_live_adcqueue_to_parquet() {
         use crate::packet::{Attribute, AttributeSet};
         use crate::{DeviceConfig, KM003C, MeasurementAccumulator, SampleRate};
-        use polars::prelude::ChunkAgg;
 
         tokio::runtime::Runtime::new().unwrap().block_on(async {
             let mut device = KM003C::new(DeviceConfig::vendor()).await.unwrap();
@@ -438,41 +441,32 @@ mod tests {
             let RecordingEvent::Finished(summary) = wait_for(&mut recorder) else {
                 panic!("the recording failed");
             };
-            let frame = read_recording(&path).unwrap();
+            let columns = read_recording(&path).unwrap().columns;
             assert_eq!(summary.rows, recorded);
-            assert_eq!(frame.shape(), (recorded as usize, 22));
-            assert!(frame.column("vbus_uv").unwrap().i64().unwrap().min().unwrap() > 0);
-            assert_eq!(
-                frame.column("sample_rate_hz").unwrap().u32().unwrap().min(),
-                Some(1_000)
-            );
-            for column in ["vbus_uv", "ibus_ua", "power_uw", "cc1_uv", "cc2_uv", "dp_uv", "dm_uv"] {
-                assert_eq!(frame.column(column).unwrap().null_count(), 0, "{column} contains nulls");
+            assert_eq!(columns.len(), recorded as usize);
+            assert!(columns.vbus_uv.iter().min().unwrap() > &0);
+            assert_eq!(columns.sample_rate_hz.as_ref().unwrap().iter().min(), Some(&1_000));
+            // Every channel of a live recording is whole.
+            for (column, present) in [
+                ("cc1_uv", columns.cc1_uv.is_some()),
+                ("cc2_uv", columns.cc2_uv.is_some()),
+                ("dp_uv", columns.dp_uv.is_some()),
+                ("dm_uv", columns.dm_uv.is_some()),
+            ] {
+                assert!(present, "{column} is empty");
             }
 
             // Charge and energy are trapezoidal integrals over the device clock.
-            let elapsed = frame.column("elapsed_us").unwrap().u64().unwrap();
-            let current = frame.column("ibus_ua").unwrap().i64().unwrap();
-            let power = frame.column("power_uw").unwrap().i64().unwrap();
+            let (elapsed, current, power) = (&columns.elapsed_us, &columns.ibus_ua, &columns.power_uw);
             let (mut charge_uah, mut energy_uwh) = (0.0, 0.0);
-            for index in 1..frame.height() {
-                let delta_us = (elapsed.get(index).unwrap() - elapsed.get(index - 1).unwrap()) as f64;
-                charge_uah +=
-                    (current.get(index - 1).unwrap() + current.get(index).unwrap()) as f64 * delta_us / 7_200_000_000.0;
-                energy_uwh +=
-                    (power.get(index - 1).unwrap() + power.get(index).unwrap()) as f64 * delta_us / 7_200_000_000.0;
+            for index in 1..columns.len() {
+                let delta_us = (elapsed[index] - elapsed[index - 1]) as f64;
+                charge_uah += (current[index - 1] + current[index]) as f64 * delta_us / 7_200_000_000.0;
+                energy_uwh += (power[index - 1] + power[index]) as f64 * delta_us / 7_200_000_000.0;
             }
-            let last = |column: &str| {
-                frame
-                    .column(column)
-                    .unwrap()
-                    .f64()
-                    .unwrap()
-                    .get(frame.height() - 1)
-                    .unwrap()
-            };
-            assert!((last("charge_uah") - charge_uah).abs() < 1e-9);
-            assert!((last("energy_uwh") - energy_uwh).abs() < 1e-9);
+            let last = |column: &[f64]| *column.last().unwrap();
+            assert!((last(&columns.charge_uah) - charge_uah).abs() < 1e-9);
+            assert!((last(&columns.energy_uwh) - energy_uwh).abs() < 1e-9);
             println!(
                 "recorded={} missing={} discarded={} completeness={:.6}%",
                 summary.rows,
