@@ -10,8 +10,8 @@ use tracing::warn;
 
 use super::export::write_atomically;
 use super::journal::{self, JournalHeader, JournalReader, JournalWriter};
-use super::row::{COLUMNS, MeasurementRow, RecordingOrigin};
-use super::table::{ROW_GROUP_ROWS, TableWriter, parquet_metadata};
+use super::row::{MeasurementRow, RecordingOrigin};
+use super::table::{ROW_GROUP_ROWS, TableWriter, measurement_columns, parquet_metadata};
 use super::{RecordingError, RecordingEvent, RecordingFormat, RecordingMetadata, RecordingSummary};
 use crate::measurement::MeasurementSample;
 
@@ -253,7 +253,7 @@ fn convert(mut reader: JournalReader) -> Result<RecordingSummary, RecordingError
         let mut table = TableWriter::new(
             File::create(partial)?,
             header.format,
-            COLUMNS.to_vec(),
+            measurement_columns(),
             parquet_metadata(&header.metadata, "live", "host_trapezoidal"),
         )?;
         loop {

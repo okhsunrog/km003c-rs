@@ -1,9 +1,9 @@
 //! Cooperative single-thread browser export through the shared table
 //! encoder: a chunk at a time, yielding to the page between them.
+use super::row::Cells;
 #[cfg(target_arch = "wasm32")]
 use super::row::MeasurementRow;
-use super::row::{COLUMNS, Cells};
-use super::table::{ROW_GROUP_ROWS, TableWriter, parquet_metadata};
+use super::table::{ROW_GROUP_ROWS, TableWriter, measurement_columns, parquet_metadata};
 use super::{RecordingFormat, RecordingMetadata};
 #[cfg(target_arch = "wasm32")]
 use crate::offline_view::OfflineRecordingView;
@@ -71,7 +71,7 @@ async fn encode(
     len: usize,
     row: impl Fn(usize) -> Cells,
 ) -> Result<Vec<u8>, String> {
-    let mut table = TableWriter::new(Vec::new(), format, COLUMNS.to_vec(), metadata).map_err(|e| e.to_string())?;
+    let mut table = TableWriter::new(Vec::new(), format, measurement_columns(), metadata).map_err(|e| e.to_string())?;
     for start in (0..len).step_by(ROW_GROUP_ROWS) {
         let rows: Vec<_> = (start..(start + ROW_GROUP_ROWS).min(len)).map(&row).collect();
         table.write(&rows).map_err(|e| e.to_string())?;

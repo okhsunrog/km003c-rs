@@ -129,7 +129,8 @@ km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD
 km003c inspect capture.km003c --pd            # or --json
 km003c inspect capture.km003c --time local --type Request --collapse
 km003c inspect capture.km003c --time local --from 19:22:30 --to 19:25 --every 10s
-km003c export capture.km003c -o power.parquet --unix-time
+km003c export capture.km003c -o power.parquet --unix-time  # and power.pd.parquet
+km003c export capture.km003c -o report.zip    # everything, for a bug report
 km003c recordings list                        # recordings stored on the meter
 km003c recordings download --latest --output recording.parquet
 km003c info                                   # model, firmware, serial, authentication
@@ -293,6 +294,17 @@ unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
 `charge_uah` and `energy_uwh`, positive throughput in
 `charge_throughput_uah` and `energy_throughput_uwh`. `export --unix-time`
 adds a 23rd column, `unix_time_ms`, the host's time of each sample.
+
+A capture's PD messages export beside its measurements, one row each, in
+`NAME.pd.parquet` or `NAME.pd.csv` (`--no-pd` leaves them out): their
+time on the same `elapsed_us` axis and the meter's `device_time_ms`, kind,
+SOP, sender, message type, ID and roles, label, details, raw bytes, the
+exchange they belong to, which message they answer and how much later, and
+VBUS and IBUS at that moment. `export -o run.txt` writes them as text, as
+the app copies them, and `-o run.json` as JSON with the same fields. `-o
+run.zip` puts the capture, its measurements and its PD messages as CSV,
+text and JSON, and a `manifest.json` into one file, which issue trackers
+take as an attachment.
 
 Charge and energy integrate with the trapezoidal rule over the meter's clock.
 A missing interval is kept as a linear estimate and marked by

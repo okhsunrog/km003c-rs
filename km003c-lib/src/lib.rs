@@ -8,6 +8,8 @@ pub mod device;
 pub mod device_time;
 mod embedded_keys;
 pub mod error;
+#[cfg(feature = "export")]
+pub mod export;
 pub mod firmware;
 pub mod firmware_version;
 pub mod marker;

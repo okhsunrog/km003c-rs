@@ -17,15 +17,18 @@ use parquet::basic::Compression;
 #[cfg(not(target_arch = "wasm32"))]
 use parquet::basic::ZstdLevel;
 use parquet::column::reader::{ColumnReader, ColumnReaderImpl};
-use parquet::data_type::{BoolType, DataType, DoubleType, Int32Type, Int64Type};
+use parquet::data_type::{BoolType, ByteArray, ByteArrayType, DataType, DoubleType, Int32Type, Int64Type};
 use parquet::file::metadata::KeyValue;
 use parquet::file::properties::{EnabledStatistics, WriterProperties};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 
-use super::row::{COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns};
+use super::row::{
+    COLUMN_COUNT, COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns, MeasurementRow, RecordingOrigin,
+};
 use super::{RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
+use crate::measurement::MeasurementSample;
 
 /// Rows per Parquet row group, and per step of a chunked export.
 pub(crate) const ROW_GROUP_ROWS: usize = 8_192;
@@ -48,16 +51,127 @@ fn compression() -> Result<Compression, RecordingError> {
     Ok(Compression::SNAPPY)
 }
 
+/// A column of a table file: the measurement columns, and the text ones of
+/// the PD table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TableColumn {
+    pub(crate) name: &'static str,
+    pub(crate) kind: TableKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TableKind {
+    U32,
+    U64,
+    I64,
+    F64,
+    Bool,
+    /// UTF-8 text.
+    #[cfg_attr(not(feature = "export"), allow(dead_code))]
+    Str,
+}
+
+impl From<Column> for TableColumn {
+    fn from(column: Column) -> Self {
+        Self {
+            name: column.name,
+            kind: match column.kind {
+                ColumnKind::U32 => TableKind::U32,
+                ColumnKind::U64 => TableKind::U64,
+                ColumnKind::I64 => TableKind::I64,
+                ColumnKind::F64 => TableKind::F64,
+                ColumnKind::Bool => TableKind::Bool,
+            },
+        }
+    }
+}
+
+/// One value of a table, borrowed for text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Value<'a> {
+    U32(u32),
+    U64(u64),
+    I64(i64),
+    F64(f64),
+    Bool(bool),
+    #[cfg_attr(not(feature = "export"), allow(dead_code))]
+    Str(&'a str),
+}
+
+/// A cell a table writer takes: a measurement [`Cell`] or a [`Value`].
+pub(crate) trait TableCell {
+    fn value(&self) -> Value<'_>;
+}
+
+impl TableCell for Cell {
+    fn value(&self) -> Value<'_> {
+        match *self {
+            Self::U32(value) => Value::U32(value),
+            Self::U64(value) => Value::U64(value),
+            Self::I64(value) => Value::I64(value),
+            Self::F64(value) => Value::F64(value),
+            Self::Bool(value) => Value::Bool(value),
+        }
+    }
+}
+
+impl TableCell for Value<'_> {
+    fn value(&self) -> Value<'_> {
+        *self
+    }
+}
+
+/// The measurement columns of the recording schema.
+pub(crate) fn measurement_columns() -> Vec<TableColumn> {
+    COLUMNS.iter().copied().map(TableColumn::from).collect()
+}
+
 /// The schema's columns and the Unix time column after them.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
-pub(crate) fn columns_with_unix_time() -> Vec<Column> {
-    let mut columns = COLUMNS.to_vec();
-    columns.push(Column {
+pub(crate) fn columns_with_unix_time() -> Vec<TableColumn> {
+    let mut columns = measurement_columns();
+    columns.push(TableColumn {
         name: UNIX_TIME_COLUMN,
-        kind: ColumnKind::U64,
-        offline: false,
+        kind: TableKind::U64,
     });
     columns
+}
+
+/// Write measurements on their own timeline (times and totals are the
+/// accumulator's, not relative to the first sample) as a table, with the
+/// host's Unix time of each sample after the schema's columns when
+/// `started_unix_ms` is given. `metadata` goes into a Parquet footer.
+pub(crate) fn write_measurements<W: Write + Send>(
+    out: W,
+    format: RecordingFormat,
+    metadata: Vec<(String, String)>,
+    samples: &[MeasurementSample],
+    started_unix_ms: Option<u64>,
+) -> Result<W, RecordingError> {
+    let own = |sample: MeasurementSample| {
+        MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index).cells()
+    };
+    let Some(started_unix_ms) = started_unix_ms else {
+        let mut table = TableWriter::new(out, format, measurement_columns(), metadata)?;
+        for chunk in samples.chunks(ROW_GROUP_ROWS) {
+            let rows: Vec<_> = chunk.iter().map(|&sample| own(sample)).collect();
+            table.write(&rows)?;
+        }
+        return table.finish();
+    };
+    let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
+    let mut table = TableWriter::new(out, format, columns_with_unix_time(), metadata)?;
+    for chunk in samples.chunks(ROW_GROUP_ROWS) {
+        let rows: Vec<[Option<Cell>; COLUMN_COUNT + 1]> = chunk
+            .iter()
+            .map(|&sample| {
+                let cells = own(sample);
+                let unix_ms = started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000;
+                std::array::from_fn(|index| cells.get(index).copied().unwrap_or(Some(Cell::U64(unix_ms))))
+            })
+            .collect();
+        table.write(&rows)?;
+    }
+    table.finish()
 }
 
 /// Parquet key-value metadata shared by every recording and export.
@@ -82,7 +196,7 @@ pub(crate) fn parquet_metadata(
 
 /// A Parquet or CSV table written a batch of rows at a time.
 pub(crate) struct TableWriter<W: Write + Send> {
-    columns: Vec<Column>,
+    columns: Vec<TableColumn>,
     inner: Inner<W>,
 }
 
@@ -96,7 +210,7 @@ impl<W: Write + Send> TableWriter<W> {
     pub(crate) fn new(
         out: W,
         format: RecordingFormat,
-        columns: Vec<Column>,
+        columns: Vec<TableColumn>,
         metadata: Vec<(String, String)>,
     ) -> Result<Self, RecordingError> {
         let inner = match format {
@@ -132,7 +246,7 @@ impl<W: Write + Send> TableWriter<W> {
 
     /// Write rows, each with a cell per column, `None` where a value is
     /// missing. A Parquet file gets a row group per [`ROW_GROUP_ROWS`].
-    pub(crate) fn write<R: AsRef<[Option<Cell>]>>(&mut self, rows: &[R]) -> Result<(), RecordingError> {
+    pub(crate) fn write<C: TableCell, R: AsRef<[Option<C>]>>(&mut self, rows: &[R]) -> Result<(), RecordingError> {
         for chunk in rows.chunks(ROW_GROUP_ROWS) {
             match &mut self.inner {
                 Inner::Csv(out) => write_csv(out, chunk)?,
@@ -154,15 +268,16 @@ impl<W: Write + Send> TableWriter<W> {
 
 /// The Parquet schema of `columns`, all optional. Unsigned integers are
 /// stored in the signed physical type with an unsigned annotation.
-fn parquet_schema(columns: &[Column]) -> String {
+fn parquet_schema(columns: &[TableColumn]) -> String {
     let mut schema = String::from("message km003c {\n");
     for column in columns {
         let (physical, logical) = match column.kind {
-            ColumnKind::U32 => ("INT32", " (INTEGER(32,false))"),
-            ColumnKind::U64 => ("INT64", " (INTEGER(64,false))"),
-            ColumnKind::I64 => ("INT64", ""),
-            ColumnKind::F64 => ("DOUBLE", ""),
-            ColumnKind::Bool => ("BOOLEAN", ""),
+            TableKind::U32 => ("INT32", " (INTEGER(32,false))"),
+            TableKind::U64 => ("INT64", " (INTEGER(64,false))"),
+            TableKind::I64 => ("INT64", ""),
+            TableKind::F64 => ("DOUBLE", ""),
+            TableKind::Bool => ("BOOLEAN", ""),
+            TableKind::Str => ("BYTE_ARRAY", " (UTF8)"),
         };
         schema.push_str(&format!("OPTIONAL {physical} {}{logical};\n", column.name));
     }
@@ -170,14 +285,20 @@ fn parquet_schema(columns: &[Column]) -> String {
     schema
 }
 
-fn write_csv<R: AsRef<[Option<Cell>]>>(out: &mut impl Write, rows: &[R]) -> io::Result<()> {
+fn write_csv<C: TableCell, R: AsRef<[Option<C>]>>(out: &mut impl Write, rows: &[R]) -> io::Result<()> {
     for row in rows {
         for (index, cell) in row.as_ref().iter().enumerate() {
             if index > 0 {
                 out.write_all(b",")?;
             }
-            if let Some(cell) = cell {
-                write!(out, "{cell}")?;
+            match cell.as_ref().map(TableCell::value) {
+                None => {}
+                Some(Value::U32(value)) => write!(out, "{value}")?,
+                Some(Value::U64(value)) => write!(out, "{value}")?,
+                Some(Value::I64(value)) => write!(out, "{value}")?,
+                Some(Value::F64(value)) => write!(out, "{value}")?,
+                Some(Value::Bool(value)) => write!(out, "{value}")?,
+                Some(Value::Str(text)) => write_csv_text(out, text)?,
             }
         }
         out.write_all(b"\n")?;
@@ -185,9 +306,19 @@ fn write_csv<R: AsRef<[Option<Cell>]>>(out: &mut impl Write, rows: &[R]) -> io::
     Ok(())
 }
 
-fn write_row_group<W: Write + Send, R: AsRef<[Option<Cell>]>>(
+/// Text as a CSV field: quoted, with quotes doubled, when it holds a comma,
+/// a quote or a line break (RFC 4180).
+fn write_csv_text(out: &mut impl Write, text: &str) -> io::Result<()> {
+    if text.contains([',', '"', '\n', '\r']) {
+        write!(out, "\"{}\"", text.replace('"', "\"\""))
+    } else {
+        out.write_all(text.as_bytes())
+    }
+}
+
+fn write_row_group<W: Write + Send, C: TableCell, R: AsRef<[Option<C>]>>(
     writer: &mut SerializedFileWriter<W>,
-    columns: &[Column],
+    columns: &[TableColumn],
     rows: &[R],
 ) -> Result<(), RecordingError> {
     let mut group = writer.next_row_group()?;
@@ -195,14 +326,16 @@ fn write_row_group<W: Write + Send, R: AsRef<[Option<Cell>]>>(
         let mut column = group
             .next_column()?
             .ok_or_else(|| io::Error::other("the Parquet schema has fewer columns than the table"))?;
-        let cell = |row: &R| row.as_ref().get(index).copied().flatten();
-        let levels: Vec<i16> = rows.iter().map(|row| i16::from(cell(row).is_some())).collect();
+        let levels: Vec<i16> = rows
+            .iter()
+            .map(|row| i16::from(cell_value(row, index).is_some()))
+            .collect();
         macro_rules! write_column {
             ($variant:ident, $kind:ty, $convert:expr) => {{
                 let values: Vec<_> = rows
                     .iter()
-                    .filter_map(|row| match cell(row) {
-                        Some(Cell::$variant(value)) => Some(($convert)(value)),
+                    .filter_map(|row| match cell_value(row, index) {
+                        Some(Value::$variant(value)) => Some(($convert)(value)),
                         _ => None,
                     })
                     .collect();
@@ -212,16 +345,22 @@ fn write_row_group<W: Write + Send, R: AsRef<[Option<Cell>]>>(
             }};
         }
         match spec.kind {
-            ColumnKind::U32 => write_column!(U32, Int32Type, |value: u32| value.cast_signed()),
-            ColumnKind::U64 => write_column!(U64, Int64Type, |value: u64| value.cast_signed()),
-            ColumnKind::I64 => write_column!(I64, Int64Type, std::convert::identity),
-            ColumnKind::F64 => write_column!(F64, DoubleType, std::convert::identity),
-            ColumnKind::Bool => write_column!(Bool, BoolType, std::convert::identity),
+            TableKind::U32 => write_column!(U32, Int32Type, |value: u32| value.cast_signed()),
+            TableKind::U64 => write_column!(U64, Int64Type, |value: u64| value.cast_signed()),
+            TableKind::I64 => write_column!(I64, Int64Type, std::convert::identity),
+            TableKind::F64 => write_column!(F64, DoubleType, std::convert::identity),
+            TableKind::Bool => write_column!(Bool, BoolType, std::convert::identity),
+            TableKind::Str => write_column!(Str, ByteArrayType, |text: &str| ByteArray::from(text)),
         }
         column.close()?;
     }
     group.close()?;
     Ok(())
+}
+
+/// The value of a row's cell in column `index`, if it has one.
+fn cell_value<'r, C: TableCell + 'r, R: AsRef<[Option<C>]>>(row: &'r R, index: usize) -> Option<Value<'r>> {
+    row.as_ref().get(index)?.as_ref().map(TableCell::value)
 }
 
 /// What a recording file holds.
@@ -442,8 +581,13 @@ mod tests {
     use super::*;
 
     fn encode(format: RecordingFormat, rows: &[[Option<Cell>; COLUMN_COUNT]]) -> Bytes {
-        let mut writer =
-            TableWriter::new(Vec::new(), format, COLUMNS.to_vec(), vec![("k".into(), "v".into())]).unwrap();
+        let mut writer = TableWriter::new(
+            Vec::new(),
+            format,
+            measurement_columns(),
+            vec![("k".into(), "v".into())],
+        )
+        .unwrap();
         writer.write(rows).unwrap();
         Bytes::from(writer.finish().unwrap())
     }

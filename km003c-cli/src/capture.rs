@@ -6,10 +6,12 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use km003c_lib::capture::Capture;
+use km003c_lib::export::{Bundle, CaptureExport, pd_table_path};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
 use km003c_lib::recording::{
-    RecordingFormat, RecordingMetadata, write_measurement_recording, write_measurement_recording_with_unix_time,
+    RecordingFormat, RecordingMetadata, write_atomically, write_measurement_recording,
+    write_measurement_recording_with_unix_time,
 };
 use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
@@ -76,8 +78,10 @@ impl InfoArgs {
 pub struct ExportArgs {
     /// The capture to read.
     pub file: PathBuf,
-    /// Output file, .parquet or .csv; an existing one is kept unless
-    /// --force.
+    /// Output file; its extension picks what goes in: .parquet or .csv the
+    /// measurements, with the PD messages in a table beside them
+    /// (NAME.pd.parquet); .txt the PD messages as text; .json as JSON; .zip
+    /// everything in one bundle. An existing file is kept unless --force.
     #[arg(short, long)]
     pub output: PathBuf,
     /// Replace the output file if it exists. The new file is written beside
@@ -87,9 +91,16 @@ pub struct ExportArgs {
     /// Output format; inferred from --output.
     #[arg(short, long, value_enum)]
     pub format: Option<ExportFormat>,
+    /// Write the measurement table only, without the PD table beside it.
+    #[arg(long)]
+    pub no_pd: bool,
+    /// Keep GoodCRC acknowledgements in the PD text; tables and JSON always
+    /// have them.
+    #[arg(long)]
+    pub good_crc: bool,
     /// Add a `unix_time_ms` column after the 22 of the recording schema:
     /// the host's wall-clock time of each sample, in Unix milliseconds, from
-    /// the capture's start time.
+    /// the capture's start time. A bundle's measurements always have it.
     #[arg(long)]
     pub unix_time: bool,
     /// One row per window of this length (500ms, 1s, 5m) instead of one
@@ -109,6 +120,31 @@ pub struct ExportArgs {
 pub enum ExportFormat {
     Parquet,
     Csv,
+    /// The PD messages as text.
+    Txt,
+    /// The PD messages as JSON.
+    Json,
+    /// Everything in one zip.
+    Zip,
+}
+
+impl ExportFormat {
+    fn from_path(path: &Path) -> Option<Self> {
+        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
+        Self::value_variants().iter().copied().find(|format| {
+            format
+                .to_possible_value()
+                .is_some_and(|value| value.get_name() == extension)
+        })
+    }
+
+    const fn table(self) -> Option<RecordingFormat> {
+        match self {
+            Self::Parquet => Some(RecordingFormat::Parquet),
+            Self::Csv => Some(RecordingFormat::Csv),
+            Self::Txt | Self::Json | Self::Zip => None,
+        }
+    }
 }
 
 fn read(path: &Path) -> Result<Capture> {
@@ -612,45 +648,137 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
 }
 
 pub fn export(args: &ExportArgs) -> Result {
-    let explicit = args.format.map(|format| match format {
-        ExportFormat::Parquet => RecordingFormat::Parquet,
-        ExportFormat::Csv => RecordingFormat::Csv,
-    });
-    let format = match (explicit, RecordingFormat::from_path(&args.output)) {
+    let format = match (args.format, ExportFormat::from_path(&args.output)) {
         // CSV in a file named .parquet would mislead whatever opens it.
         (Some(explicit), Some(extension)) if explicit != extension => {
             return Err("--format does not match the output filename extension".into());
         }
         (Some(format), _) | (None, Some(format)) => format,
-        (None, None) => return Err("cannot tell the format from --output; use --format".into()),
+        (None, None) => {
+            return Err(
+                "cannot tell the format from --output; use .parquet, .csv, .txt, .json or .zip, or --format".into(),
+            );
+        }
     };
-    if args.output.exists() {
-        if !args.force {
-            return Err(format!(
-                "{} exists; not overwriting it (--force replaces it)",
-                args.output.display()
-            )
-            .into());
-        }
-        if same_file(&args.output, &args.file) {
-            return Err(format!("{} is the capture being exported", args.output.display()).into());
-        }
+    let table = format.table();
+    if table.is_none() && args.no_pd {
+        return Err("--no-pd applies to measurement tables, .parquet and .csv".into());
     }
-    if let Some(markers) = &args.markers
-        && markers.exists()
-        && !args.force
+    if !matches!(format, ExportFormat::Parquet | ExportFormat::Csv | ExportFormat::Zip)
+        && (args.unix_time || args.resample.is_some())
     {
-        return Err(format!("{} exists; not overwriting it (--force replaces it)", markers.display()).into());
+        return Err("--unix-time and --resample apply to measurements: .parquet, .csv or .zip".into());
     }
-    let rows = export_measurements(&args.file, &args.output, format, args.unix_time, args.resample)?;
+    let capture = read(&args.file)?;
+    let export = CaptureExport::new(&capture)?;
+    let pd_table = (table.is_some() && !args.no_pd && export.has_pd()).then(|| pd_table_path(&args.output));
+    // Every output is checked before any is written.
+    for path in std::iter::once(&args.output)
+        .chain(pd_table.as_ref())
+        .chain(args.markers.as_ref())
+    {
+        writable(path, &args.file, args.force)?;
+    }
+
     let mut stdout = std::io::stdout().lock();
-    writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
+    match format {
+        ExportFormat::Parquet | ExportFormat::Csv => {
+            let format = table.expect("a table format");
+            let rows = export_measurements(&args.file, &args.output, format, args.unix_time, args.resample)?;
+            writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
+            if let Some(path) = &pd_table {
+                write_atomically(path, |partial| {
+                    export.write_pd_table(std::fs::File::create(partial)?, format)?;
+                    Ok(())
+                })?;
+                writeln!(
+                    stdout,
+                    "Wrote {} PD entries to {}",
+                    export.timeline().pd_entries().len(),
+                    path.display()
+                )?;
+            }
+        }
+        ExportFormat::Txt => {
+            let text = export.pd_text(args.good_crc);
+            save(&args.output, text.as_bytes())?;
+            writeln!(stdout, "Wrote the PD messages to {}", args.output.display())?;
+        }
+        ExportFormat::Json => {
+            let mut document = serde_json::to_vec_pretty(&export.pd_json())?;
+            document.push(b'\n');
+            save(&args.output, &document)?;
+            writeln!(stdout, "Wrote the PD messages to {}", args.output.display())?;
+        }
+        ExportFormat::Zip => {
+            let (samples, source) = measurements(&capture, args.resample)?;
+            let bytes = std::fs::read(&args.file)?;
+            write_atomically(&args.output, |partial| {
+                export.write_bundle(
+                    std::fs::File::create(partial)?,
+                    Bundle {
+                        capture_file: Some(&bytes),
+                        samples: &samples,
+                        source: &source,
+                    },
+                )?;
+                Ok(())
+            })?;
+            writeln!(stdout, "Wrote everything to {}", args.output.display())?;
+        }
+    }
     if let Some(path) = &args.markers {
-        let timeline = Timeline::from_capture(&read(&args.file)?)?;
-        let count = write_markers(path, &timeline, args.force)?;
+        let count = write_markers(path, export.timeline(), args.force)?;
         writeln!(stdout, "Wrote {count} markers to {}", path.display())?;
     }
     Ok(())
+}
+
+/// Refuse to write over `path` unless `force`, and never over the capture.
+fn writable(path: &Path, capture: &Path, force: bool) -> Result {
+    if !path.exists() {
+        return Ok(());
+    }
+    if !force {
+        return Err(format!("{} exists; not overwriting it (--force replaces it)", path.display()).into());
+    }
+    if same_file(path, capture) {
+        return Err(format!("{} is the capture being exported", path.display()).into());
+    }
+    Ok(())
+}
+
+/// Write `bytes` to `path` through a temporary file beside it.
+fn save(path: &Path, bytes: &[u8]) -> Result {
+    write_atomically(path, |partial| Ok(std::fs::write(partial, bytes)?))?;
+    Ok(())
+}
+
+/// The measurements to export: every sample, or one per window.
+fn measurements(capture: &Capture, resample: Option<std::time::Duration>) -> Result<(Vec<MeasurementSample>, String)> {
+    Ok(match resample {
+        None => (capture.measurements(), "capture".to_owned()),
+        Some(every) => (
+            resampled(&Timeline::from_capture(capture)?, every),
+            format!("capture, mean per {} ms", every.as_millis()),
+        ),
+    })
+}
+
+/// Write the PD table of the capture at `path` beside the measurement table
+/// `output`, if the capture has PD; returns where and how many entries.
+pub fn export_pd_table(path: &Path, output: &Path, format: RecordingFormat) -> Result<Option<(PathBuf, usize)>> {
+    let capture = read(path)?;
+    let export = CaptureExport::new(&capture)?;
+    if !export.has_pd() {
+        return Ok(None);
+    }
+    let table = pd_table_path(output);
+    write_atomically(&table, |partial| {
+        export.write_pd_table(std::fs::File::create(partial)?, format)?;
+        Ok(())
+    })?;
+    Ok(Some((table, export.timeline().pd_entries().len())))
 }
 
 /// Whether two paths name the same existing file.
@@ -671,13 +799,7 @@ pub fn export_measurements(
     resample: Option<std::time::Duration>,
 ) -> Result<usize> {
     let capture = read(path)?;
-    let (samples, source) = match resample {
-        None => (capture.measurements(), "capture".to_owned()),
-        Some(every) => (
-            resampled(&Timeline::from_capture(&capture)?, every),
-            format!("capture, mean per {} ms", every.as_millis()),
-        ),
-    };
+    let (samples, source) = measurements(&capture, resample)?;
     let metadata = RecordingMetadata::new(
         &capture.metadata.model,
         &capture.metadata.firmware,
@@ -1026,6 +1148,8 @@ pub(crate) mod tests {
             output: output.to_path_buf(),
             format: Some(ExportFormat::Csv),
             force,
+            no_pd: false,
+            good_crc: false,
             unix_time: false,
             resample: None,
             markers: None,
@@ -1040,5 +1164,49 @@ pub(crate) mod tests {
         // Not even --force writes a table over the capture it reads.
         assert!(export(&args(&capture, true)).is_err());
         assert!(Capture::read(&std::fs::read(&capture).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn export_writes_the_pd_messages_beside_as_text_as_json_and_in_a_bundle() {
+        let scratch = Scratch::new("pd");
+        let capture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../km003c-slint/tests/fixtures/negotiation.km003c");
+        let args = |output: &str, no_pd| ExportArgs {
+            file: capture.clone(),
+            output: scratch.0.join(output),
+            format: None,
+            force: false,
+            no_pd,
+            good_crc: false,
+            unix_time: false,
+            resample: None,
+            markers: None,
+        };
+        export(&args("run.csv", false)).unwrap();
+        let pd = std::fs::read_to_string(scratch.0.join("run.pd.csv")).unwrap();
+        assert!(pd.starts_with("index,elapsed_us,device_time_ms,kind,"), "{pd}");
+        assert!(pd.contains("Source_Capabilities"));
+        // A second export refuses to write over the PD table too.
+        assert!(export(&args("other.csv", false)).is_ok());
+        std::fs::remove_file(scratch.0.join("other.csv")).unwrap();
+        assert!(
+            export(&args("other.csv", false))
+                .unwrap_err()
+                .to_string()
+                .contains("other.pd.csv")
+        );
+
+        export(&args("only.parquet", true)).unwrap();
+        assert!(!scratch.0.join("only.pd.parquet").exists());
+
+        export(&args("run.txt", false)).unwrap();
+        let text = std::fs::read_to_string(scratch.0.join("run.txt")).unwrap();
+        assert!(text.contains("Source_Capabilities") && text.contains(" ms after "));
+        export(&args("run.json", false)).unwrap();
+        let json: Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("run.json")).unwrap()).unwrap();
+        assert_eq!(json["format"], "km003c-pd/1");
+        export(&args("run.zip", false)).unwrap();
+        let zip = std::fs::read(scratch.0.join("run.zip")).unwrap();
+        assert_eq!(&zip[..2], b"PK");
+        assert!(export(&args("run.txt", true)).is_err(), "--no-pd is for tables");
     }
 }

@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PD exports of a capture (`km003c_lib::export`, the `export` feature):
+  the PD table, `pd/1`, one row per entry with the fields of `PdRecord`
+  and on the measurements' time axis, in Parquet or CSV; the PD messages
+  as text, as the app copies them, with what each answers; as JSON; and a
+  zip bundle of the capture, its measurements, its PD messages and a
+  manifest. They write to any `Write`, so the browser can use them too.
+  `km003c export -o run.parquet` now writes `run.pd.parquet` beside the
+  measurements (`--no-pd` leaves it out), `-o run.txt`, `-o run.json` and
+  `-o run.zip` write the others, and `record run.parquet` exports the PD
+  table too. The table encoder takes text columns, quoted in CSV, and
+  `write_atomically` is public.
+
 - `MeasurementColumns`: measurements as a vector per column, named and
   typed as the recording columns, from `from_samples`, `from_offline` or a
   file; the columns a recording stored on the meter lacks are `None`.

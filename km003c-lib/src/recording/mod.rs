@@ -23,14 +23,14 @@ mod export;
 mod journal;
 mod row;
 #[cfg(feature = "tables")]
-mod table;
+pub(crate) mod table;
 #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
 mod writer;
 
 #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
 pub use export::{
-    OfflineExport, read_recording, write_measurement_recording, write_measurement_recording_with_unix_time,
-    write_offline_recording,
+    OfflineExport, read_recording, write_atomically, write_measurement_recording,
+    write_measurement_recording_with_unix_time, write_offline_recording,
 };
 #[cfg(feature = "tables")]
 pub use table::{RecordingFile, UNIX_TIME_COLUMN, read_recording_bytes};

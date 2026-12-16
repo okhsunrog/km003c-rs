@@ -39,6 +39,9 @@ usb-ids = { version = "1.2026.6", optional = true }
 futures-util = { version = "0.3.34", default-features = false }
 serde_json = { version = "1.0.151", optional = true }
 parquet = { version = "58", default-features = false, optional = true }
+zip = { version = "9.9", default-features = false, features = ["deflate-flate2"], optional = true }
+# Deflate in pure Rust, for the browser too.
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 hmac = { version = "0.13.0", optional = true }
 sha1 = { version = "0.11.0", optional = true }
 base64 = { version = "0.23.1", optional = true }
@@ -63,6 +66,9 @@ usb-ids = ["dep:usb-ids"]
 # Parquet and CSV recordings and exports: live recording with crash
 # recovery, offline and capture exports, and reading the files back.
 tables = ["dep:parquet", "dep:tempfile"]
+# Exports of a capture: the PD table, the PD log as text and JSON, and a zip
+# bundle of everything.
+export = ["tables", "capture", "usbpd", "serde", "dep:serde_json", "dep:zip", "dep:flate2"]
 # `.km003c` captures: MCAP files of raw responses, AdcQueue columns in pco.
 capture = ["dep:mcap", "dep:pco", "dep:prost"]
 # Front-end preferences saved as JSON.
@@ -71,7 +77,7 @@ preferences = ["serde", "dep:serde_json"]
 firmware-catalog = ["dep:reqwest", "dep:webpki-root-certs", "dep:hmac", "dep:sha1", "dep:sha2", "dep:base64", "dep:httpdate", "dep:percent-encoding", "dep:roxmltree", "dep:serde", "dep:serde_json"]
 
 [package.metadata.docs.rs]
-features = ["usbpd", "serde", "tables", "preferences", "firmware-catalog", "capture"]
+features = ["usbpd", "serde", "tables", "export", "preferences", "firmware-catalog", "capture"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # zstd is C; the browser build uses Snappy, pure Rust, rather than needing a

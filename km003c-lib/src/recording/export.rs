@@ -10,9 +10,9 @@ use std::thread::{self, JoinHandle};
 use bytes::Bytes;
 use uom::si::time::microsecond;
 
-use super::row::{COLUMN_COUNT, COLUMNS, Cell, MeasurementRow, RecordingOrigin};
 use super::table::{
-    ROW_GROUP_ROWS, RecordingFile, TableWriter, columns_with_unix_time, parquet_metadata, read_recording_bytes,
+    ROW_GROUP_ROWS, RecordingFile, TableWriter, measurement_columns, parquet_metadata, read_recording_bytes,
+    write_measurements,
 };
 use super::{OfflineExportEvent, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::measurement::MeasurementSample;
@@ -22,12 +22,6 @@ use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
 pub fn read_recording(path: &Path) -> Result<RecordingFile, RecordingError> {
     let format = RecordingFormat::from_path(path).ok_or_else(|| RecordingError::UnknownFormat(path.to_path_buf()))?;
     read_recording_bytes(Bytes::from(std::fs::read(path)?), format)
-}
-
-/// The row of a measurement on its own timeline: times and totals are the
-/// accumulator's, not relative to the first sample.
-fn own_row(sample: MeasurementSample) -> MeasurementRow {
-    MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index)
 }
 
 /// Write measurements, such as those of a capture, in one go, on their own
@@ -42,12 +36,7 @@ pub fn write_measurement_recording(
 ) -> Result<(), RecordingError> {
     let entries = parquet_metadata(metadata, source, "host_trapezoidal");
     write_atomically(path, |partial| {
-        let mut table = TableWriter::new(File::create(partial)?, format, COLUMNS.to_vec(), entries)?;
-        for chunk in samples.chunks(ROW_GROUP_ROWS) {
-            let rows: Vec<_> = chunk.iter().map(|&sample| own_row(sample).cells()).collect();
-            table.write(&rows)?;
-        }
-        table.finish()?;
+        write_measurements(File::create(partial)?, format, entries, samples, None)?;
         Ok(())
     })
 }
@@ -67,21 +56,8 @@ pub fn write_measurement_recording_with_unix_time(
 ) -> Result<(), RecordingError> {
     let mut entries = parquet_metadata(metadata, source, "host_trapezoidal");
     entries.push(("km003c.started_unix_ms".to_string(), started_unix_ms.to_string()));
-    let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
     write_atomically(path, |partial| {
-        let mut table = TableWriter::new(File::create(partial)?, format, columns_with_unix_time(), entries)?;
-        for chunk in samples.chunks(ROW_GROUP_ROWS) {
-            let rows: Vec<[Option<Cell>; COLUMN_COUNT + 1]> = chunk
-                .iter()
-                .map(|&sample| {
-                    let cells = own_row(sample).cells();
-                    let unix_ms = started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000;
-                    std::array::from_fn(|index| cells.get(index).copied().unwrap_or(Some(Cell::U64(unix_ms))))
-                })
-                .collect();
-            table.write(&rows)?;
-        }
-        table.finish()?;
+        write_measurements(File::create(partial)?, format, entries, samples, Some(started_unix_ms))?;
         Ok(())
     })
 }
@@ -114,7 +90,7 @@ pub fn write_offline_recording(
         ),
     ]);
     write_atomically(path, |partial| {
-        let mut table = TableWriter::new(File::create(partial)?, format, COLUMNS.to_vec(), entries)?;
+        let mut table = TableWriter::new(File::create(partial)?, format, measurement_columns(), entries)?;
         for chunk in view.samples.chunks(ROW_GROUP_ROWS) {
             let rows: Vec<_> = chunk.iter().map(OfflineViewSample::cells).collect();
             table.write(&rows)?;
@@ -124,9 +100,12 @@ pub fn write_offline_recording(
     })
 }
 
-/// Write through a unique temporary file in the destination directory, then
-/// atomically replace `path`. Concurrent exports never share temporary files.
-pub(crate) fn write_atomically(
+/// Write a file through a unique temporary file in the destination
+/// directory, then rename it over `path`: a failed write leaves what was
+/// there, and the file gets the mode of an ordinarily created one.
+/// Concurrent exports never share temporary files. `write` gets the
+/// temporary file's path.
+pub fn write_atomically(
     path: &Path,
     write: impl FnOnce(&Path) -> Result<(), RecordingError>,
 ) -> Result<(), RecordingError> {
@@ -214,6 +193,7 @@ impl Drop for OfflineExport {
 
 #[cfg(test)]
 mod tests {
+    use super::super::row::COLUMNS;
     use super::*;
     use crate::offline_view::captured_test_view;
     use crate::recording::row::test_sample;

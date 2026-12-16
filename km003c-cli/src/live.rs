@@ -213,7 +213,14 @@ impl RecordArgs {
                 }
             },
         };
-        for path in std::iter::once(&targets.capture).chain(targets.table.as_ref().map(|(path, _)| path)) {
+        let pd_table = targets
+            .table
+            .as_ref()
+            .map(|(path, _)| km003c_lib::export::pd_table_path(path));
+        for path in std::iter::once(&targets.capture)
+            .chain(targets.table.as_ref().map(|(path, _)| path))
+            .chain(pd_table.as_ref())
+        {
             if path.exists() {
                 return Err(format!("{} exists; not overwriting it", path.display()).into());
             }
@@ -307,6 +314,9 @@ pub async fn record(
     if let Some((table, format)) = &targets.table {
         let rows = crate::capture::export_measurements(&targets.capture, table, *format, false, None)?;
         note!("Exported {rows} measurements to {}", table.display());
+        if let Some((path, entries)) = crate::capture::export_pd_table(&targets.capture, table, *format)? {
+            note!("Exported {entries} PD entries to {}", path.display());
+        }
     }
     printer.finish(&ended, Some(&targets.capture))
 }
