@@ -107,9 +107,12 @@ file at launch skips device discovery.
 
 The record button in the header records from any tab, by default a `.km003c`
 capture of every response, PD included, which the chart opens again; Parquet
-or CSV tables of the measurements are the alternatives on the Files tab. The
-sample rate is locked while it runs, and a table interrupted by a crash is
-recovered on the next start. Files go to `~/Documents/KM003C` on the desktop
+or CSV tables are the alternatives on the Files tab. A table is recorded as
+a capture too and exported beside it when the recording stops: the
+measurements in `NAME.parquet`, the PD messages in `NAME.pd.parquet`, and
+`NAME.km003c` kept. After a crash the capture holds all but its last few
+seconds and exports with `km003c export`. The sample rate is locked while a
+recording runs. Files go to `~/Documents/KM003C` on the desktop
 and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
 `adb pull` and `adb push` reach them. The Files tab lists the captures there,
 newest first, to open. **Load** lists the recordings stored on the meter:
@@ -254,9 +257,11 @@ The same app runs in the browser, published from `main` to
 other browsers with WebUSB it streams from the meter like the desktop app:
 **Connect…** picks the KM003C in the browser's dialog once, after which the
 page connects to it on its own, also after the meter is plugged in again.
-Captures record in memory and download when they stop; Parquet and CSV need
-the desktop app, as does exporting the meter's own recordings, which open on
-the chart instead. Settings are kept in the browser's localStorage, as the
+Recordings are kept in memory and download when they stop: a capture as
+it is, a Parquet or CSV recording as one zip holding the measurement and PD
+tables, the PD messages as text and JSON, and the capture, as browsers block
+several downloads at once. The meter's own recordings export as tables too,
+or open on the chart. Settings are kept in the browser's localStorage, as the
 same JSON the desktop writes to a file.
 
 It opens captures (**Open capture…**, Ctrl/Cmd+O or a file dropped on the

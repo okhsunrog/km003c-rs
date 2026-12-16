@@ -93,8 +93,8 @@ pub use recording::{
 pub use recording::{OfflineExport, Recorder};
 #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
 pub use recording::{
-    OfflineExport, Recorder, RecoveryOutcome, read_recording, recover_interrupted, write_measurement_recording,
-    write_measurement_recording_with_unix_time, write_offline_recording,
+    OfflineExport, Recorder, RecoveryOutcome, read_recording, recover_interrupted, write_atomically,
+    write_measurement_recording, write_measurement_recording_with_unix_time, write_offline_recording,
 };
 #[cfg(feature = "tables")]
 pub use recording::{OfflineExportEvent, RecordingError, RecordingEvent, RecordingFile, read_recording_bytes};

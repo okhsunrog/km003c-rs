@@ -388,6 +388,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Slint app records a Parquet or CSV table as a capture and exports it
+  when the recording stops: `NAME.parquet` with the measurements,
+  `NAME.pd.parquet` with the PD messages, and `NAME.km003c` kept beside
+  them. A crash costs the capture's last few seconds rather than the
+  table, and the table follows the "identify" setting: the serial goes in
+  only when captures store it. The app no longer journals; journals an
+  older version left are still recovered at start. In the browser a table
+  recording downloads as one zip of the tables, the PD messages as text
+  and JSON and the capture, and the meter's own recordings export as
+  Parquet or CSV there too.
+
 - Parquet and CSV are written by one encoder on every platform, the
   `parquet` crate the browser already used, in place of polars: the
   `tables` feature replaces `polars` (and `browser` includes it), and

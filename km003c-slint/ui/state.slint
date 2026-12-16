@@ -35,8 +35,6 @@ export global Meter {
 export global FilesTab {
     in property <bool> recording;
     in-out property <int> recording-seconds;
-    // Parquet and CSV need the desktop app; the browser records captures only.
-    in property <bool> tables-available: true;
     // 0: .km003c capture, 1: Parquet, 2: CSV.
     in-out property <int> recording-format-index;
     in property <string> recording-progress;

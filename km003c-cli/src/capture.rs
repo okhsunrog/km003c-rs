@@ -720,6 +720,7 @@ pub fn export(args: &ExportArgs) -> Result {
                         capture_file: Some(&bytes),
                         samples: &samples,
                         source: &source,
+                        tables: RecordingFormat::Csv,
                     },
                 )?;
                 Ok(())

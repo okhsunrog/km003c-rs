@@ -28,7 +28,7 @@ android = ["slint/backend-android-activity-06", "plot-compute"]
 mcp = ["slint/mcp"]
 
 [dependencies]
-km003c-lib = { workspace = true, features = ["usbpd", "preferences", "usb-ids", "capture", "firmware-catalog"] }
+km003c-lib = { workspace = true, features = ["usbpd", "preferences", "usb-ids", "capture", "export", "firmware-catalog"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
 slint = { workspace = true }
@@ -76,6 +76,7 @@ rfd = "0.18.0"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 console_error_panic_hook = "0.1"
+km003c-lib = { workspace = true, features = ["browser"] }
 js-sys = "0.3.106"
 nusb = "0.2"
 wasm-bindgen = "0.2.128"

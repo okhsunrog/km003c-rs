@@ -86,6 +86,9 @@ pub struct Bundle<'a> {
     pub samples: &'a [MeasurementSample],
     /// What they are, for the metadata, such as `capture`.
     pub source: &'a str,
+    /// The format of the measurement and PD tables: CSV for reading by eye
+    /// and in a spreadsheet, Parquet for analysis.
+    pub tables: RecordingFormat,
 }
 
 /// A capture decoded once for its exports.
@@ -202,8 +205,9 @@ impl<'a> CaptureExport<'a> {
     }
 
     /// Everything in one zip: `capture.km003c` when given, `measurements.csv`
-    /// with each sample's Unix time, and with PD `pd.csv`, `pd.txt` and
-    /// `pd.json`; `manifest.json` lists them with the capture's metadata.
+    /// (or `.parquet`) with each sample's Unix time, and with PD `pd.csv` (or
+    /// `.parquet`), `pd.txt` and `pd.json`; `manifest.json` lists them with
+    /// the capture's metadata.
     pub fn write_bundle<W: Write + Seek>(&self, out: W, bundle: Bundle<'_>) -> Result<W, RecordingError> {
         let zip_error = |error: zip::result::ZipError| RecordingError::Io(std::io::Error::other(error));
         let mut zip = ZipWriter::new(out);
@@ -234,21 +238,25 @@ impl<'a> CaptureExport<'a> {
         ));
         let measurements = write_measurements(
             Vec::new(),
-            RecordingFormat::Csv,
+            bundle.tables,
             entries,
             bundle.samples,
             Some(metadata.started_unix_ms),
         )?;
+        let (measurements_name, pd_name) = match bundle.tables {
+            RecordingFormat::Parquet => ("measurements.parquet", "pd.parquet"),
+            _ => ("measurements.csv", "pd.csv"),
+        };
         add(
             &mut zip,
-            "measurements.csv",
+            measurements_name,
             "measurements, one row per sample",
             deflated,
             &measurements,
         )?;
         if self.has_pd() {
-            let table = self.write_pd_table(Vec::new(), RecordingFormat::Csv)?;
-            add(&mut zip, "pd.csv", "PD messages, one row each", deflated, &table)?;
+            let table = self.write_pd_table(Vec::new(), bundle.tables)?;
+            add(&mut zip, pd_name, "PD messages, one row each", deflated, &table)?;
             add(
                 &mut zip,
                 "pd.txt",
@@ -407,6 +415,7 @@ mod tests {
                     capture_file: Some(&bytes),
                     samples: &samples,
                     source: "capture",
+                    tables: RecordingFormat::Csv,
                 },
             )
             .unwrap()

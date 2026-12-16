@@ -41,7 +41,7 @@ export component FilesPage inherits ScrollView {
                     style: MaterialTypography.title_medium;
                 }
 
-                if FilesTab.tables-available: Disableable {
+                Disableable {
                     enabled: !FilesTab.recording;
                     SegmentedButton {
                         items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];

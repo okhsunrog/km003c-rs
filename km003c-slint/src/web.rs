@@ -4,13 +4,14 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
-use crate::{App, CAPACITY, Chart, FilesTab, Meter, chart};
+use crate::{App, CAPACITY, Chart, Meter, chart};
 use km003c_lib::bytes::Bytes;
-use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
+use km003c_lib::capture::{Capture, CaptureMetadata, CaptureWriter};
+use km003c_lib::export::{Bundle, CaptureExport};
 use km003c_lib::runtime::{Instant, SystemTime};
 use km003c_lib::{
-    DeviceState, LogMetadata, MeasurementSample, OfflineLog, RecordingFormat, SampleRate, Session, Timeline,
-    TimelineCapacity,
+    DeviceState, LogMetadata, MeasurementSample, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView,
+    RecordingFormat, RecordingMetadata, SampleRate, Session, Timeline, TimelineCapacity,
 };
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
@@ -153,24 +154,60 @@ fn install_downloads(state: &chart::Shared) {
     });
 }
 
-/// A capture recorded in memory, downloaded when it stops.
+/// A capture recorded in memory, downloaded when it stops; for a table
+/// recording, in a zip with its tables, as several downloads at once get
+/// blocked.
 struct CaptureRecording {
     writer: CaptureWriter<Cursor<Vec<u8>>>,
-    name: String,
+    stem: String,
     responses: u64,
     started: Instant,
+    table: Option<RecordingFormat>,
 }
 
 impl CaptureRecording {
     fn finish(self) -> String {
-        match self.writer.finish() {
-            Ok(sink) => {
-                download(&self.name, &sink.into_inner());
-                format!("Downloaded {} responses as {}", self.responses, self.name)
+        let capture_name = format!("{}.km003c", self.stem);
+        let bytes = match self.writer.finish() {
+            Ok(sink) => sink.into_inner(),
+            Err(error) => return format!("Saving {capture_name} failed: {error}"),
+        };
+        let Some(format) = self.table else {
+            download(&capture_name, &bytes);
+            return format!("Downloaded {} responses as {capture_name}", self.responses);
+        };
+        let zip_name = format!("{}.zip", self.stem);
+        match bundle(&bytes, format) {
+            Ok(zip) => {
+                download(&zip_name, &zip);
+                format!("Downloaded {zip_name}: the {} tables and the capture", format.label())
             }
-            Err(error) => format!("Saving {} failed: {error}", self.name),
+            Err(error) => {
+                download(&capture_name, &bytes);
+                format!("Could not write the tables ({error}); downloaded the capture as {capture_name}")
+            }
         }
     }
+}
+
+/// A zip of a capture just recorded: its measurement and PD tables in
+/// `format`, the PD messages as text and JSON, and the capture.
+fn bundle(capture_file: &[u8], format: RecordingFormat) -> Result<Vec<u8>, String> {
+    let capture = Capture::read(capture_file).map_err(|error| error.to_string())?;
+    let export = CaptureExport::new(&capture).map_err(|error| error.to_string())?;
+    let samples = capture.measurements();
+    let zip = export
+        .write_bundle(
+            Cursor::new(Vec::new()),
+            Bundle {
+                capture_file: Some(capture_file),
+                samples: &samples,
+                source: "live",
+                tables: format,
+            },
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(zip.into_inner())
 }
 
 /// The browser's side of the meter's data: captures recorded in memory and
@@ -181,6 +218,10 @@ struct BrowserHost {
     capture: Option<CaptureRecording>,
     catalog: Vec<LogMetadata>,
     offline_busy: bool,
+    /// What the download in progress is for: a file in this format, or the
+    /// chart when `None`.
+    export_format: Option<RecordingFormat>,
+    export: Option<OfflineExport>,
 }
 
 impl Host for BrowserHost {
@@ -197,13 +238,11 @@ impl Host for BrowserHost {
         if self.capture.is_some() {
             return FilesUpdate::default();
         }
-        if record_as != RecordAs::Capture {
-            return FilesUpdate::status("The browser records .km003c captures; Parquet and CSV need the desktop app");
-        }
-        let unix_seconds = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |duration| duration.as_secs());
-        let name = format!("km003c-live-{unix_seconds}.km003c");
+        let table = match record_as {
+            RecordAs::Capture => None,
+            RecordAs::Table(format) => Some(format),
+        };
+        let stem = format!("km003c-live-{}", unix_seconds());
         match CaptureWriter::new(
             Cursor::new(Vec::new()),
             &CaptureMetadata::from_device(device, identify),
@@ -212,14 +251,20 @@ impl Host for BrowserHost {
             Ok(writer) => {
                 self.capture = Some(CaptureRecording {
                     writer,
-                    name,
+                    stem,
                     responses: 0,
                     started: Instant::now(),
+                    table,
                 });
+                let status = if table.is_some() {
+                    "Recording in memory; stopping downloads a zip of the tables and the capture"
+                } else {
+                    "Recording in memory; stopping downloads the capture"
+                };
                 FilesUpdate {
                     recording: Some(true),
                     progress: Some("0 responses".to_string()),
-                    status: Some("Recording in memory; stopping downloads the capture".to_string()),
+                    status: Some(status.to_string()),
                     ..FilesUpdate::default()
                 }
             }
@@ -301,12 +346,6 @@ impl Host for BrowserHost {
         session: &Session,
         connected: bool,
     ) -> FilesUpdate {
-        if format.is_some() {
-            return FilesUpdate::offline_status(
-                "Exporting tables needs the desktop app; Open shows the recording here",
-                false,
-            );
-        }
         if self.offline_busy || self.capture.is_some() {
             return FilesUpdate::default();
         }
@@ -318,6 +357,7 @@ impl Host for BrowserHost {
         };
         let name = metadata.filename_lossy().into_owned();
         self.offline_busy = true;
+        self.export_format = format;
         if session.download_offline_log(metadata).is_err() {
             self.offline_busy = false;
             return FilesUpdate::offline_status("The device session has stopped", false);
@@ -325,9 +365,32 @@ impl Host for BrowserHost {
         FilesUpdate::offline_status(format!("Downloading {name}…"), true)
     }
 
-    fn downloaded(&mut self, log: OfflineLog, _device: Option<&DeviceState>) -> FilesUpdate {
-        self.offline_busy = false;
-        live::open_on_chart(log)
+    fn downloaded(&mut self, log: OfflineLog, device: Option<&DeviceState>) -> FilesUpdate {
+        let Some(format) = self.export_format.take() else {
+            self.offline_busy = false;
+            return live::open_on_chart(log);
+        };
+        let Some(device) = device else {
+            self.offline_busy = false;
+            return FilesUpdate::offline_status("The meter disconnected during the download", false);
+        };
+        let view = std::sync::Arc::new(OfflineRecordingView::new(log));
+        let name = format!(
+            "{}-{}.{}",
+            view.log.metadata.export_stem(),
+            unix_seconds(),
+            format.extension()
+        );
+        match OfflineExport::start(name.clone().into(), format, RecordingMetadata::from(device), view) {
+            Ok(export) => {
+                self.export = Some(export);
+                FilesUpdate::offline_status(format!("Writing {name}…"), true)
+            }
+            Err(error) => {
+                self.offline_busy = false;
+                FilesUpdate::offline_status(format!("Could not export: {error}"), false)
+            }
+        }
     }
 
     fn offline_failed(&mut self, error: String) -> FilesUpdate {
@@ -348,24 +411,41 @@ impl Host for BrowserHost {
     }
 
     fn poll(&mut self) -> FilesUpdate {
+        let mut update = FilesUpdate::default();
+        if let Some(event) = self.export.as_mut().and_then(OfflineExport::poll_event) {
+            self.export = None;
+            self.offline_busy = false;
+            update.offline_busy = Some(false);
+            update.offline_status = Some(match event {
+                OfflineExportEvent::Finished { path, rows } => {
+                    format!("Downloaded {rows} samples as {}", path.display())
+                }
+                OfflineExportEvent::Failed(error) => format!("Could not export: {error}"),
+                event => format!("Export ended: {event:?}"),
+            });
+        }
         let Some(capture) = &self.capture else {
-            return FilesUpdate::default();
+            return update;
         };
         let elapsed = capture.started.elapsed();
-        FilesUpdate {
-            elapsed_seconds: Some(elapsed.as_secs().min(i32::MAX as u64) as i32),
-            progress: Some(format!(
-                "{} responses · {:.1} s",
-                capture.responses,
-                elapsed.as_secs_f64()
-            )),
-            ..FilesUpdate::default()
-        }
+        update.elapsed_seconds = Some(elapsed.as_secs().min(i32::MAX as u64) as i32);
+        update.progress = Some(format!(
+            "{} responses · {:.1} s",
+            capture.responses,
+            elapsed.as_secs_f64()
+        ));
+        update
     }
 
     fn reconnect(&mut self, session: &Session, rate: SampleRate) {
         wait_for_meter(session, rate);
     }
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
 }
 
 /// Wait for the meter among those the page may use and connect to it;
@@ -506,9 +586,6 @@ pub fn start() -> Result<(), JsValue> {
     install_downloads(&state);
     chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
-    app.global::<FilesTab>().set_tables_available(false);
-    // The browser records captures only.
-    app.global::<FilesTab>().set_recording_format_index(0);
     let keeper = crate::preferences::Keeper::new(&app, &state, preferences.clone(), |preferences| {
         match preferences.to_json() {
             Ok(json) if store_preferences(&json) => {}
