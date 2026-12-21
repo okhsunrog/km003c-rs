@@ -207,13 +207,15 @@ jobs:
           path: mcp-results
           if-no-files-found: ignore
 
+  # macOS has its own workflow, macos.yml: GitHub has failed to find a macOS
+  # runner for some pushes, and that should not mark the rest of CI failed.
   platforms:
     name: Check ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        os: [windows-latest]
     steps:
       - uses: actions/checkout@v7
       # On Windows, unpacking the cache and running cargo on the C: drive is
