@@ -118,8 +118,10 @@ pub fn set_saver(state: &Shared, save: impl Fn(&App, Capture) + 'static) {
 }
 
 /// Add data to the meter's document: `feed` pushes it into the timeline.
+/// The packet list follows at once; the view, its axes and markers, at most
+/// once a frame, as the meter sends data far more often than that.
 pub fn feed_live(app: &App, state: &Shared, feed: impl FnOnce(&mut Timeline)) {
-    let mut s = state.borrow_mut();
+    let s = state.borrow_mut();
     let Some(doc) = s.live.clone() else { return };
     feed(doc.borrow_mut().timeline_mut());
     let changes = doc.borrow_mut().sync();
@@ -127,8 +129,35 @@ pub fn feed_live(app: &App, state: &Shared, feed: impl FnOnce(&mut Timeline)) {
         if let Some(list) = &s.list {
             list.apply(changes);
         }
-        s.refresh(app);
+        drop(s);
+        refresh_soon(app, state);
     }
+}
+
+/// How long a live refresh waits for more data: about a frame.
+const LIVE_REFRESH: std::time::Duration = std::time::Duration::from_millis(16);
+
+thread_local! {
+    static REFRESH_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Refresh the view once, a frame from now, however much data comes until
+/// then.
+fn refresh_soon(app: &App, state: &Shared) {
+    if REFRESH_PENDING.replace(true) {
+        return;
+    }
+    let weak = app.as_weak();
+    let state = state.clone();
+    slint::Timer::single_shot(LIVE_REFRESH, move || {
+        REFRESH_PENDING.set(false);
+        if let Some(app) = weak.upgrade() {
+            let mut s = state.borrow_mut();
+            if s.showing_live() {
+                s.refresh(&app);
+            }
+        }
+    });
 }
 
 /// Read the meter's document, as for its PD status.

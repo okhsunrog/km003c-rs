@@ -529,7 +529,9 @@ impl PacketStairs {
     /// Compute visible groups. Row order is independent of zoom and pan.
     pub fn rows(&self, t: &Timeline, range: [f64; 2], width: f32, row_count: usize) -> Vec<Vec<Group>> {
         let mut layout = group_tracks(t, range, width, row_count, Display::AnchoredPackets, self.filter, |i| {
-            let (ordinal, len) = self.positions[i];
+            // An entry added after the stairs were built takes the first row
+            // until they are built again, rather than indexing past them.
+            let (ordinal, len) = self.positions.get(i).copied().unwrap_or((0, 1));
             // Overflow stays in chronological order across rows, then left to right within a row.
             if len <= row_count {
                 ordinal
@@ -854,6 +856,30 @@ impl PdLinks {
 mod tests {
     use super::*;
     use crate::{DeviceTime, PdEvent, PdEventData, runtime::Instant};
+
+    #[test]
+    fn stairs_built_before_new_entries_still_lay_them_out() {
+        let message = |ms, wire: &str| PdEvent {
+            timestamp: DeviceTime::from_millis(ms),
+            sent_by_meter: false,
+            data: PdEventData::PdMessage {
+                sop: Sop::Sop,
+                wire_data: hex::decode(wire).unwrap().into(),
+            },
+        };
+        let mut t = Timeline::default();
+        t.push_pd_events(&[message(140, "8210dc700323")], Instant::now());
+        let filter = EntryFilter {
+            good_crc: false,
+            diagnostics: false,
+        };
+        let stairs = PacketStairs::new(&t, filter);
+        t.push_pd_events(&[message(142, "a305"), message(423, "a607")], Instant::now());
+        // Before, the entries past the stairs indexed past their positions.
+        let rows = stairs.rows(&t, [0., 1.], 1000., 6);
+        let shown: usize = rows.iter().flatten().map(|group| group.items.len()).sum();
+        assert!(shown >= 2, "{shown} items shown");
+    }
 
     #[test]
     fn cable_discovery_and_adjacent_power_offer_share_a_staircase() {

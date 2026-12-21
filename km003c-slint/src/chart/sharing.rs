@@ -23,6 +23,12 @@ pub trait Sharer {
         done: Done<crate::share::Shared>,
     );
     fn download(&self, app: &App, id: String, done: Done<Vec<u8>>);
+    /// The bytes of `capture` as a file. Compressing a long capture takes a
+    /// while, so a platform with threads does it off the UI thread; this
+    /// default does it here.
+    fn prepare(&self, app: &App, capture: Capture, done: Done<Vec<u8>>) {
+        done(app, encode(&capture));
+    }
 }
 
 /// The steps of the share dialog, as `Chart.share-step` shows them.
@@ -43,7 +49,7 @@ pub(super) fn show_share_step(app: &App, step: ShareStep, text: impl Into<Shared
 }
 
 /// A capture's bytes, as a file.
-pub(super) fn encode(capture: &Capture) -> Result<Vec<u8>, String> {
+pub fn encode(capture: &Capture) -> Result<Vec<u8>, String> {
     let sink = std::io::Cursor::new(Vec::new());
     let mut writer =
         km003c_lib::capture::CaptureWriter::new(sink, &capture.metadata, false).map_err(|error| error.to_string())?;
@@ -87,66 +93,86 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
     let samples = capture.adc_sample_count();
     let packets = capture.pd_packets.len();
     let identified = capture.metadata.serial.is_some();
-    let bytes = match encode(&capture) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return show_share_step(
-                app,
-                ShareStep::Failed,
-                format!("Could not prepare the capture: {error}"),
-            );
-        }
-    };
-    let size = bytes.len();
-    s.pending_share = Some((bytes, name.clone()));
+    s.pending_share = None;
     s.share_terms = None;
     s.share_ticket += 1;
     let ticket = s.share_ticket;
     let server = sharer.server();
-    show_share_step(app, ShareStep::Asking, format!("Asking {server}…"));
+    show_share_step(app, ShareStep::Asking, "Preparing the capture…");
     drop(doc);
     drop(s);
     let state = state.clone();
-    sharer.info(
+    let preparer = sharer.clone();
+    preparer.prepare(
         app,
-        Box::new(move |app, info| {
-            // Closed, or replaced by another request, while the service
-            // answered: the answer is about bytes no longer offered.
+        capture,
+        Box::new(move |app, bytes| {
+            // Closed, or replaced by another share, while it was prepared.
             if state.borrow().share_ticket != ticket {
                 return;
             }
-            let info = match info {
-                Ok(info) => info,
+            let bytes = match bytes {
+                Ok(bytes) => bytes,
                 Err(error) => {
-                    return show_share_step(app, ShareStep::Failed, format!("Could not reach {server}: {error}"));
+                    return show_share_step(
+                        app,
+                        ShareStep::Failed,
+                        format!("Could not prepare the capture: {error}"),
+                    );
                 }
             };
-            if size as u64 > info.max_upload_bytes {
-                return show_share_step(
-                    app,
-                    ShareStep::Failed,
-                    format!(
-                        "The capture takes {:.1} MB; {server} takes up to {:.1} MB. Select a shorter range.",
-                        size as f64 / 1e6,
-                        info.max_upload_bytes as f64 / 1e6
-                    ),
-                );
-            }
-            let mut text = format!(
-                "Upload {name} ({samples} samples, {packets} PD packets, {:.0} KB) to {server}? \
-                 Anyone with the link can open it, for as long as the service keeps it.",
-                size as f64 / 1024.
+            let size = bytes.len();
+            state.borrow_mut().pending_share = Some((bytes, name.clone()));
+            show_share_step(app, ShareStep::Asking, format!("Asking {server}…"));
+            let shared = Shared::clone(&state);
+            sharer.info(
+                app,
+                Box::new(move |app, info| {
+                    let state = shared;
+                    // Closed, or replaced by another request, while the
+                    // service answered: the answer is about bytes no longer
+                    // offered.
+                    if state.borrow().share_ticket != ticket {
+                        return;
+                    }
+                    let info = match info {
+                        Ok(info) => info,
+                        Err(error) => {
+                            return show_share_step(
+                                app,
+                                ShareStep::Failed,
+                                format!("Could not reach {server}: {error}"),
+                            );
+                        }
+                    };
+                    if size as u64 > info.max_upload_bytes {
+                        return show_share_step(
+                            app,
+                            ShareStep::Failed,
+                            format!(
+                                "The capture takes {:.1} MB; {server} takes up to {:.1} MB. Select a shorter range.",
+                                size as f64 / 1e6,
+                                info.max_upload_bytes as f64 / 1e6
+                            ),
+                        );
+                    }
+                    let mut text = format!(
+                        "Upload {name} ({samples} samples, {packets} PD packets, {:.0} KB) to {server}? \
+                         Anyone with the link can open it, for as long as the service keeps it.",
+                        size as f64 / 1024.
+                    );
+                    text += if identified {
+                        " It includes the meter's serial number."
+                    } else {
+                        " The meter's serial number is left out."
+                    };
+                    if let Some(url) = &info.terms_url {
+                        text += &format!(" Uploading accepts the terms at {url}.");
+                    }
+                    state.borrow_mut().share_terms = Some(info.terms_version);
+                    show_share_step(app, ShareStep::Confirm, text);
+                }),
             );
-            text += if identified {
-                " It includes the meter's serial number."
-            } else {
-                " The meter's serial number is left out."
-            };
-            if let Some(url) = &info.terms_url {
-                text += &format!(" Uploading accepts the terms at {url}.");
-            }
-            state.borrow_mut().share_terms = Some(info.terms_version);
-            show_share_step(app, ShareStep::Confirm, text);
         }),
     );
 }

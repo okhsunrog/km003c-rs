@@ -174,7 +174,16 @@ impl Timeline {
                 let meter_ms = marker.time_ms.wrapping_sub(start.offset_ms) as u32;
                 timeline.push_marker(DeviceTime::from_millis(meter_ms), marker.marker.clone());
             }
+            // The firmware trace, read with the layout of the recorded firmware.
+            let layout = capture.parse_context().layout();
+            for trace in &capture.pd_traces[start.pd_traces..next.pd_traces.max(start.pd_traces)] {
+                match crate::pd_trace::PdTrace::from_bytes(&trace.payload, layout) {
+                    Ok(trace) => timeline.push_trace(&trace),
+                    Err(error) => tracing::debug!("A recorded firmware trace does not read: {error}"),
+                }
+            }
             let mut index = 0;
+            let mut rate = None;
             for block in &capture.adc_blocks {
                 let range = start.samples.saturating_sub(index).min(block.samples.len())
                     ..next.samples.saturating_sub(index).min(block.samples.len());
@@ -182,6 +191,12 @@ impl Timeline {
                 if range.is_empty() {
                     continue;
                 }
+                // A new rate is a new stream, as live: its first sample is
+                // neither a gap nor a repeat of the last one before it.
+                if rate.is_some_and(|rate| rate != block.rate) {
+                    timeline.reset_continuity();
+                }
+                rate = Some(block.rate);
                 let samples: Vec<_> = block.samples[range]
                     .iter()
                     .map(|&raw| AdcQueueSample::from_raw(raw, block.rate))
@@ -833,6 +848,47 @@ mod tests {
         assert!(timeline.pd_entries()[0].value.is_good_crc());
         assert_eq!(timeline.pd_entries()[0].time_ms, 2_000);
         assert_eq!(timeline.time_range_ms(), Some(1_990..=2_009));
+    }
+
+    #[cfg(feature = "capture")]
+    #[test]
+    fn a_capture_keeps_its_trace_and_starts_each_rate_afresh() {
+        use crate::capture::{Capture, CapturedAdcBlock, CapturedPayload};
+        let raw = |time| crate::adcqueue::AdcQueueSampleRaw {
+            timestamp: DeviceTime::from_millis(time),
+            vbus_uv: 5_000_000,
+            ibus_ua: 0,
+            cc1_raw: 0,
+            cc2_raw: 0,
+            vdp_raw: 0,
+            vdm_raw: 0,
+        };
+        let capture = Capture {
+            // One Type-C state record.
+            pd_traces: vec![CapturedPayload {
+                time_ms: 1_000,
+                payload: vec![5, 0x0f, 0xe8, 0x03, 0, 0, 0].into(),
+            }],
+            adc_blocks: vec![
+                CapturedAdcBlock {
+                    rate: SampleRate::Sps50,
+                    samples: (0..10).map(|n| raw(1_000 + n * 20)).collect(),
+                },
+                // At 1000 SPS from 1203 ms: 23 ms after the last 50 SPS
+                // sample, which at either rate would read as a gap.
+                CapturedAdcBlock {
+                    rate: SampleRate::Sps1000,
+                    samples: (0..10).map(|n| raw(1_203 + n)).collect(),
+                },
+            ],
+            ..Capture::default()
+        };
+
+        let timeline = Timeline::from_capture(&capture).unwrap();
+        assert_eq!(timeline.trace_entries().len(), 1);
+        let first_fast = &timeline.samples()[10].value;
+        assert_eq!((first_fast.missing_samples, first_fast.discarded_repeats), (0, 0));
+        assert_eq!(timeline.samples().len(), 20);
     }
 
     #[test]

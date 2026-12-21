@@ -124,7 +124,7 @@ impl PacketList {
                     let index = t.pd_index(n)?;
                     let mut text = entry_text(t, index)?;
                     // The exchange it belongs to, after the heading.
-                    if let Some(note) = doc.links.note(t, index) {
+                    if let Some(note) = doc.tracks().links.note(t, index) {
                         let heading_end = text.find('\n').map_or(text.len(), |i| i + 1);
                         text.insert_str(heading_end, &format!("    ({note})\n"));
                     }

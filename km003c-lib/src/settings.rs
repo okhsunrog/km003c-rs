@@ -98,6 +98,57 @@ pub enum SettingChange {
     ScreenOrientation(ScreenOrientation),
 }
 
+/// A setting a front end offers as a list of choices, in the order of the
+/// meter's own menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    /// [`Language::ALL`].
+    Language,
+    /// Percent, 10 to 100, rather than a position.
+    Brightness,
+    /// [`DIM_DELAYS`].
+    DimAfter,
+    /// [`SCREEN_SAVER_DELAYS`].
+    ScreenSaverAfter,
+    /// [`ThemeColor::CHOOSABLE`].
+    Theme,
+    /// [`ScreenOrientation::ALL`].
+    ScreenOrientation,
+}
+
+/// The changeable settings as positions in their lists of choices, for a
+/// front end's controls; [`SettingChange::chosen`] turns one back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choices {
+    pub language: usize,
+    pub brightness_percent: u8,
+    pub dim_after: usize,
+    pub screen_saver_after: usize,
+    /// `None` for the palette's eighth colour, which the menu does not offer.
+    pub theme: Option<usize>,
+    pub screen_orientation: usize,
+    /// Read only: the meter has no operation that changes it.
+    pub auto_rotate: bool,
+}
+
+impl SettingChange {
+    /// The change a front end's control asks for: choice `index` of
+    /// `choice`, or the percent for [`Choice::Brightness`]; `None` when there
+    /// is no such choice.
+    pub fn chosen(choice: Choice, index: usize) -> Option<Self> {
+        Some(match choice {
+            Choice::Language => Self::Language(*Language::ALL.get(index)?),
+            Choice::Brightness => {
+                Self::Brightness(u8::try_from(index).ok().filter(|level| (10..=100).contains(level))?)
+            }
+            Choice::DimAfter => Self::DimAfter(*DIM_DELAYS.get(index)?),
+            Choice::ScreenSaverAfter => Self::ScreenSaverAfter(*SCREEN_SAVER_DELAYS.get(index)?),
+            Choice::Theme => Self::Theme(*ThemeColor::CHOOSABLE.get(index)?),
+            Choice::ScreenOrientation => Self::ScreenOrientation(*ScreenOrientation::ALL.get(index)?),
+        })
+    }
+}
+
 /// `SET_DATA` operations; each stores one field.
 mod operation {
     pub const LANGUAGE: u16 = 0x01;
@@ -188,6 +239,11 @@ pub enum Language {
     English,
 }
 
+impl Language {
+    /// In the order of the meter's menu.
+    pub const ALL: [Self; 2] = [Self::Chinese, Self::English];
+}
+
 impl std::fmt::Display for Language {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
@@ -213,6 +269,17 @@ pub enum ThemeColor {
 }
 
 impl ThemeColor {
+    /// The seven colours the meter's menu offers, in its order.
+    pub const CHOOSABLE: [Self; 7] = [
+        Self::Blue,
+        Self::Green,
+        Self::Pink,
+        Self::Orange,
+        Self::Yellow,
+        Self::DarkGreen,
+        Self::Cyan,
+    ];
+
     fn from_index(index: u8) -> Self {
         match index {
             0 => Self::Blue,
@@ -252,6 +319,9 @@ pub enum ScreenOrientation {
 }
 
 impl ScreenOrientation {
+    /// In the order of the meter's menu.
+    pub const ALL: [Self; 4] = [Self::Up, Self::Right, Self::Down, Self::Left];
+
     pub const fn degrees(self) -> u16 {
         match self {
             Self::Up => 0,
@@ -528,6 +598,28 @@ impl Settings {
     /// reply byte 39 on firmware 2.x is updated only while it is on.
     pub fn auto_rotate(&self) -> bool {
         self.settings_a_fields().auto_rotate()
+    }
+
+    /// The changeable settings as positions in their lists of choices.
+    pub fn choices(&self) -> Choices {
+        use uom::si::ratio::percent;
+        use uom::si::time::second;
+        let seconds = |time: Option<Time>| time.map(|time| time.get::<second>().round() as u16);
+        let position = |table: &[Option<u16>], value: Option<Time>| {
+            table.iter().position(|&entry| entry == seconds(value)).unwrap_or(0)
+        };
+        Choices {
+            language: Language::ALL.iter().position(|&l| l == self.language()).unwrap_or(0),
+            brightness_percent: self.brightness().get::<percent>().round() as u8,
+            dim_after: position(&DIM_DELAYS, self.auto_dim_timeout()),
+            screen_saver_after: position(&SCREEN_SAVER_DELAYS, self.screen_saver_timeout()),
+            theme: ThemeColor::CHOOSABLE.iter().position(|&c| c == self.theme()),
+            screen_orientation: ScreenOrientation::ALL
+                .iter()
+                .position(|&o| o == self.screen_orientation())
+                .unwrap_or(0),
+            auto_rotate: self.auto_rotate(),
+        }
     }
 
     /// Persisted main-page index, in the range 0..=15.

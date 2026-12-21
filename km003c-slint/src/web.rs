@@ -10,14 +10,21 @@ use km003c_lib::capture::{Capture, CaptureMetadata, CaptureWriter};
 use km003c_lib::export::{Bundle, CaptureExport};
 use km003c_lib::runtime::{Instant, SystemTime};
 use km003c_lib::{
-    DeviceState, LogMetadata, MeasurementSample, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView,
-    RecordingFormat, RecordingMetadata, SampleRate, Session, Timeline, TimelineCapacity,
+    DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
+    RecordingMetadata, SampleRate, Session, Timeline, TimelineCapacity,
 };
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(inline_js = "
 export function open_capture_picker() { document.getElementById('file').click(); }
+export function on_page_hide(callback) {
+    // Mobile browsers may close a hidden page without a pagehide.
+    addEventListener('pagehide', () => callback());
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') callback();
+    });
+}
 export function download(name, bytes) {
     const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
     const link = Object.assign(document.createElement('a'), { href: url, download: name });
@@ -35,6 +42,8 @@ export async function http_request(method, url, body) {
 }")]
 extern "C" {
     fn open_capture_picker();
+    /// Call `callback` whenever the page is hidden or left.
+    fn on_page_hide(callback: &Closure<dyn FnMut()>);
     fn download(name: &str, bytes: &[u8]);
     /// Resolves to `[status, bytes]`, or rejects when the server is not reached.
     fn http_request(method: &str, url: &str, body: Option<Vec<u8>>) -> js_sys::Promise;
@@ -166,27 +175,40 @@ struct CaptureRecording {
 }
 
 impl CaptureRecording {
-    fn finish(self) -> String {
+    /// Close the capture and download it; for a table recording, start
+    /// building its zip, which takes a while, and say so.
+    fn finish(self) -> (String, Option<tokio::sync::oneshot::Receiver<String>>) {
         let capture_name = format!("{}.km003c", self.stem);
         let bytes = match self.writer.finish() {
             Ok(sink) => sink.into_inner(),
-            Err(error) => return format!("Saving {capture_name} failed: {error}"),
+            Err(error) => return (format!("Saving {capture_name} failed: {error}"), None),
         };
         let Some(format) = self.table else {
             download(&capture_name, &bytes);
-            return format!("Downloaded {} responses as {capture_name}", self.responses);
+            return (
+                format!("Downloaded {} responses as {capture_name}", self.responses),
+                None,
+            );
         };
         let zip_name = format!("{}.zip", self.stem);
-        match bundle(&bytes, format) {
-            Ok(zip) => {
-                download(&zip_name, &zip);
-                format!("Downloaded {zip_name}: the {} tables and the capture", format.label())
-            }
-            Err(error) => {
-                download(&capture_name, &bytes);
-                format!("Could not write the tables ({error}); downloaded the capture as {capture_name}")
-            }
-        }
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let status = format!("Preparing {zip_name}…");
+        wasm_bindgen_futures::spawn_local(async move {
+            // Let the page show the status before the work holds it.
+            km003c_lib::runtime::sleep(Duration::from_millis(50)).await;
+            let status = match bundle(&bytes, format) {
+                Ok(zip) => {
+                    download(&zip_name, &zip);
+                    format!("Downloaded {zip_name}: the {} tables and the capture", format.label())
+                }
+                Err(error) => {
+                    download(&capture_name, &bytes);
+                    format!("Could not write the tables ({error}); downloaded the capture as {capture_name}")
+                }
+            };
+            let _ = sender.send(status);
+        });
+        (status, Some(receiver))
     }
 }
 
@@ -222,16 +244,23 @@ struct BrowserHost {
     /// chart when `None`.
     export_format: Option<RecordingFormat>,
     export: Option<OfflineExport>,
+    /// The zip of a table recording, being built.
+    zip: Option<tokio::sync::oneshot::Receiver<String>>,
+}
+
+impl BrowserHost {
+    /// Close the capture being recorded; what to say.
+    fn finish_capture(&mut self) -> Option<String> {
+        let (status, zip) = self.capture.take()?.finish();
+        if zip.is_some() {
+            self.zip = zip;
+        }
+        Some(status)
+    }
 }
 
 impl Host for BrowserHost {
-    fn start_recording(
-        &mut self,
-        record_as: RecordAs,
-        identify: bool,
-        device: Option<&DeviceState>,
-        _origin: Option<MeasurementSample>,
-    ) -> FilesUpdate {
+    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate {
         let Some(device) = device else {
             return FilesUpdate::status("Connect the KM003C before recording");
         };
@@ -273,19 +302,15 @@ impl Host for BrowserHost {
     }
 
     fn stop_recording(&mut self) -> FilesUpdate {
-        let Some(capture) = self.capture.take() else {
+        let Some(status) = self.finish_capture() else {
             return FilesUpdate::default();
         };
         FilesUpdate {
             recording: Some(false),
             progress: Some(String::new()),
-            status: Some(capture.finish()),
+            status: Some(status),
             ..FilesUpdate::default()
         }
-    }
-
-    fn push(&mut self, _samples: &[MeasurementSample]) -> FilesUpdate {
-        FilesUpdate::default()
     }
 
     fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate {
@@ -298,7 +323,7 @@ impl Host for BrowserHost {
                 FilesUpdate::default()
             }
             Err(error) => {
-                let saved = self.capture.take().map(CaptureRecording::finish).unwrap_or_default();
+                let saved = self.finish_capture().unwrap_or_default();
                 FilesUpdate {
                     recording: Some(false),
                     progress: Some(String::new()),
@@ -412,6 +437,16 @@ impl Host for BrowserHost {
 
     fn poll(&mut self) -> FilesUpdate {
         let mut update = FilesUpdate::default();
+        if let Some(zip) = &mut self.zip {
+            match zip.try_recv() {
+                Ok(status) => {
+                    self.zip = None;
+                    update.status = Some(status);
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.zip = None,
+            }
+        }
         if let Some(event) = self.export.as_mut().and_then(OfflineExport::poll_event) {
             self.export = None;
             self.offline_busy = false;
@@ -593,6 +628,17 @@ pub fn start() -> Result<(), JsValue> {
         }
     });
     KEEPER.with(|cell| *cell.borrow_mut() = Some(keeper));
+    // The keeper stores changes every two seconds; a tab closed sooner
+    // would lose them, so they are stored as the page goes away too.
+    let store = Closure::<dyn FnMut()>::new(|| {
+        KEEPER.with(|cell| {
+            if let Some(keeper) = cell.borrow().as_ref() {
+                keeper.store_now();
+            }
+        });
+    });
+    on_page_hide(&store);
+    store.forget();
 
     // The meter: the session runs on the page's own executor. A demo plays
     // a capture the page fetched in its place.

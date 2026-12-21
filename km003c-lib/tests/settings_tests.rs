@@ -145,3 +145,60 @@ fn setting_changes_become_set_data_frames_as_meters_take_them() {
         assert!(setting_operations(&[change]).is_err(), "{change:?}");
     }
 }
+
+#[test]
+fn choices_turn_back_into_the_changes_they_stand_for() {
+    use km003c_lib::{Choice, Language, ScreenOrientation, SettingChange, ThemeColor};
+    assert_eq!(
+        SettingChange::chosen(Choice::Language, 1),
+        Some(SettingChange::Language(Language::English))
+    );
+    assert_eq!(
+        SettingChange::chosen(Choice::Brightness, 60),
+        Some(SettingChange::Brightness(60))
+    );
+    assert_eq!(
+        SettingChange::chosen(Choice::Brightness, 5),
+        None,
+        "the menu starts at 10 %"
+    );
+    assert_eq!(
+        SettingChange::chosen(Choice::DimAfter, 0),
+        Some(SettingChange::DimAfter(None))
+    );
+    assert_eq!(
+        SettingChange::chosen(Choice::ScreenSaverAfter, 3),
+        Some(SettingChange::ScreenSaverAfter(Some(120)))
+    );
+    assert_eq!(
+        SettingChange::chosen(Choice::Theme, 6),
+        Some(SettingChange::Theme(ThemeColor::Cyan))
+    );
+    assert_eq!(SettingChange::chosen(Choice::Theme, 7), None);
+    assert_eq!(
+        SettingChange::chosen(Choice::ScreenOrientation, 1),
+        Some(SettingChange::ScreenOrientation(ScreenOrientation::Right))
+    );
+}
+
+#[test]
+fn a_captured_meter_reads_as_choices_that_round_trip() {
+    use km003c_lib::{Choice, SettingChange};
+    let settings = Settings::from_bytes(&captured_settings()).unwrap();
+    let choices = settings.choices();
+    assert_eq!(
+        SettingChange::chosen(Choice::Language, choices.language),
+        Some(SettingChange::Language(settings.language()))
+    );
+    if let Some(theme) = choices.theme {
+        assert_eq!(
+            SettingChange::chosen(Choice::Theme, theme),
+            Some(SettingChange::Theme(settings.theme()))
+        );
+    }
+    assert_eq!(
+        SettingChange::chosen(Choice::ScreenOrientation, choices.screen_orientation),
+        Some(SettingChange::ScreenOrientation(settings.screen_orientation()))
+    );
+    assert!((10..=100).contains(&choices.brightness_percent));
+}

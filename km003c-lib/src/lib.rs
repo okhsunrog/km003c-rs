@@ -100,8 +100,8 @@ pub use recording::{
 pub use recording::{OfflineExportEvent, RecordingError, RecordingEvent, RecordingFile, read_recording_bytes};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
-    DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations, Settings,
-    ThemeColor, setting_operations,
+    Choice, Choices, DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations,
+    Settings, ThemeColor, setting_operations,
 };
 #[cfg(feature = "usbpd")]
 pub use timeline::{Pushed, Timed, Timeline, TimelineCapacity};

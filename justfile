@@ -66,6 +66,17 @@ slint-mcp-test:
     SLINT_EMIT_DEBUG_INFO=1 cargo build -p km003c-slint --features mcp --locked
     uv run --no-project python km003c-slint/scripts/mcp_smoke.py --binary target/debug/km003c-slint
 
+# Clippy on the Android build, with the NDK the project's .envrc selects
+# (ANDROID_NDK_HOME); its own code has lints of its own there.
+android-check:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    bin="$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin"
+    CC_aarch64_linux_android="$bin/aarch64-linux-android30-clang" \
+    AR_aarch64_linux_android="$bin/llvm-ar" \
+        cargo clippy -p km003c-slint --lib --target aarch64-linux-android \
+        --no-default-features --features android --locked -- -D warnings
+
 # Build the web app into target/web (WebGPU and WebGL builds).
 web-build:
     python3 km003c-slint/web/build.py

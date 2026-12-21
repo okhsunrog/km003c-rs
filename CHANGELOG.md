@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Settings::choices` and `SettingChange::chosen`: the changeable settings
+  as positions in the lists of the meter's menus (`Choice`, `Choices`,
+  `Language::ALL`, `ThemeColor::CHOOSABLE`, `ScreenOrientation::ALL`), so a
+  front end's controls map to the meter without knowing its order. The
+  Slint app uses them instead of its own tables.
+- `just android-check` runs Clippy on the Android build.
+
 - `Session::replay` plays a capture as if its meter were connected: it
   builds the meter's responses again from the capture's payloads, keeps
   their timing (`ReplayOptions::speed`, looping by default) and sends the
@@ -399,6 +406,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The Slint app does less on its UI thread while streaming: the view, its
+  axes and markers, is rebuilt at most once a frame rather than for every
+  batch of samples (about 200 a second at 1000 SPS); the PD markers and
+  exchanges are built when first needed after new PD data, once for a
+  burst, and for an opened capture off the UI thread; a share link's
+  capture is compressed off it on the desktop; and the browser shows that
+  it prepares a recording's zip before building it. Measured with a replay
+  at 1000 SPS, the app takes about a fifth of one core, nearly all of it
+  Slint drawing the window at the display's rate (about 53 frames a
+  second, the chart's own part 0.23 ms a frame), and 0.1 % when idle.
+
 - The Slint app records a Parquet or CSV table as a capture and exports it
   when the recording stops: `NAME.parquet` with the measurements,
   `NAME.pd.parquet` with the PD messages, and `NAME.km003c` kept beside
@@ -669,6 +687,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   release needs no rebuild.
 
 ### Fixed
+
+- From the reviews, the rest:
+  - A reopened capture showed no firmware trace, and counted a change of
+    sample rate as missing or repeated samples; it loads the trace and
+    starts each rate afresh, as the live view does.
+  - The packet markers could index past what they were built from when
+    newer PD entries reached the timeline first, and panic.
+  - The web app kept settings changed in the last two seconds before the
+    tab closed only by chance; they are stored as the page goes away.
+  - Clippy on the Android build passes: Android's entry point and the
+    About tile's link opener follow the workspace lints, and a lint that
+    misreads Android's thread locals is off there.
 
 - A gap longer than 65 535 samples (about a minute at 1000 SPS) had its
   `gap_duration_us` cut to that many sample periods and

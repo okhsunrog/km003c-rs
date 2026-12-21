@@ -200,6 +200,7 @@ impl State {
 
         let [width, height] = self.size;
         let timeline = &doc.timeline;
+        let tracks = doc.tracks();
         let selected_time = self
             .selected
             .and_then(|row| doc.row_time(row))
@@ -211,14 +212,15 @@ impl State {
         };
         // The exchange of the selected packet, if it belongs to one.
         let selected_exchange = selected_index
-            .and_then(|i| doc.links.link(i))
+            .and_then(|i| tracks.links.link(i))
             .filter(|link| link.place != LinkPlace::Through)
             .map(|link| link.exchange);
         ui.set_selected_exchange(selected_exchange.map_or(-1, |e| e as i32));
         let in_selected_exchange = |group: &Group| {
             selected_exchange.is_some_and(|exchange| {
                 group.items.iter().any(|item| {
-                    doc.links
+                    tracks
+                        .links
                         .link(item.first)
                         .is_some_and(|link| link.exchange == exchange && link.place != LinkPlace::Through)
                 })
@@ -235,7 +237,7 @@ impl State {
         self.marks.clear();
         // Each row occupies 22 logical pixels. Reserve at least half the plot for the curves.
         let row_count = ((height / 44.) as usize).clamp(2, 6);
-        for (row_index, row) in doc
+        for (row_index, row) in tracks
             .stairs
             .rows(timeline, range, width, row_count)
             .into_iter()

@@ -198,6 +198,10 @@ impl crate::chart::Sharer for HttpSharer {
     fn download(&self, app: &crate::App, id: String, done: crate::chart::Done<Vec<u8>>) {
         self.run(app, move |server| download(server, &id), done);
     }
+
+    fn prepare(&self, app: &crate::App, capture: km003c_lib::capture::Capture, done: crate::chart::Done<Vec<u8>>) {
+        self.run(app, move |_| crate::chart::encode(&capture), done);
+    }
 }
 
 #[cfg(test)]

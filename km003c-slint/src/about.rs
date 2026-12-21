@@ -67,18 +67,18 @@ pub fn install(app: &App, share_server: &str) {
         };
         info_text(&app).into()
     });
-    app.global::<About>().on_open_url(open_url);
+    app.global::<About>().on_open_url(|url| open_url(&url));
 }
 
 /// Open a link where Slint's backend cannot: on Android through the
 /// activity, as `webbrowser` does.
 #[cfg(target_os = "android")]
-fn open_url(url: SharedString) -> bool {
-    webbrowser::open(&url).is_ok()
+fn open_url(url: &SharedString) -> bool {
+    webbrowser::open(url).is_ok()
 }
 
 #[cfg(not(target_os = "android"))]
-fn open_url(_url: SharedString) -> bool {
+fn open_url(_url: &SharedString) -> bool {
     false
 }
 

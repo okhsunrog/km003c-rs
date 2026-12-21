@@ -9,9 +9,11 @@ import base64
 import json
 import os
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 from urllib.error import URLError
 from urllib.request import Request, urlopen
@@ -126,6 +128,25 @@ class Mcp:
         path.write_bytes(data)
 
 
+class ShareService(BaseHTTPRequestHandler):
+    """Stands in for the sharing service up to the upload: its terms and
+    upload limit."""
+
+    def do_GET(self):
+        if self.path != "/api/v1/info":
+            self.send_error(404)
+            return
+        body = json.dumps({"terms_version": "test", "terms_url": None, "max_upload_bytes": 10_000_000}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
 def exercise(binary, output, backend="headless-software"):
     output.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="km003c-slint-home-") as directory:
@@ -144,6 +165,9 @@ def exercise(binary, output, backend="headless-software"):
             "SLINT_SCALE_FACTOR": "1",
             "KM003C_AUTO_CONNECT": "0",
         })
+        share = ThreadingHTTPServer(("127.0.0.1", 0), ShareService)
+        threading.Thread(target=share.serve_forever, daemon=True).start()
+        env["KM003C_SHARE_SERVER"] = f"http://127.0.0.1:{share.server_address[1]}"
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -198,6 +222,21 @@ def exercise(binary, output, backend="headless-software"):
                 }
                 assert selected == {"20.004 s SRC→SNK Reject +4 ms"}, selected
                 client.screenshot(window, output / "capture-packet.png")
+
+                # Sharing prepares the capture off the UI thread, asks the
+                # service for its terms, then asks before uploading.
+                client.call("click_element", elementHandle=client.first(root, "Share…", "Button"))
+                client.wait_for(root, "Upload", "Button")
+                texts = client.data(
+                    "query_element_descendants",
+                    elementHandle=root,
+                    queryStack=[{"matchDescendants": True}, {"matchElementAccessibleRole": "Text"}],
+                    findAll=True,
+                ).get("elementHandles", [])
+                labels = [client.data("get_element_properties", elementHandle=text).get("accessibleLabel", "") for text in texts]
+                question = next((label for label in labels if label.startswith("Upload negotiation")), None)
+                assert question and "PD packets" in question and "KB) to 127.0.0.1" in question, labels
+                client.click(root, "Cancel")
                 client.click(root, "Back to the meter")
 
                 record = client.find(root, "Start recording", "Button")
@@ -238,10 +277,11 @@ def exercise(binary, output, backend="headless-software"):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("The changed preferences were not saved")
                     time.sleep(0.1)
-                report = {"passed": ["opened capture and selected packet", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
+                report = {"passed": ["opened capture and selected packet", "share dialog up to the upload", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
                 (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
                 print("MCP smoke test passed:", output)
             finally:
+                share.shutdown()
                 process.terminate()
                 try:
                     process.wait(timeout=5)

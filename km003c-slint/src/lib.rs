@@ -7,6 +7,10 @@
 //! firmware updates and the preferences come from km003c-lib as well, so the
 //! app only shows them.
 
+// On Android `thread_local!` expands to the OS's keys, and clippy then asks
+// for a `const` initializer that every one of them already has.
+#![cfg_attr(target_os = "android", allow(clippy::missing_const_for_thread_local))]
+
 slint::include_modules!();
 
 mod about;

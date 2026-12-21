@@ -15,8 +15,8 @@ use km003c_lib::capture::{CAPTURE_EXTENSION, Capture, CaptureMetadata, CaptureWr
 
 use km003c_lib::export::{CaptureExport, pd_table_path, recording_metadata};
 use km003c_lib::{
-    DeviceState, LogMetadata, MeasurementSample, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView,
-    RecordingFormat, RecordingMetadata, RecoveryOutcome, Session, write_atomically, write_measurement_recording,
+    DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
+    RecordingMetadata, RecoveryOutcome, Session, write_atomically, write_measurement_recording,
 };
 
 use crate::OfflineRow;
@@ -127,8 +127,6 @@ impl Files {
         record_as: RecordAs,
         identify: bool,
         device: Option<&DeviceState>,
-        // A capture starts at zero by itself.
-        _origin: Option<MeasurementSample>,
     ) -> FilesUpdate {
         let Some(device) = device else {
             return FilesUpdate::status("Connect the KM003C before recording");
@@ -247,12 +245,6 @@ impl Files {
             },
             None => FilesUpdate::default(),
         }
-    }
-
-    /// Samples go to tables through the capture now.
-    #[allow(clippy::unused_self)]
-    pub fn push(&mut self, _samples: &[MeasurementSample]) -> FilesUpdate {
-        FilesUpdate::default()
     }
 
     /// Ask the session for the catalog. The session drops offline requests
@@ -617,7 +609,7 @@ mod tests {
             recordings: dir.join("recordings"),
         }));
 
-        let update = files.start_recording(RecordAs::Table(RecordingFormat::Parquet), false, None, None);
+        let update = files.start_recording(RecordAs::Table(RecordingFormat::Parquet), false, None);
 
         assert!(files.capture.is_none());
         assert_eq!(update.recording, None);

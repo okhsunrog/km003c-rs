@@ -106,7 +106,6 @@ impl Keeper {
         Self { _timer: timer, check }
     }
 
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub fn store_now(&self) {
         (self.check)();
     }

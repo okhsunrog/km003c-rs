@@ -17,6 +17,12 @@ pub(super) enum Change {
     Reset,
 }
 
+/// The PD packets' markers on the chart and their exchanges.
+pub(super) struct Tracks {
+    pub(super) stairs: PacketStairs,
+    pub(super) links: PdLinks,
+}
+
 pub struct Document {
     pub(super) timeline: Timeline,
     /// The responses behind the timeline, for saving a part of it.
@@ -25,9 +31,10 @@ pub struct Document {
     /// of the meter's clock their times would overlap the new ones.
     pub(super) capture_epoch: u64,
     pub(super) filter: EntryFilter,
-    pub(super) stairs: PacketStairs,
-    /// The exchanges the PD packets belong to.
-    pub(super) links: PdLinks,
+    /// The packet markers and the exchanges of the PD packets, built when
+    /// first asked for after the packets changed: a burst of PD data builds
+    /// them once, not once a batch.
+    tracks: RefCell<Option<std::sync::Arc<Tracks>>>,
     pub(super) levels: Levels,
     /// The lowest and highest value of every series.
     pub(super) extents: [[f32; 2]; N],
@@ -53,8 +60,7 @@ impl Document {
             capture: Capture::default(),
             capture_epoch: 0,
             filter,
-            stairs: PacketStairs::default(),
-            links: PdLinks::default(),
+            tracks: RefCell::new(None),
             levels: Levels::default(),
             extents: [[f32::INFINITY, f32::NEG_INFINITY]; N],
             rows: Vec::new(),
@@ -90,6 +96,8 @@ impl Document {
         let truncated = capture.truncated;
         let mut doc = Self::new(timeline, filter);
         doc.capture = capture;
+        // Here, off the UI thread, rather than on the first frame.
+        doc.tracks();
         Ok((doc, truncated))
     }
 
@@ -218,8 +226,7 @@ impl Document {
         );
         new.sort_by_key(|(time, _)| *time);
         if pd_end != self.pd_seen {
-            self.stairs = PacketStairs::new(t, self.filter);
-            self.links = PdLinks::new(t, self.filter);
+            self.tracks.take();
         }
         self.pd_seen = pd_end;
         self.trace_seen = trace_end;
@@ -234,9 +241,23 @@ impl Document {
         changes
     }
 
+    /// The packet markers and the exchanges, as of the timeline now.
+    pub(super) fn tracks(&self) -> std::sync::Arc<Tracks> {
+        if let Some(tracks) = self.tracks.borrow().as_ref() {
+            return tracks.clone();
+        }
+        let tracks = std::sync::Arc::new(Tracks {
+            stairs: PacketStairs::new(&self.timeline, self.filter),
+            links: PdLinks::new(&self.timeline, self.filter),
+        });
+        *self.tracks.borrow_mut() = Some(tracks.clone());
+        tracks
+    }
+
     pub(super) fn set_filter(&mut self, filter: EntryFilter) {
         if filter != self.filter {
             self.filter = filter;
+            self.tracks.take();
             self.rows.clear();
             self.pd_seen = 0;
             self.trace_seen = 0;
@@ -277,8 +298,9 @@ impl Document {
             Row::Pd(n) => {
                 let index = t.pd_index(n)?;
                 let entry = &t.pd_entries()[index];
-                let request = self.stairs.unsupported_request(index);
-                let link = self.links.link(index);
+                let tracks = self.tracks();
+                let request = tracks.stairs.unsupported_request(index);
+                let link = tracks.links.link(index);
                 let delay = link.and_then(|link| link.reply_to).map(|(_, ms)| format!("+{ms} ms"));
                 let missing = link.and_then(|link| link.missing);
                 let note = match (delay, missing) {

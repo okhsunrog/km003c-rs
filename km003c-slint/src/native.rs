@@ -4,9 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use km003c_lib::{
-    DeviceState, MeasurementSample, Preferences, RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity,
-};
+use km003c_lib::{DeviceState, Preferences, RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity};
 use slint::wgpu_31::WGPUConfiguration;
 use slint::{ComponentHandle, VecModel};
 use slint_realtime_plot::required_wgpu_settings;
@@ -257,20 +255,11 @@ fn install_renderer(app: &App, chart: chart::Shared) {
 
 /// Files on disk, and finding the meter again by discovery.
 impl Host for Files {
-    fn start_recording(
-        &mut self,
-        record_as: RecordAs,
-        identify: bool,
-        device: Option<&DeviceState>,
-        origin: Option<MeasurementSample>,
-    ) -> FilesUpdate {
-        Files::start_recording(self, record_as, identify, device, origin)
+    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate {
+        Files::start_recording(self, record_as, identify, device)
     }
     fn stop_recording(&mut self) -> FilesUpdate {
         Files::stop_recording(self)
-    }
-    fn push(&mut self, samples: &[MeasurementSample]) -> FilesUpdate {
-        Files::push(self, samples)
     }
     fn record_frame(&mut self, frame: &km003c_lib::bytes::Bytes, rate: SampleRate) -> FilesUpdate {
         Files::record_frame(self, frame, rate)
@@ -362,7 +351,11 @@ fn recover(runtime: &tokio::runtime::Handle, journal: std::path::PathBuf, app: s
 
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
+// Android hands the app over by value; this is its entry point.
+#[allow(clippy::needless_pass_by_value)]
 fn android_main(app: slint::android::AndroidApp) {
+    use slint::android::android_activity::WindowManagerFlags;
+
     // Android recreates the activity on configuration changes such as a theme
     // switch, calling android_main again in the same process. The tracing
     // subscriber is process-global and panics if installed twice.
@@ -384,7 +377,6 @@ fn android_main(app: slint::android::AndroidApp) {
     });
     // A meter is watched rather than touched, so keep the screen on while the
     // app is in front. The flag only affects this window.
-    use slint::android::android_activity::WindowManagerFlags;
     app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
 
     // Settings and journals stay private to the app. Recordings go to its

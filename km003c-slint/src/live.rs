@@ -107,16 +107,8 @@ impl FilesUpdate {
 pub trait Host {
     /// Start recording; a capture includes the meter's serial number and
     /// UUID when `identify` is set.
-    fn start_recording(
-        &mut self,
-        record_as: RecordAs,
-        identify: bool,
-        device: Option<&DeviceState>,
-        origin: Option<MeasurementSample>,
-    ) -> FilesUpdate;
+    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate;
     fn stop_recording(&mut self) -> FilesUpdate;
-    /// Measurements for a table being recorded.
-    fn push(&mut self, samples: &[MeasurementSample]) -> FilesUpdate;
     /// A response of the meter for a capture being recorded.
     fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate;
     fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate;
@@ -513,71 +505,35 @@ fn settings_rows(settings: &km003c_lib::Settings) -> Vec<InfoRow> {
 
 /// Set the Settings tab's controls to the meter's settings.
 fn show_changeable_settings(app: &slint::Weak<App>, settings: &km003c_lib::Settings) {
-    use km003c_lib::uom::si::ratio::percent;
-    let seconds = |time: Option<km003c_lib::uom::si::f64::Time>| time.map(|time| time.get::<second>().round() as u16);
-    let index_of = |table: [Option<u16>; 4], value: Option<u16>| {
-        table.iter().position(|&entry| entry == value).unwrap_or(0) as i32
-    };
-    let language = settings.language() as i32;
-    let brightness = settings.brightness().get::<percent>() as f32;
-    let dim = index_of(km003c_lib::DIM_DELAYS, seconds(settings.auto_dim_timeout()));
-    let saver = index_of(
-        km003c_lib::SCREEN_SAVER_DELAYS,
-        seconds(settings.screen_saver_timeout()),
-    );
-    let theme = settings.theme() as i32;
-    let orientation = settings.screen_orientation() as i32;
-    let auto_rotate = settings.auto_rotate();
+    let choices = settings.choices();
+    let position = |index: usize| i32::try_from(index).unwrap_or(0);
     let _ = app.upgrade_in_event_loop(move |app| {
-        app.global::<MeterSettings>().set_language(language);
-        app.global::<MeterSettings>().set_brightness(brightness);
-        app.global::<MeterSettings>().set_dim(dim);
-        app.global::<MeterSettings>().set_saver(saver);
-        app.global::<MeterSettings>().set_theme(theme);
-        app.global::<MeterSettings>().set_orientation(orientation);
-        app.global::<MeterSettings>().set_auto_rotate(auto_rotate);
-        app.global::<MeterSettings>().set_known(true);
+        let ui = app.global::<MeterSettings>();
+        ui.set_language(position(choices.language));
+        ui.set_brightness(f32::from(choices.brightness_percent));
+        ui.set_dim(position(choices.dim_after));
+        ui.set_saver(position(choices.screen_saver_after));
+        // The palette's eighth colour is not in the list.
+        ui.set_theme(choices.theme.map_or(-1, position));
+        ui.set_orientation(position(choices.screen_orientation));
+        ui.set_auto_rotate(choices.auto_rotate);
+        ui.set_known(true);
     });
 }
 
 /// The change the Settings tab asks for with `name` and `value`.
 fn setting_change(name: &str, value: i32) -> Option<km003c_lib::SettingChange> {
-    use km003c_lib::{Language, ScreenOrientation, SettingChange, ThemeColor};
-    let index = usize::try_from(value).ok()?;
-    Some(match name {
-        "language" => SettingChange::Language(if value == 0 {
-            Language::Chinese
-        } else {
-            Language::English
-        }),
-        "brightness" => SettingChange::Brightness(u8::try_from(value).ok()?),
-        "dim" => SettingChange::DimAfter(*km003c_lib::DIM_DELAYS.get(index)?),
-        "saver" => SettingChange::ScreenSaverAfter(*km003c_lib::SCREEN_SAVER_DELAYS.get(index)?),
-        "theme" => SettingChange::Theme(
-            [
-                ThemeColor::Blue,
-                ThemeColor::Green,
-                ThemeColor::Pink,
-                ThemeColor::Orange,
-                ThemeColor::Yellow,
-                ThemeColor::DarkGreen,
-                ThemeColor::Cyan,
-            ]
-            .get(index)
-            .copied()?,
-        ),
-        "orientation" => SettingChange::ScreenOrientation(
-            [
-                ScreenOrientation::Up,
-                ScreenOrientation::Right,
-                ScreenOrientation::Down,
-                ScreenOrientation::Left,
-            ]
-            .get(index)
-            .copied()?,
-        ),
+    use km003c_lib::Choice;
+    let choice = match name {
+        "language" => Choice::Language,
+        "brightness" => Choice::Brightness,
+        "dim" => Choice::DimAfter,
+        "saver" => Choice::ScreenSaverAfter,
+        "theme" => Choice::Theme,
+        "orientation" => Choice::ScreenOrientation,
         _ => return None,
-    })
+    };
+    km003c_lib::SettingChange::chosen(choice, usize::try_from(value).ok()?)
 }
 
 pub fn rate_index(rate: SampleRate) -> usize {
@@ -596,7 +552,6 @@ pub struct Pump<H: Host> {
     pd_trace_enabled: bool,
     identify: bool,
     device: Option<Arc<DeviceState>>,
-    latest: Option<MeasurementSample>,
 }
 
 impl<H: Host> Pump<H> {
@@ -626,7 +581,6 @@ impl<H: Host> Pump<H> {
             pd_trace_enabled,
             identify,
             device: None,
-            latest: None,
         }
     }
 
@@ -656,7 +610,7 @@ impl<H: Host> Pump<H> {
         let update = match command {
             UiCommand::StartRecording(record_as) => {
                 self.host
-                    .start_recording(record_as, self.identify, self.device.as_deref(), self.latest)
+                    .start_recording(record_as, self.identify, self.device.as_deref())
             }
             UiCommand::StopRecording => self.host.stop_recording(),
             UiCommand::LoadCatalog => self.host.request_catalog(&self.session, self.device.is_some()),
@@ -853,8 +807,6 @@ impl<H: Host> Pump<H> {
         let Some(&latest) = measurements.last() else {
             return;
         };
-        self.latest = Some(latest);
-        apply_files(&self.app, self.host.push(&measurements));
         if self.last_readout.elapsed() >= READOUT_INTERVAL {
             self.last_readout = Instant::now();
             update_ui(
