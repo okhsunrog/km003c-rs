@@ -426,27 +426,12 @@ pub(super) async fn stream(
             Ok(packet) => {
                 error_count = 0;
 
-                let mut samples = Vec::new();
-                let mut pd_events = None;
-                let mut pd_status = None;
-                let mut pd_trace = None;
-                for payload in packet.into_payloads() {
-                    match payload {
-                        PayloadData::AdcQueue(queue) if samples.is_empty() => samples = queue.samples,
-                        PayloadData::PdEvents(stream) if pd_events.is_none() => pd_events = Some(stream),
-                        PayloadData::PdStatus(status) if pd_status.is_none() => pd_status = Some(status),
-                        PayloadData::PdTrace(trace) if pd_trace.is_none() => pd_trace = Some(trace),
-                        _ => {}
-                    }
-                }
-
-                if acquiring && !samples.is_empty() {
-                    debug!("Received {} samples", samples.len());
+                let Some(had_samples) = report(packet, acquiring, tx) else {
+                    warn!("UI closed, stopping");
+                    break;
+                };
+                if had_samples {
                     last_samples = Instant::now();
-                    if tx.send(SessionEvent::Samples(samples)).is_err() {
-                        warn!("UI closed, stopping");
-                        break;
-                    }
                 } else if acquiring && last_samples.elapsed() >= STALL_TIMEOUT {
                     warn!(
                         "No AdcQueue samples for {:.1} s, restarting streaming",
@@ -460,19 +445,6 @@ pub(super) async fn stream(
                         break;
                     }
                     last_samples = Instant::now();
-                }
-
-                if let Some(stream) = pd_events {
-                    let _ = tx.send(SessionEvent::PdStatusUpdate(stream.preamble));
-                    let _ = tx.send(SessionEvent::PdEvents(stream.events));
-                }
-                if let Some(status) = pd_status {
-                    let _ = tx.send(SessionEvent::PdStatusUpdate(status));
-                }
-                if let Some(trace) = pd_trace
-                    && (!trace.state_events.is_empty() || !trace.protocol_events.is_empty())
-                {
-                    let _ = tx.send(SessionEvent::PdTrace(trace));
                 }
             }
             Err(e) => {
@@ -503,6 +475,44 @@ pub(super) async fn stream(
     if !reconnect_when_present && let Some(error) = terminal_error {
         let _ = tx.send(SessionEvent::Error(error));
     }
+}
+
+/// Send what a stream response carries as events: its samples while
+/// acquiring, PD events after their status block, status blocks, and a
+/// trace with entries. Returns whether samples were sent, or `None` when the
+/// front end has gone.
+pub(super) fn report(packet: Packet, acquiring: bool, tx: &mpsc::UnboundedSender<SessionEvent>) -> Option<bool> {
+    let mut samples = Vec::new();
+    let mut pd_events = None;
+    let mut pd_status = None;
+    let mut pd_trace = None;
+    for payload in packet.into_payloads() {
+        match payload {
+            PayloadData::AdcQueue(queue) if samples.is_empty() => samples = queue.samples,
+            PayloadData::PdEvents(stream) if pd_events.is_none() => pd_events = Some(stream),
+            PayloadData::PdStatus(status) if pd_status.is_none() => pd_status = Some(status),
+            PayloadData::PdTrace(trace) if pd_trace.is_none() => pd_trace = Some(trace),
+            _ => {}
+        }
+    }
+    let had_samples = acquiring && !samples.is_empty();
+    if had_samples {
+        debug!("Received {} samples", samples.len());
+        tx.send(SessionEvent::Samples(samples)).ok()?;
+    }
+    if let Some(stream) = pd_events {
+        let _ = tx.send(SessionEvent::PdStatusUpdate(stream.preamble));
+        let _ = tx.send(SessionEvent::PdEvents(stream.events));
+    }
+    if let Some(status) = pd_status {
+        let _ = tx.send(SessionEvent::PdStatusUpdate(status));
+    }
+    if let Some(trace) = pd_trace
+        && (!trace.state_events.is_empty() || !trace.protocol_events.is_empty())
+    {
+        let _ = tx.send(SessionEvent::PdTrace(trace));
+    }
+    Some(had_samples)
 }
 
 pub(super) fn acquisition_attribute_mask(acquiring: bool, pd_trace_enabled: bool) -> AttributeSet {

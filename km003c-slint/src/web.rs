@@ -594,8 +594,14 @@ pub fn start() -> Result<(), JsValue> {
     });
     KEEPER.with(|cell| *cell.borrow_mut() = Some(keeper));
 
-    // The meter: the session runs on the page's own executor.
-    let (session, events) = Session::spawn();
+    // The meter: the session runs on the page's own executor. A demo plays
+    // a capture the page fetched in its place.
+    let replay = demo_capture();
+    let replaying = replay.is_some();
+    let (session, events) = match replay {
+        Some(capture) => Session::replay(capture, km003c_lib::session::ReplayOptions::default()),
+        None => Session::spawn(),
+    };
     let (commands, command_rx) = tokio::sync::mpsc::unbounded_channel();
     let pump = Pump::new(
         session.clone(),
@@ -620,7 +626,12 @@ pub fn start() -> Result<(), JsValue> {
                 })
                 .unwrap_or(SampleRate::Sps50);
             let _ = session.disconnect();
-            choose_meter(session.clone(), rate, weak.clone());
+            if replaying {
+                // A demo starts over.
+                let _ = session.connect(rate, false);
+            } else {
+                choose_meter(session.clone(), rate, weak.clone());
+            }
         });
     }
     {
@@ -643,7 +654,7 @@ pub fn start() -> Result<(), JsValue> {
         );
     }
     // A meter the page was allowed to use before connects without asking.
-    {
+    if !replaying {
         let session = session.clone();
         let weak = app.as_weak();
         let rate = preferences.sample_rate;
@@ -673,6 +684,31 @@ pub fn start() -> Result<(), JsValue> {
     APP.with(|slot| *slot.borrow_mut() = Some((app, state)));
     slint::run_event_loop().map_err(|e| e.to_string().into())
 }
+/// The capture the page fetched for a demo (`window.km003cReplay`), if it
+/// did and it reads.
+fn demo_capture() -> Option<km003c_lib::capture::Capture> {
+    let window = web_sys_window()?;
+    let replay = js_sys::Reflect::get(&window, &"km003cReplay".into()).ok()?;
+    if replay.is_undefined() {
+        return None;
+    }
+    let bytes = js_sys::Reflect::get(&replay, &"bytes".into()).ok()?;
+    let bytes = js_sys::Uint8Array::new(&bytes).to_vec();
+    match km003c_lib::capture::Capture::read(&bytes) {
+        Ok(capture) => Some(capture),
+        Err(error) => {
+            web_sys_warn(&format!("The demo capture does not read: {error}"));
+            None
+        }
+    }
+}
+
+fn web_sys_window() -> Option<JsValue> {
+    js_sys::Reflect::get(&js_sys::global(), &"window".into())
+        .ok()
+        .filter(|window| !window.is_undefined())
+}
+
 #[wasm_bindgen]
 pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
     APP.with(|slot| {

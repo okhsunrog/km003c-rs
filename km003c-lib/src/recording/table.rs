@@ -127,6 +127,7 @@ pub(crate) fn measurement_columns() -> Vec<TableColumn> {
 }
 
 /// The schema's columns and the Unix time column after them.
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "export")), allow(dead_code))]
 pub(crate) fn columns_with_unix_time() -> Vec<TableColumn> {
     let mut columns = measurement_columns();
     columns.push(TableColumn {
@@ -140,6 +141,7 @@ pub(crate) fn columns_with_unix_time() -> Vec<TableColumn> {
 /// accumulator's, not relative to the first sample) as a table, with the
 /// host's Unix time of each sample after the schema's columns when
 /// `started_unix_ms` is given. `metadata` goes into a Parquet footer.
+#[cfg_attr(all(target_arch = "wasm32", not(feature = "export")), allow(dead_code))]
 pub(crate) fn write_measurements<W: Write + Send>(
     out: W,
     format: RecordingFormat,

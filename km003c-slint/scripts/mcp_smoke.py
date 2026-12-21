@@ -68,6 +68,50 @@ class Mcp:
             raise AssertionError(f"Expected one {role} {label!r}, got {handles}")
         return handles[0]
 
+    def find_labelled(self, root, label):
+        """The element labelled `label`, of whatever role."""
+        result = self.data(
+            "query_element_descendants",
+            elementHandle=root,
+            queryStack=[{"matchDescendants": True}, {"matchElementAccessibleLabel": label}],
+            findAll=True,
+        )
+        handles = list({
+            (handle["index"], handle["generation"]): handle
+            for handle in result.get("elementHandles", [])
+        }.values())
+        if not handles:
+            raise AssertionError(f"Nothing labelled {label!r}")
+        return handles[0]
+
+    def first(self, root, label, role):
+        """The first element labelled `label` with `role`; the header's and a
+        page's record buttons are the same command."""
+        result = self.data(
+            "query_element_descendants",
+            elementHandle=root,
+            queryStack=[
+                {"matchDescendants": True},
+                {"matchElementAccessibleRole": role},
+                {"matchElementAccessibleLabel": label},
+            ],
+            findAll=True,
+        )
+        handles = result.get("elementHandles", [])
+        if not handles:
+            raise AssertionError(f"No {role} {label!r}")
+        return handles[0]
+
+    def wait_for(self, root, label, role="Text", timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return self.first(root, label, role)
+            except AssertionError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.1)
+
     def click(self, root, label, role="Button"):
         handle = self.find(root, label, role)
         self.call("click_element", elementHandle=handle)
@@ -206,6 +250,105 @@ def exercise(binary, output, backend="headless-software"):
                     process.wait()
 
 
+def start(binary, arguments, home, log, backend):
+    """Start the app with `arguments` under `home`; the MCP client and the
+    root element and window, once it shows one."""
+    env = os.environ.copy()
+    for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+        env.pop(key, None)
+    env.update({
+        "HOME": str(home),
+        "XDG_CONFIG_HOME": str(home / "config"),
+        "XDG_DATA_HOME": str(home / "data"),
+        "XDG_CACHE_HOME": str(home / "cache"),
+        "XDG_STATE_HOME": str(home / "state"),
+        "SLINT_BACKEND": backend,
+        "SLINT_MCP_HOST": "127.0.0.1",
+        "SLINT_SCALE_FACTOR": "1",
+        "KM003C_AUTO_CONNECT": "0",
+    })
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
+    env["SLINT_MCP_PORT"] = str(port)
+    process = subprocess.Popen([str(binary), *arguments], env=env, stdout=log, stderr=subprocess.STDOUT)
+    client = Mcp(port)
+    deadline = time.monotonic() + 30
+    while True:
+        if process.poll() is not None:
+            raise RuntimeError(f"App exited with {process.returncode}")
+        try:
+            windows = client.data("list_windows").get("windowHandles", [])
+            if windows:
+                break
+        except (URLError, ConnectionError, TimeoutError):
+            pass
+        if time.monotonic() >= deadline:
+            process.kill()
+            raise TimeoutError("MCP did not expose a window within 30 seconds")
+        time.sleep(0.1)
+    window = windows[0]
+    root = client.data("get_window_properties", windowHandle=window)["rootElementHandle"]
+    return process, client, window, root
+
+
+def stop(process):
+    process.terminate()
+    try:
+        process.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def record_replay(binary, output, backend="headless-software"):
+    """Replay a capture as a meter, record it as CSV from the Files tab, and
+    check the capture and the two tables the recording leaves."""
+    with tempfile.TemporaryDirectory(prefix="km003c-slint-replay-") as directory:
+        home = Path(directory)
+        fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/negotiation.km003c"
+        with (output / "replay.log").open("w") as log:
+            process, client, window, root = start(
+                binary, ["--replay", str(fixture), "--speed", "4"], home, log, backend
+            )
+            try:
+                client.click(root, "Files", "Tab")
+                client.call("click_element", elementHandle=client.find_labelled(root, "CSV"))
+                client.wait_for(root, "Start recording", "Button")
+                # The replay streams once its first samples arrive.
+                time.sleep(1)
+                client.call("click_element", elementHandle=client.first(root, "Start recording", "Button"))
+                # At four times the speed, 4 s are 16 s of the capture, which
+                # has a PD exchange every 10 s.
+                time.sleep(4)
+                client.call("click_element", elementHandle=client.wait_for(root, "Stop recording", "Button"))
+                deadline = time.monotonic() + 15
+                while True:
+                    tables = sorted(home.rglob("km003c-live-*.pd.csv"))
+                    if tables:
+                        break
+                    if time.monotonic() >= deadline:
+                        found = sorted(str(path) for path in home.rglob("km003c-live-*"))
+                        raise TimeoutError(f"No PD table after recording; found {found}")
+                    time.sleep(0.1)
+                pd_table = tables[0]
+                stem = pd_table.name.removesuffix(".pd.csv")
+                capture = pd_table.with_name(stem + ".km003c")
+                measurements = pd_table.with_name(stem + ".csv")
+                assert capture.stat().st_size > 0, capture
+                rows = measurements.read_text().splitlines()
+                assert rows[0].startswith("elapsed_us,sample_index,"), rows[0]
+                # About 4 s at 1000 SPS.
+                assert len(rows) > 2000, len(rows)
+                pd_rows = pd_table.read_text()
+                messages = [line for line in pd_rows.splitlines()[1:] if ",message,SOP," in line]
+                assert any(",Request," in line for line in messages), pd_rows[:500]
+                client.screenshot(window, output / "replay-recorded.png")
+                return [f"replayed and recorded {len(rows) - 1} samples and the PD negotiation"]
+            finally:
+                stop(process)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
@@ -215,9 +358,11 @@ def main():
     binary = args.binary.resolve(strict=True)
     if args.output_dir:
         exercise(binary, args.output_dir.resolve(), args.backend)
+        print("Replay recording passed:", *record_replay(binary, args.output_dir.resolve(), args.backend))
     else:
         with tempfile.TemporaryDirectory(prefix="km003c-slint-mcp-") as directory:
             exercise(binary, Path(directory), args.backend)
+            print("Replay recording passed:", *record_replay(binary, Path(directory), args.backend))
 
 
 if __name__ == "__main__":

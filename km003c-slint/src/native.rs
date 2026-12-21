@@ -97,9 +97,17 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         },
     );
     #[cfg(not(target_os = "android"))]
-    let argument = std::env::args_os().nth(1);
+    let arguments: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     #[cfg(target_os = "android")]
-    let argument: Option<std::ffi::OsString> = None;
+    let arguments: Vec<std::ffi::OsString> = Vec::new();
+    let replay = match replay_arguments(&arguments) {
+        Ok(replay) => replay,
+        Err(error) => {
+            eprintln!("km003c-slint: {error}");
+            std::process::exit(2);
+        }
+    };
+    let argument = arguments.into_iter().next().filter(|_| replay.is_none());
     let open_live = argument.is_none();
     // The argument is a capture file, or a link to a shared one.
     let link = argument
@@ -114,9 +122,13 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     }
     install_capture_list(&app, &dirs.recordings, open);
 
+    let replaying = replay.is_some();
     let (session, events) = {
         let _guard = runtime.enter();
-        Session::spawn()
+        match replay {
+            Some((capture, options)) => Session::replay(capture, options),
+            None => Session::spawn(),
+        }
     };
     let (commands, command_rx) = mpsc::unbounded_channel();
     recover(runtime.handle(), dirs.journal.clone(), app.as_weak());
@@ -129,7 +141,9 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         preferences.identify_in_captures,
     );
     runtime.spawn(pump.run(events, command_rx));
-    if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
+    if replaying {
+        // The replay connects by itself.
+    } else if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
         let _ = session.connect(initial_rate, USB_RESET);
     } else {
         app.global::<Meter>()
@@ -295,6 +309,37 @@ impl Host for Files {
             let _ = session.connect(rate, USB_RESET);
         });
     }
+}
+
+/// `--replay FILE [--speed N] [--once]`: play a capture as if its meter
+/// were connected, for trying the app without one.
+fn replay_arguments(
+    arguments: &[std::ffi::OsString],
+) -> Result<Option<(km003c_lib::capture::Capture, km003c_lib::session::ReplayOptions)>, String> {
+    if arguments.first().is_none_or(|first| first != "--replay") {
+        return Ok(None);
+    }
+    let path = arguments.get(1).ok_or("--replay needs a .km003c capture")?;
+    let mut options = km003c_lib::session::ReplayOptions::default();
+    let mut rest = arguments[2..].iter();
+    while let Some(argument) = rest.next() {
+        match argument.to_str() {
+            Some("--speed") => {
+                options.speed = rest
+                    .next()
+                    .and_then(|speed| speed.to_str())
+                    .and_then(|speed| speed.parse().ok())
+                    .filter(|speed: &f64| speed.is_finite() && *speed > 0.0)
+                    .ok_or("--speed needs a number above 0")?;
+            }
+            Some("--once") => options.looped = false,
+            _ => return Err(format!("unknown argument {}", argument.to_string_lossy())),
+        }
+    }
+    let bytes = std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.to_string_lossy()))?;
+    let capture = km003c_lib::capture::Capture::read(&bytes)
+        .map_err(|error| format!("{} is not a capture: {error}", path.to_string_lossy()))?;
+    Ok(Some((capture, options)))
 }
 
 /// Convert the journals of recordings an earlier run did not finish.

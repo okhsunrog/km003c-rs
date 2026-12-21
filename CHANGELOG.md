@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `Session::replay` plays a capture as if its meter were connected: it
+  builds the meter's responses again from the capture's payloads, keeps
+  their timing (`ReplayOptions::speed`, looping by default) and sends the
+  session's events, responses included, so a front end shows and records a
+  replay as it would the meter; settings and stored recordings answer as
+  with no meter. The Slint app plays one with `--replay FILE [--speed N]
+  [--once]`, the web app with `?demo` (or `?demo=name.km003c`), and without
+  WebUSB the web app now shows the demo where it showed a still capture.
+  The MCP smoke test records a replay as CSV and checks the capture and
+  both tables, so recording is tested without a meter.
+
 - PD exports of a capture (`km003c_lib::export`, the `export` feature):
   the PD table, `pd/1`, one row per entry with the fields of `PdRecord`
   and on the measurements' time axis, in Parquet or CSV; the PD messages

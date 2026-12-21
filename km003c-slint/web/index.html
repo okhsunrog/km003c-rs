@@ -28,6 +28,18 @@
     const useWebGPU = adapter && !adapter.info?.isFallbackAdapter;
     const { default: init, load_capture, open_share, set_share_server, set_webusb } =
       await import(useWebGPU ? './compute/km003c_slint.js' : './webgl/km003c_slint.js');
+    // `?demo` (or `?demo=name.km003c`) plays a capture served next to the
+    // page as if its meter were connected, as does a browser without
+    // WebUSB, where no meter could be. The app looks for it as it starts.
+    const capture = params.get('capture');
+    const demo = params.has('demo') || (!navigator.usb && capture === null && !params.has('share'));
+    if (demo) {
+      const name = params.get('demo') || 'phone-live.km003c';
+      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
+      const replay = await fetch('./' + name);
+      if (!replay.ok) throw new Error('Could not load ' + name);
+      window.km003cReplay = { name, bytes: new Uint8Array(await replay.arrayBuffer()) };
+    }
     try {
       await init();
     } catch (error) {
@@ -47,10 +59,9 @@
       // `#t=12.3` shows that moment.
       const time = location.hash.match(/(?:^#|&)t=(-?[\d.]+)/)?.[1];
       open_share(share, time === undefined ? undefined : parseFloat(time));
-    } else if (params.has('capture') || !navigator.usb) {
+    } else if (capture !== null) {
       // `?capture=name.km003c` opens a capture served next to the page.
-      // Without WebUSB there is no meter to show, so an example stands in.
-      const name = params.get('capture') ?? 'phone-live.km003c';
+      const name = capture;
       if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
       const example = await fetch('./' + name);
       if (!example.ok) throw new Error('Could not load ' + name);

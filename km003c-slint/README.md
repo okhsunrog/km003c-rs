@@ -103,6 +103,16 @@ on the command line opens a recording in the same chart, which then shows
 the whole capture; **Back to the meter** returns to the live data. Opening a
 file at launch skips device discovery.
 
+## Without a meter
+
+`km003c-slint --replay capture.km003c` plays a capture as if its meter were
+connected, with the capture's timing: the chart, the PD markers and the
+packet list follow it, and recording saves it again. `--speed 4` plays it
+four times as fast and `--once` stops at its end instead of starting over.
+The web app does the same with `?demo`, playing the capture of a phone
+charging that is served beside it, or `?demo=name.km003c`; browsers without
+WebUSB start with it.
+
 ## Files
 
 The record button in the header records from any tab, by default a `.km003c`

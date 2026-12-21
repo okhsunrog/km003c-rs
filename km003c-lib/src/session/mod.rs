@@ -7,6 +7,7 @@
 //!
 //! Where enumeration is unavailable, such as on Android, open the device
 //! yourself and hand it over with [`Session::connect_device`].
+//! [`Session::replay`] plays a capture back instead of a meter.
 
 use crate::runtime::Instant;
 use std::sync::Arc;
@@ -21,15 +22,19 @@ use tracing::{debug, error, info, warn};
 
 use crate::device::{PID, VID};
 use crate::error::KMError;
-use crate::message::PayloadData;
+use crate::message::{Packet, PayloadData};
 use crate::packet::{Attribute, AttributeSet};
 use crate::pd::{PdEvent, PdStatus};
 use crate::{
     AdcQueueSample, DeviceConfig, DeviceSelector, DeviceState, KM003C, LogMetadata, OfflineLog, PdTrace, SampleRate,
 };
 
+#[cfg(feature = "capture")]
+mod replay;
 mod worker;
 
+#[cfg(feature = "capture")]
+pub use replay::{POLL_MS as REPLAY_POLL_MS, ReplayOptions};
 pub use worker::is_device_disconnect;
 
 /// What the session task reports to the front end.
@@ -170,6 +175,28 @@ impl Session {
             Self {
                 commands: command_tx,
                 reserved,
+            },
+            event_rx,
+        )
+    }
+
+    /// A session that plays `capture` back as if its meter were connected,
+    /// with the capture's timing, for trying a front end without a KM003C.
+    /// It connects at once and answers commands as a session does: what a
+    /// replay cannot do, such as settings or the meter's own recordings,
+    /// fails as with a disconnected meter.
+    #[cfg(feature = "capture")]
+    pub fn replay(
+        capture: crate::capture::Capture,
+        options: ReplayOptions,
+    ) -> (Self, mpsc::UnboundedReceiver<SessionEvent>) {
+        let (event_tx, event_rx) = mpsc::unbounded_channel();
+        let (command_tx, command_rx) = mpsc::unbounded_channel();
+        crate::runtime::spawn(replay::run(Arc::new(capture), options, event_tx, command_rx));
+        (
+            Self {
+                commands: command_tx,
+                reserved: Arc::default(),
             },
             event_rx,
         )
