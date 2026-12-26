@@ -692,24 +692,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- `inspect` counted charge and energy for up to 33 s while the meter was
-  away and its clock started over, as if the current had gone on, and then
-  showed them as flowing both ways; it now leaves out the time the
-  cumulative columns leave out.
-- Closing the Slint app while it recorded lost what was recorded since the
-  capture's last block, up to ten seconds or all of a short recording, left
-  a file that looked complete and wrote no table. The app now finishes the
-  capture and its tables before it ends, also a table still being written.
-- A part saved or shared from a capture kept the start time of the whole,
-  so its wall-clock times (`inspect --time local`, `unix_time_ms`) were off
-  by where it began. `Capture::slice` moves `started_unix_ms` to the part's
-  first sample, and the app's live data starts when its first sample came,
-  not when the meter connected or its metadata last changed.
-- `km003c export --force` with `--markers` naming the output or its PD
-  table wrote the markers over them and succeeded; it now refuses two
-  outputs to one file, and writes the markers through a new file renamed
-  into place like the other outputs.
-
 - From the reviews, the rest:
   - A reopened capture showed no firmware trace, and counted a change of
     sample rate as missing or repeated samples; it loads the trace and
@@ -939,11 +921,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- The live table recorder (`Recorder`, `RecordingEvent`,
-  `RecordingSummary`), its crash journal and `recover_interrupted`, which no
-  release had: the app and the CLI record captures and export tables from
-  them. Journals a build from `main` left after a crash are no longer
-  converted.
 - The `polars` feature and what it brought: `measurements_to_dataframe`,
   `OfflineRecordingView::to_dataframe`, `recording_schema`, the
   `km003c_lib::polars` re-export and `RecordingError::Polars`. Use
