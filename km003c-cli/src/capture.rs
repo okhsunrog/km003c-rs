@@ -673,10 +673,14 @@ pub fn export(args: &ExportArgs) -> Result {
     let export = CaptureExport::new(&capture)?;
     let pd_table = (table.is_some() && !args.no_pd && export.has_pd()).then(|| pd_table_path(&args.output));
     // Every output is checked before any is written.
-    for path in std::iter::once(&args.output)
+    let outputs: Vec<&PathBuf> = std::iter::once(&args.output)
         .chain(pd_table.as_ref())
         .chain(args.markers.as_ref())
-    {
+        .collect();
+    for (index, path) in outputs.iter().enumerate() {
+        if outputs[..index].iter().any(|other| same_target(other, path)) {
+            return Err(format!("two outputs would go to {}", path.display()).into());
+        }
         writable(path, &args.file, args.force)?;
     }
 
@@ -729,7 +733,7 @@ pub fn export(args: &ExportArgs) -> Result {
         }
     }
     if let Some(path) = &args.markers {
-        let count = write_markers(path, export.timeline(), args.force)?;
+        let count = write_markers(path, export.timeline())?;
         writeln!(stdout, "Wrote {count} markers to {}", path.display())?;
     }
     Ok(())
@@ -790,6 +794,18 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Whether two output paths, which may not exist yet, lead to one file.
+fn same_target(a: &Path, b: &Path) -> bool {
+    let place = |path: &Path| {
+        let parent = match path.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        Some((parent.canonicalize().ok()?, path.file_name()?.to_owned()))
+    };
+    a == b || same_file(a, b) || place(a).is_some_and(|a| place(b) == Some(a))
+}
+
 /// Write the measurements of the capture at `path` to `output`, with a
 /// `unix_time_ms` column if asked; returns how many.
 pub fn export_measurements(
@@ -835,7 +851,7 @@ fn marker_json(timeline: &Timeline, marker: &Timed<Marker>) -> Value {
 
 /// Write a capture's markers as CSV: `elapsed_us`, `device_time_ms`,
 /// `unix_time_ms` (the host's time when each was added), `kind` and `text`.
-fn write_markers(path: &Path, timeline: &Timeline, force: bool) -> Result<usize> {
+fn write_markers(path: &Path, timeline: &Timeline) -> Result<usize> {
     let mut text = String::from("elapsed_us,device_time_ms,unix_time_ms,kind,text\n");
     for marker in timeline.markers() {
         let json = marker_json(timeline, marker);
@@ -851,17 +867,7 @@ fn write_markers(path: &Path, timeline: &Timeline, force: bool) -> Result<usize>
         text.push_str(&row.join(","));
         text.push('\n');
     }
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true);
-    if force {
-        options.create(true).truncate(true);
-    } else {
-        options.create_new(true);
-    }
-    let mut file = options
-        .open(path)
-        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-    file.write_all(text.as_bytes())?;
+    save(path, text.as_bytes())?;
     Ok(timeline.markers().len())
 }
 
@@ -1033,13 +1039,36 @@ pub(crate) mod tests {
         assert_eq!(marker.time_ms, 11_900);
         assert_eq!(marker.value, note);
         let csv = scratch.0.join("markers.csv");
-        assert_eq!(write_markers(&csv, &timeline, false).unwrap(), 1);
+        assert_eq!(write_markers(&csv, &timeline).unwrap(), 1);
         assert_eq!(
             std::fs::read_to_string(&csv).unwrap(),
             "elapsed_us,device_time_ms,unix_time_ms,kind,text\n1900000,11900,1797000000000,\"note\",\"phone \"\"A\"\", plugged\"\n"
         );
-        assert!(write_markers(&csv, &timeline, false).is_err());
-        assert!(write_markers(&csv, &timeline, true).is_ok());
+
+        // An existing file is kept without --force, and with it no output
+        // replaces another of the same export.
+        let args = |output: &str, markers: &str, force| ExportArgs {
+            file: path.clone(),
+            output: scratch.0.join(output),
+            format: None,
+            force,
+            no_pd: false,
+            good_crc: false,
+            unix_time: false,
+            resample: None,
+            markers: Some(scratch.0.join(markers)),
+        };
+        assert!(export(&args("run.csv", "markers.csv", false)).is_err());
+        assert!(!scratch.0.join("run.csv").exists());
+        export(&args("run.csv", "markers.csv", true)).unwrap();
+        for (markers, force) in [("run.csv", true), ("./run.csv", true), ("new.csv", false)] {
+            let output = if force { "run.csv" } else { "new.csv" };
+            let refused = export(&args(output, markers, force)).unwrap_err().to_string();
+            assert!(refused.contains("two outputs"), "{refused}");
+        }
+        assert!(!scratch.0.join("new.csv").exists());
+        let kept = std::fs::read_to_string(scratch.0.join("run.csv")).unwrap();
+        assert!(kept.starts_with("elapsed_us,sample_index,"), "{kept}");
     }
 
     #[test]

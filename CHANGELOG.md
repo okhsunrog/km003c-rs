@@ -697,6 +697,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   by where it began. `Capture::slice` moves `started_unix_ms` to the part's
   first sample, and the app's live data starts when its first sample came,
   not when the meter connected or its metadata last changed.
+- `km003c export --force` with `--markers` naming the output or its PD
+  table wrote the markers over them and succeeded; it now refuses two
+  outputs to one file, and writes the markers through a new file renamed
+  into place like the other outputs.
 
 - From the reviews, the rest:
   - A reopened capture showed no firmware trace, and counted a change of
