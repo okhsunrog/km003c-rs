@@ -13,13 +13,14 @@ use km003c_lib::recording::{
     RecordingFormat, RecordingMetadata, write_atomically, write_measurement_recording,
     write_measurement_recording_with_unix_time,
 };
+use km003c_lib::summary::{Contract, ContractEnd, Spread, Stats, contracts};
 use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
 
 use crate::Result;
 use crate::live::{marker_text, pd_line};
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
-use crate::summary::{Contract, End, Stats, contracts};
+use crate::summary::{contract_json, stats_json};
 use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
 
 #[derive(Debug, Args)]
@@ -160,9 +161,9 @@ pub fn inspect(args: &InfoArgs) -> Result {
     let samples = window.samples(&timeline);
     let contracts: Vec<_> = contracts(&capture, &timeline)?
         .into_iter()
-        .filter_map(|contract| contract.within(window.from_ms, window.to_ms, timeline.samples()))
+        .filter_map(|contract| contract.within(window.from_ms, window.to_ms, &timeline))
         .collect();
-    let stats = Stats::over(timeline.samples(), samples.clone());
+    let stats = timeline.stats(samples.clone());
     let windows = args
         .every
         .map(|every| windows(&timeline, samples, &window, every))
@@ -340,7 +341,7 @@ fn print_contracts(contracts: &[Contract], timeline: &Timeline, clock: &Clock) {
     let duration_width = rows.iter().map(|(_, duration)| duration.len()).max().unwrap_or(0);
     for (contract, (stamp, duration)) in contracts.iter().zip(rows) {
         let until = match contract.ended_by {
-            End::Request | End::Capture | End::Interval => String::new(),
+            ContractEnd::Request | ContractEnd::Capture | ContractEnd::Interval => String::new(),
             ended_by => format!("; until {}", ended_by.name().replace('_', " ")),
         };
         println!(
@@ -449,7 +450,7 @@ fn windows(
         slices.push(Slice {
             start_ms,
             samples: begin..index,
-            stats: Stats::over(samples, begin..index),
+            stats: timeline.stats(begin..index),
         });
         start_ms = stop_ms;
     }
@@ -476,6 +477,7 @@ fn resampled(timeline: &Timeline, every: std::time::Duration) -> Vec<Measurement
             let last = &samples[slice.samples.end - 1].value;
             let closing = &samples[slice.samples.end.min(samples.len() - 1)].value;
             let lead_ms = first.time_ms - slice.start_ms;
+            let lines_uv = stats.lines_uv.unwrap_or_default();
             let window = || samples.range(slice.samples.clone()).map(|sample| &sample.value);
             MeasurementSample {
                 elapsed_us: first.value.elapsed_us.saturating_sub(lead_ms * 1000),
@@ -504,10 +506,10 @@ fn resampled(timeline: &Timeline, every: std::time::Duration) -> Vec<Measurement
                 energy_uwh: closing.energy_uwh,
                 charge_throughput_uah: closing.charge_throughput_uah,
                 energy_throughput_uwh: closing.energy_throughput_uwh,
-                cc1_uv: stats.lines_uv[0].round() as i64,
-                cc2_uv: stats.lines_uv[1].round() as i64,
-                dp_uv: stats.lines_uv[2].round() as i64,
-                dm_uv: stats.lines_uv[3].round() as i64,
+                cc1_uv: lines_uv[0].round() as i64,
+                cc2_uv: lines_uv[1].round() as i64,
+                dp_uv: lines_uv[2].round() as i64,
+                dm_uv: lines_uv[3].round() as i64,
             }
         })
         .collect()
@@ -537,7 +539,7 @@ fn print_windows(slices: &[Slice], every: std::time::Duration, timeline: &Timeli
             println!("  {stamp:>width$}  {:>7}  no samples", 0);
             continue;
         };
-        let spread = |spread: crate::summary::Spread| {
+        let spread = |spread: Spread| {
             format!(
                 "{:>8.3} {:>8.3} {:>8.3}",
                 spread.mean / 1e6,
@@ -943,13 +945,13 @@ fn inspect_json(
                 }));
                 json!({"from": place(window.from_ms), "to": place(window.to_ms)})
             }),
-            "measurements": stats.map(Stats::json),
-            "contracts": contracts.iter().map(|contract| contract.json(timeline, clock)).collect::<Vec<_>>(),
+            "measurements": stats.map(stats_json),
+            "contracts": contracts.iter().map(|contract| contract_json(contract, timeline, clock)).collect::<Vec<_>>(),
             "windows": windows.iter().map(|slice| json!({
                 "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
                 "start_device_time_ms": timeline.device_ms(slice.start_ms),
                 "start_unix_ms": clock.unix_ms(timeline, slice.start_ms),
-                "measurements": slice.stats.as_ref().map(Stats::json),
+                "measurements": slice.stats.as_ref().map(stats_json),
             })).collect::<Vec<_>>(),
         },
         "markers": timeline
@@ -1086,7 +1088,7 @@ pub(crate) mod tests {
         };
         let range = window.samples(&timeline);
         assert_eq!(range.len(), 30);
-        let stats = Stats::over(timeline.samples(), range.clone()).unwrap();
+        let stats = timeline.stats(range.clone()).unwrap();
         assert_eq!(stats.vbus_uv.mean, 9e6);
         // Three seconds at -1 A, the sample after the interval closing it.
         assert!(

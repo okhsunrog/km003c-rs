@@ -576,6 +576,19 @@ impl Timeline {
         indices_in(&self.samples, range)
     }
 
+    /// VBUS, current and power over the samples at `range`, and what
+    /// flowed; `None` without any. The sample after the range closes its
+    /// last interval, so consecutive ranges add up.
+    pub fn stats(&self, range: std::ops::Range<usize>) -> Option<crate::summary::Stats> {
+        let end = range.end.min(self.samples.len());
+        let count = end.checked_sub(range.start)?;
+        let closed = (end + 1).min(self.samples.len());
+        crate::summary::Stats::of(
+            self.samples.range(range.start..closed).map(|sample| &sample.value),
+            count,
+        )
+    }
+
     /// Indices of the PD entries inside `range`.
     pub fn pd_entries_in(&self, range: &RangeInclusive<u64>) -> std::ops::Range<usize> {
         indices_in(&self.pd_entries, range)

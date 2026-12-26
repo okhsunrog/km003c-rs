@@ -42,6 +42,7 @@ pub mod recording;
 pub mod session;
 pub mod settings;
 pub mod stream;
+pub mod summary;
 pub mod time_view;
 #[cfg(feature = "usbpd")]
 pub mod timeline;

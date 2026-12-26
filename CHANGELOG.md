@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `km003c_lib::summary`, what `km003c inspect` sums up, for every front
+  end: `Timeline::stats` and `OfflineRecordingView::stats` give VBUS,
+  current and power (minimum, mean over time, maximum), charge and energy
+  over a range of samples, and `contracts` the PD contracts of a capture in
+  turn with the same for each.
+
 - `Settings::choices` and `SettingChange::chosen`: the changeable settings
   as positions in the lists of the meter's menus (`Choice`, `Choices`,
   `Language::ALL`, `ThemeColor::CHOOSABLE`, `ScreenOrientation::ALL`), so a

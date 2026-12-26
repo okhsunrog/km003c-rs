@@ -90,6 +90,16 @@ impl OfflineRecordingView {
             .collect();
         Self { log, samples }
     }
+
+    /// VBUS, current and power over the samples at `range`, and what flowed
+    /// as the meter counted it; `None` without any. The sample after the
+    /// range closes its last interval, so consecutive ranges add up.
+    pub fn stats(&self, range: std::ops::Range<usize>) -> Option<crate::summary::Stats> {
+        let end = range.end.min(self.samples.len());
+        let count = end.checked_sub(range.start)?;
+        let closed = (end + 1).min(self.samples.len());
+        crate::summary::Stats::of_stored(&self.samples[range.start..closed], count)
+    }
 }
 
 fn decode_sample(

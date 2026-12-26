@@ -14,7 +14,7 @@ use uom::si::power::microwatt;
 use crate::{AdcQueueSample, DeviceTime, SampleRate};
 
 const MICROSECONDS_PER_MILLISECOND: u64 = 1_000;
-const MICROSECONDS_PER_HOUR: f64 = 3_600_000_000.0;
+pub(crate) const MICROSECONDS_PER_HOUR: f64 = 3_600_000_000.0;
 
 /// How far back, in sample periods, a sample may lie and still be a repeat.
 ///
