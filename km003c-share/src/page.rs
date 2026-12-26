@@ -62,7 +62,7 @@ impl LinkPage<'_> {
 /// A page for a capture that does not exist or was deleted.
 pub fn not_found() -> String {
     "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">\
-     <title>Capture not found</title></head>\n<body><h1>Capture not found</h1>\
+     <title>Recording not found</title></head>\n<body><h1>Recording not found</h1>\
      <p>This recording does not exist or was deleted.</p></body>\n</html>\n"
         .to_string()
 }
