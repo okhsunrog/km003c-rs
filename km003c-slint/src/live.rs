@@ -1,27 +1,24 @@
 //! The meter's session turned into readings, chart data and files, the same
-//! on the desktop, Android and in the browser. What differs between them, the
-//! files and how a meter is found again, is behind [`Host`].
+//! on the desktop, Android and in the browser. What differs between them,
+//! where recordings go and how a meter is found again, is behind [`Host`].
 
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use km003c_lib::bytes::Bytes;
 use km003c_lib::runtime::Instant;
-use km003c_lib::uom::si::electric_charge::milliampere_hour;
 use km003c_lib::uom::si::electric_potential::volt;
-use km003c_lib::uom::si::energy::milliwatt_hour;
-use km003c_lib::uom::si::time::second;
 use km003c_lib::{
-    DeviceState, LogMetadata, MeasurementAccumulator, MeasurementSample, Metric, OfflineLog, OfflineRecordingView,
-    RecordingFormat, SampleRate, Session, SessionEvent, Timeline,
+    DeviceState, MeasurementAccumulator, MeasurementSample, Metric, RecordingFormat, SampleRate, Session, SessionEvent,
+    Timeline,
 };
 use slint::{ComponentHandle, VecModel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::{App, AppSettings, FilesTab, InfoRow, Meter, MeterSettings, OfflineRow, chart};
+use crate::recordings::{FilesUpdate, Host, RecordAs, Recordings};
+use crate::{App, AppSettings, FilesTab, InfoRow, Meter, MeterSettings, chart};
 
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
 /// PD status arrives with every poll; the CC readout does not need that rate.
@@ -31,29 +28,6 @@ const FILES_INTERVAL: Duration = Duration::from_millis(250);
 
 /// The readouts: voltage, and current and power whichever way they flow.
 const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::Current, Metric::Power];
-
-/// What the record button writes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RecordAs {
-    /// A `.km003c` capture: every response, PD included, which the chart
-    /// opens again.
-    Capture,
-    /// A table of the measurements for other tools.
-    Table(RecordingFormat),
-}
-
-impl RecordAs {
-    /// In the order of the Files tab's choice.
-    pub const ALL: [Self; 3] = [
-        Self::Capture,
-        Self::Table(RecordingFormat::Parquet),
-        Self::Table(RecordingFormat::Csv),
-    ];
-
-    pub fn at(index: i32) -> Self {
-        Self::ALL.get(index.max(0) as usize).copied().unwrap_or(Self::Capture)
-    }
-}
 
 /// Requests from the UI thread to the pump.
 #[derive(Debug, Clone, Copy)]
@@ -71,72 +45,10 @@ pub enum UiCommand {
     ReadSettings,
 }
 
-/// Changes to the Files tab.
-#[derive(Debug, Default)]
-pub struct FilesUpdate {
-    pub recording: Option<bool>,
-    pub progress: Option<String>,
-    pub elapsed_seconds: Option<i32>,
-    pub status: Option<String>,
-    pub offline_busy: Option<bool>,
-    pub offline_status: Option<String>,
-    pub offline_rows: Option<Vec<OfflineRow>>,
-    /// A recording downloaded from the meter to show on the chart, with its name.
-    pub open_stored: Option<(String, OfflineRecordingView)>,
-}
-
-impl FilesUpdate {
-    pub fn status(status: impl Into<String>) -> Self {
-        Self {
-            status: Some(status.into()),
-            ..Self::default()
-        }
-    }
-
-    pub fn offline_status(status: impl Into<String>, busy: bool) -> Self {
-        Self {
-            offline_status: Some(status.into()),
-            offline_busy: Some(busy),
-            ..Self::default()
-        }
-    }
-}
-
-/// What the platform does with the meter's data: files on the desktop and
-/// Android, memory and downloads in the browser.
-pub trait Host {
-    /// Start recording; a capture includes the meter's serial number and
-    /// UUID when `identify` is set.
-    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate;
-    fn stop_recording(&mut self) -> FilesUpdate;
-    /// A response of the meter for a capture being recorded.
-    fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate;
-    fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate;
-    fn catalog(&mut self, catalog: Vec<LogMetadata>) -> FilesUpdate;
-    /// Download a catalog entry, for a file in `format` or the chart.
-    fn download(
-        &mut self,
-        index: usize,
-        format: Option<RecordingFormat>,
-        session: &Session,
-        connected: bool,
-    ) -> FilesUpdate;
-    fn downloaded(&mut self, log: OfflineLog, device: Option<&DeviceState>) -> FilesUpdate;
-    fn offline_failed(&mut self, error: String) -> FilesUpdate;
-    fn device_disconnected(&mut self) -> FilesUpdate;
-    /// Progress and finished files, now and then.
-    fn poll(&mut self) -> FilesUpdate;
-    /// Connect again once the meter is back.
-    fn reconnect(&mut self, session: &Session, rate: SampleRate);
-}
-
 /// The table format for exports of the meter's own recordings, which hold
 /// measurements only.
 fn export_format_at(index: i32) -> RecordingFormat {
-    match RecordAs::at(index) {
-        RecordAs::Table(format) => format,
-        RecordAs::Capture => RecordingFormat::default(),
-    }
+    RecordAs::at(index).table().unwrap_or_default()
 }
 
 /// Wire the controls that drive the session, the files and the chart's PD
@@ -248,32 +160,6 @@ pub fn install_controls(
                 chart::clear_live(&app, &chart);
             }
         });
-    }
-}
-
-/// The Files tab's line for a recording stored on the meter.
-pub fn offline_row(metadata: &LogMetadata) -> OfflineRow {
-    OfflineRow {
-        name: metadata.filename_lossy().as_ref().into(),
-        detail: format!(
-            "{} samples · every {} s · {:.0} s · {:.1} mAh · {:.1} mWh",
-            metadata.sample_count,
-            metadata.interval.get::<second>(),
-            metadata.recorded_duration.get::<second>(),
-            metadata.final_charge.get::<milliampere_hour>(),
-            metadata.final_energy.get::<milliwatt_hour>()
-        )
-        .into(),
-    }
-}
-
-/// A downloaded recording, to show on the chart.
-pub fn open_on_chart(log: OfflineLog) -> FilesUpdate {
-    let view = OfflineRecordingView::new(log);
-    let name = view.log.metadata.filename_lossy().into_owned();
-    FilesUpdate {
-        open_stored: Some((format!("{name} · stored on the meter"), view)),
-        ..FilesUpdate::offline_status(format!("Opened {name}"), false)
     }
 }
 
@@ -542,7 +428,7 @@ pub fn rate_index(rate: SampleRate) -> usize {
 pub struct Pump<H: Host> {
     session: Session,
     app: slint::Weak<App>,
-    host: H,
+    recordings: Recordings<H>,
     accumulator: MeasurementAccumulator,
     rate: SampleRate,
     last_readout: Instant,
@@ -564,7 +450,7 @@ impl<H: Host> Pump<H> {
         Self {
             session,
             app,
-            host,
+            recordings: Recordings::new(host),
             accumulator: MeasurementAccumulator::default(),
             rate,
             // In the browser the clock starts with the page, so an interval
@@ -597,7 +483,7 @@ impl<H: Host> Pump<H> {
                 },
                 Some(command) = commands.recv() => self.command(command),
                 () = km003c_lib::runtime::sleep(wait) => {
-                    apply_files(&self.app, self.host.poll());
+                    apply_files(&self.app, self.recordings.poll());
                     next_poll = Instant::now() + FILES_INTERVAL;
                 }
             }
@@ -607,13 +493,13 @@ impl<H: Host> Pump<H> {
     fn command(&mut self, command: UiCommand) {
         let update = match command {
             UiCommand::StartRecording(record_as) => {
-                self.host
-                    .start_recording(record_as, self.identify, self.device.as_deref())
+                self.recordings.start(record_as, self.identify, self.device.as_deref())
             }
-            UiCommand::StopRecording => self.host.stop_recording(),
-            UiCommand::LoadCatalog => self.host.request_catalog(&self.session, self.device.is_some()),
+            UiCommand::StopRecording => self.recordings.stop(),
+            UiCommand::LoadCatalog => self.recordings.list_stored(&self.session, self.device.is_some()),
             UiCommand::DownloadOffline(index, format) => {
-                self.host.download(index, format, &self.session, self.device.is_some())
+                self.recordings
+                    .download(index, format, &self.session, self.device.as_deref())
             }
             UiCommand::SetIdentify(identify) => {
                 self.identify = identify;
@@ -698,7 +584,7 @@ impl<H: Host> Pump<H> {
             }
             SessionEvent::PdTrace(trace) => feed(&self.app, false, move |timeline| timeline.push_trace(&trace)),
             SessionEvent::Frame { frame, rate } => {
-                apply_files(&self.app, self.host.record_frame(&frame, rate));
+                apply_files(&self.app, self.recordings.record(&frame, rate));
                 let _ = self.app.upgrade_in_event_loop(move |_| {
                     with_chart(|chart| chart::keep_live_frame(chart, &frame, rate));
                 });
@@ -738,7 +624,7 @@ impl<H: Host> Pump<H> {
                 warn!("Connection failed: {error}");
                 update_ui(&self.app, status(format!("Connection failed: {error}")));
                 if retry_when_present {
-                    self.host.reconnect(&self.session, self.rate);
+                    self.recordings.reconnect(&self.session, self.rate);
                 }
             }
             SessionEvent::Disconnected { retry_when_present } => {
@@ -756,21 +642,21 @@ impl<H: Host> Pump<H> {
                         .set_info(Rc::new(VecModel::default()).into());
                     app.global::<MeterSettings>().set_known(false);
                 });
-                apply_files(&self.app, self.host.device_disconnected());
+                apply_files(&self.app, self.recordings.disconnected());
                 // The data and the contract stay: the sink may still be plugged in.
                 feed(&self.app, false, Timeline::device_disconnected);
                 let _ = self
                     .app
                     .upgrade_in_event_loop(|app| app.global::<Meter>().set_pd_summary("".into()));
                 if retry_when_present {
-                    self.host.reconnect(&self.session, self.rate);
+                    self.recordings.reconnect(&self.session, self.rate);
                 }
             }
-            SessionEvent::OfflineCatalog(catalog) => apply_files(&self.app, self.host.catalog(catalog)),
+            SessionEvent::OfflineCatalog(catalog) => apply_files(&self.app, self.recordings.listed(catalog)),
             SessionEvent::OfflineLogDownloaded(log) => {
-                apply_files(&self.app, self.host.downloaded(log, self.device.as_deref()));
+                apply_files(&self.app, self.recordings.downloaded(log));
             }
-            SessionEvent::OfflineOperationFailed(error) => apply_files(&self.app, self.host.offline_failed(error)),
+            SessionEvent::OfflineOperationFailed(error) => apply_files(&self.app, self.recordings.stored_failed(error)),
             SessionEvent::Settings(settings) => {
                 show_settings(&self.app, Some(settings_rows(&settings)), Some(String::new()));
                 show_changeable_settings(&self.app, &settings);

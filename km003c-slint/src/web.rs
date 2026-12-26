@@ -1,18 +1,15 @@
 use std::cell::RefCell;
-
 use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
 use std::time::Duration;
 
-use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
+use crate::live::{self, Pump};
+use crate::recordings::{Host, Recorded, Saved, unix_seconds};
 use crate::{App, CAPACITY, Chart, Meter, chart};
-use km003c_lib::bytes::Bytes;
-use km003c_lib::capture::{Capture, CaptureMetadata, CaptureWriter};
+use km003c_lib::capture::{CAPTURE_EXTENSION, Capture};
 use km003c_lib::export::{Bundle, CaptureExport};
-use km003c_lib::runtime::{Instant, SystemTime};
-use km003c_lib::{
-    DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
-    RecordingMetadata, SampleRate, Session, Timeline, TimelineCapacity,
-};
+use km003c_lib::{RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
@@ -163,36 +160,43 @@ fn install_downloads(state: &chart::Shared) {
     });
 }
 
-/// A capture recorded in memory, downloaded when it stops; for a table
-/// recording, in a zip with its tables, as several downloads at once get
-/// blocked.
-struct CaptureRecording {
-    writer: CaptureWriter<Cursor<Vec<u8>>>,
-    stem: String,
-    responses: u64,
-    started: Instant,
-    table: Option<RecordingFormat>,
-}
+/// Recordings in memory, downloaded when they stop, and the meter found
+/// again among those the page may already use.
+struct BrowserHost;
 
-impl CaptureRecording {
-    /// Close the capture and download it; for a table recording, start
-    /// building its zip, which takes a while, and say so.
-    fn finish(self) -> (String, Option<tokio::sync::oneshot::Receiver<String>>) {
-        let capture_name = format!("{}.km003c", self.stem);
-        let bytes = match self.writer.finish() {
-            Ok(sink) => sink.into_inner(),
-            Err(error) => return (format!("Saving {capture_name} failed: {error}"), None),
+impl Host for BrowserHost {
+    type Sink = Cursor<Vec<u8>>;
+
+    fn create(&mut self) -> Result<(String, Self::Sink), String> {
+        let name = format!("km003c-live-{}.{CAPTURE_EXTENSION}", unix_seconds());
+        Ok((name, Cursor::default()))
+    }
+
+    fn describe(&self, _name: &str, table: Option<RecordingFormat>) -> String {
+        if table.is_some() {
+            "Recording in memory; stopping downloads a zip of the tables and the capture".to_string()
+        } else {
+            "Recording in memory; stopping downloads the capture".to_string()
+        }
+    }
+
+    /// Download the capture, or a zip of it with its tables, as several
+    /// downloads at once get blocked. The zip takes a while.
+    fn save(&mut self, recorded: Recorded<Self::Sink>) -> Saved {
+        let Recorded {
+            name, sink, responses, ..
+        } = recorded;
+        let bytes = sink.into_inner();
+        let Some(format) = recorded.table else {
+            download(&name, &bytes);
+            return Saved {
+                status: self.written(&format!("{responses} responses"), &name),
+                rest: None,
+            };
         };
-        let Some(format) = self.table else {
-            download(&capture_name, &bytes);
-            return (
-                format!("Downloaded {} responses as {capture_name}", self.responses),
-                None,
-            );
-        };
-        let zip_name = format!("{}.zip", self.stem);
-        let (sender, receiver) = tokio::sync::oneshot::channel();
+        let zip_name = Path::new(&name).with_extension("zip").display().to_string();
         let status = format!("Preparing {zip_name}…");
+        let (sender, rest) = mpsc::channel();
         wasm_bindgen_futures::spawn_local(async move {
             // Let the page show the status before the work holds it.
             km003c_lib::runtime::sleep(Duration::from_millis(50)).await;
@@ -202,13 +206,28 @@ impl CaptureRecording {
                     format!("Downloaded {zip_name}: the {} tables and the capture", format.label())
                 }
                 Err(error) => {
-                    download(&capture_name, &bytes);
-                    format!("Could not write the tables ({error}); downloaded the capture as {capture_name}")
+                    download(&name, &bytes);
+                    format!("Could not write the tables ({error}); downloaded the capture as {name}")
                 }
             };
             let _ = sender.send(status);
         });
-        (status, Some(receiver))
+        Saved {
+            status,
+            rest: Some(rest),
+        }
+    }
+
+    fn export_path(&mut self, name: &str) -> Result<PathBuf, String> {
+        Ok(name.into())
+    }
+
+    fn written(&self, what: &str, name: &str) -> String {
+        format!("Downloaded {what} as {name}")
+    }
+
+    fn reconnect(&mut self, session: &Session, rate: SampleRate) {
+        wait_for_meter(session, rate);
     }
 }
 
@@ -230,257 +249,6 @@ fn bundle(capture_file: &[u8], format: RecordingFormat) -> Result<Vec<u8>, Strin
         )
         .map_err(|error| error.to_string())?;
     Ok(zip.into_inner())
-}
-
-/// The browser's side of the meter's data: captures recorded in memory and
-/// downloaded, recordings stored on the meter opened on the chart, and the
-/// meter found again among those the page may already use.
-#[derive(Default)]
-struct BrowserHost {
-    capture: Option<CaptureRecording>,
-    catalog: Vec<LogMetadata>,
-    offline_busy: bool,
-    /// What the download in progress is for: a file in this format, or the
-    /// chart when `None`.
-    export_format: Option<RecordingFormat>,
-    export: Option<OfflineExport>,
-    /// The zip of a table recording, being built.
-    zip: Option<tokio::sync::oneshot::Receiver<String>>,
-}
-
-impl BrowserHost {
-    /// Close the capture being recorded; what to say.
-    fn finish_capture(&mut self) -> Option<String> {
-        let (status, zip) = self.capture.take()?.finish();
-        if zip.is_some() {
-            self.zip = zip;
-        }
-        Some(status)
-    }
-}
-
-impl Host for BrowserHost {
-    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate {
-        let Some(device) = device else {
-            return FilesUpdate::status("Connect the KM003C before recording");
-        };
-        if self.capture.is_some() {
-            return FilesUpdate::default();
-        }
-        let table = match record_as {
-            RecordAs::Capture => None,
-            RecordAs::Table(format) => Some(format),
-        };
-        let stem = format!("km003c-live-{}", unix_seconds());
-        match CaptureWriter::new(
-            Cursor::new(Vec::new()),
-            &CaptureMetadata::from_device(device, identify),
-            false,
-        ) {
-            Ok(writer) => {
-                self.capture = Some(CaptureRecording {
-                    writer,
-                    stem,
-                    responses: 0,
-                    started: Instant::now(),
-                    table,
-                });
-                let status = if table.is_some() {
-                    "Recording in memory; stopping downloads a zip of the tables and the capture"
-                } else {
-                    "Recording in memory; stopping downloads the capture"
-                };
-                FilesUpdate {
-                    recording: Some(true),
-                    progress: Some("0 responses".to_string()),
-                    status: Some(status.to_string()),
-                    ..FilesUpdate::default()
-                }
-            }
-            Err(error) => FilesUpdate::status(format!("Could not start recording: {error}")),
-        }
-    }
-
-    fn stop_recording(&mut self) -> FilesUpdate {
-        let Some(status) = self.finish_capture() else {
-            return FilesUpdate::default();
-        };
-        FilesUpdate {
-            recording: Some(false),
-            progress: Some(String::new()),
-            status: Some(status),
-            ..FilesUpdate::default()
-        }
-    }
-
-    fn record_frame(&mut self, frame: &Bytes, rate: SampleRate) -> FilesUpdate {
-        let Some(capture) = &mut self.capture else {
-            return FilesUpdate::default();
-        };
-        match capture.writer.record(frame, rate) {
-            Ok(()) => {
-                capture.responses += 1;
-                FilesUpdate::default()
-            }
-            Err(error) => {
-                let saved = self.finish_capture().unwrap_or_default();
-                FilesUpdate {
-                    recording: Some(false),
-                    progress: Some(String::new()),
-                    status: Some(format!("Recording stopped: {error}. {saved}")),
-                    ..FilesUpdate::default()
-                }
-            }
-        }
-    }
-
-    fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate {
-        if self.offline_busy || self.capture.is_some() {
-            return FilesUpdate::default();
-        }
-        if !connected {
-            return FilesUpdate::offline_status("Connect the KM003C to load its recordings", false);
-        }
-        self.offline_busy = true;
-        if session.request_offline_catalog().is_err() {
-            self.offline_busy = false;
-            return FilesUpdate::offline_status("The device session has stopped", false);
-        }
-        FilesUpdate::offline_status("Loading the catalog…", true)
-    }
-
-    fn catalog(&mut self, catalog: Vec<LogMetadata>) -> FilesUpdate {
-        self.offline_busy = false;
-        let status = match catalog.len() {
-            0 => "No recordings stored on the meter".to_string(),
-            1 => "1 recording".to_string(),
-            count => format!("{count} recordings"),
-        };
-        let rows = catalog.iter().map(live::offline_row).collect();
-        self.catalog = catalog;
-        FilesUpdate {
-            offline_rows: Some(rows),
-            ..FilesUpdate::offline_status(status, false)
-        }
-    }
-
-    fn download(
-        &mut self,
-        index: usize,
-        format: Option<RecordingFormat>,
-        session: &Session,
-        connected: bool,
-    ) -> FilesUpdate {
-        if self.offline_busy || self.capture.is_some() {
-            return FilesUpdate::default();
-        }
-        if !connected {
-            return FilesUpdate::offline_status("Connect the KM003C to read its recordings", false);
-        }
-        let Some(metadata) = self.catalog.get(index).cloned() else {
-            return FilesUpdate::default();
-        };
-        let name = metadata.filename_lossy().into_owned();
-        self.offline_busy = true;
-        self.export_format = format;
-        if session.download_offline_log(metadata).is_err() {
-            self.offline_busy = false;
-            return FilesUpdate::offline_status("The device session has stopped", false);
-        }
-        FilesUpdate::offline_status(format!("Downloading {name}…"), true)
-    }
-
-    fn downloaded(&mut self, log: OfflineLog, device: Option<&DeviceState>) -> FilesUpdate {
-        let Some(format) = self.export_format.take() else {
-            self.offline_busy = false;
-            return live::open_on_chart(log);
-        };
-        let Some(device) = device else {
-            self.offline_busy = false;
-            return FilesUpdate::offline_status("The meter disconnected during the download", false);
-        };
-        let view = std::sync::Arc::new(OfflineRecordingView::new(log));
-        let name = format!(
-            "{}-{}.{}",
-            view.log.metadata.export_stem(),
-            unix_seconds(),
-            format.extension()
-        );
-        match OfflineExport::start(name.clone().into(), format, RecordingMetadata::from(device), view) {
-            Ok(export) => {
-                self.export = Some(export);
-                FilesUpdate::offline_status(format!("Writing {name}…"), true)
-            }
-            Err(error) => {
-                self.offline_busy = false;
-                FilesUpdate::offline_status(format!("Could not export: {error}"), false)
-            }
-        }
-    }
-
-    fn offline_failed(&mut self, error: String) -> FilesUpdate {
-        self.offline_busy = false;
-        FilesUpdate::offline_status(error, false)
-    }
-
-    fn device_disconnected(&mut self) -> FilesUpdate {
-        let mut update = self.stop_recording();
-        if self.offline_busy {
-            self.offline_busy = false;
-            update.offline_busy = Some(false);
-            update.offline_status = Some("The meter disconnected".to_string());
-        }
-        self.catalog.clear();
-        update.offline_rows = Some(Vec::new());
-        update
-    }
-
-    fn poll(&mut self) -> FilesUpdate {
-        let mut update = FilesUpdate::default();
-        if let Some(zip) = &mut self.zip {
-            match zip.try_recv() {
-                Ok(status) => {
-                    self.zip = None;
-                    update.status = Some(status);
-                }
-                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
-                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => self.zip = None,
-            }
-        }
-        if let Some(event) = self.export.as_mut().and_then(OfflineExport::poll_event) {
-            self.export = None;
-            self.offline_busy = false;
-            update.offline_busy = Some(false);
-            update.offline_status = Some(match event {
-                OfflineExportEvent::Finished { path, rows } => {
-                    format!("Downloaded {rows} samples as {}", path.display())
-                }
-                OfflineExportEvent::Failed(error) => format!("Could not export: {error}"),
-                event => format!("Export ended: {event:?}"),
-            });
-        }
-        let Some(capture) = &self.capture else {
-            return update;
-        };
-        let elapsed = capture.started.elapsed();
-        update.elapsed_seconds = Some(elapsed.as_secs().min(i32::MAX as u64) as i32);
-        update.progress = Some(format!(
-            "{} responses · {:.1} s",
-            capture.responses,
-            elapsed.as_secs_f64()
-        ));
-        update
-    }
-
-    fn reconnect(&mut self, session: &Session, rate: SampleRate) {
-        wait_for_meter(session, rate);
-    }
-}
-
-fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
 }
 
 /// Wait for the meter among those the page may use and connect to it;
@@ -652,7 +420,7 @@ pub fn start() -> Result<(), JsValue> {
     let pump = Pump::new(
         session.clone(),
         app.as_weak(),
-        BrowserHost::default(),
+        BrowserHost,
         preferences.sample_rate,
         preferences.pd_trace_enabled,
         preferences.identify_in_captures,

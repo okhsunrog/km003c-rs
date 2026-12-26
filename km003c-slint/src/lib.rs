@@ -18,6 +18,7 @@ mod chart;
 mod firmware;
 mod live;
 mod preferences;
+mod recordings;
 mod share;
 #[cfg(target_arch = "wasm32")]
 mod web;

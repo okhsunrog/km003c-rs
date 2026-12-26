@@ -9,7 +9,8 @@ use std::time::Duration;
 use km003c_lib::{AppearanceTheme, Preferences, SampleRate};
 use slint::ComponentHandle;
 
-use crate::live::{RecordAs, rate_index};
+use crate::live::rate_index;
+use crate::recordings::RecordAs;
 use crate::{App, AppSettings, Chart, FilesTab, Meter, chart};
 
 /// How often changed settings are stored: a pinch zoom must not write on

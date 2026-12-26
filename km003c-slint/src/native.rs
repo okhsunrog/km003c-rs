@@ -1,24 +1,23 @@
 use crate::{App, CAPACITY, FilesTab, Meter, backend, chart, files};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Duration;
 
-use km003c_lib::{DeviceState, Preferences, RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity};
+use km003c_lib::{Preferences, SampleRate, Session, Timeline, TimelineCapacity};
 use slint::wgpu_31::WGPUConfiguration;
 use slint::{ComponentHandle, VecModel};
 use slint_realtime_plot::required_wgpu_settings;
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::live::{self, FilesUpdate, Host, Pump, RecordAs};
-use files::{Dirs, Files};
+use crate::live::{self, Pump};
+use files::{Dirs, FileHost};
 
-const RECONNECT_DELAY: Duration = Duration::from_secs(1);
+pub const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 
 /// A USB reset re-enumerates the device. On Android that would need a new
 /// permission grant, and macOS handles it badly, so only reset elsewhere.
-const USB_RESET: bool = !cfg!(any(target_os = "android", target_os = "macos"));
+pub const USB_RESET: bool = !cfg!(any(target_os = "android", target_os = "macos"));
 
 pub fn main() {
     #[cfg(not(target_os = "android"))]
@@ -47,6 +46,10 @@ fn desktop_dirs() -> Dirs {
 
 /// Run the app; `customize` adjusts the window before it is shown.
 fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
+    let Dirs {
+        preferences: preferences_file,
+        recordings,
+    } = dirs;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()
@@ -66,8 +69,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     // Slint's automatic selector supports the MCP headless backend. Its
     // rasterizer is software-only, so it cannot satisfy a WGPU request.
 
-    let dirs = Arc::new(dirs);
-    let preferences = Preferences::load(&dirs.preferences);
+    let preferences = Preferences::load(&preferences_file);
     let initial_rate = preferences.sample_rate;
 
     let app = App::new().expect("failed to create the window");
@@ -77,7 +79,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     crate::about::install(&app, &crate::share::server());
     let _scale = crate::scale::install(&app, preferences.ui_scale);
     app.global::<FilesTab>()
-        .set_recordings_dir(dirs.recordings.display().to_string().into());
+        .set_recordings_dir(recordings.display().to_string().into());
 
     let live = Timeline::live(TimelineCapacity {
         samples: chart::LIVE_SAMPLES,
@@ -112,11 +114,11 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         .filter(|argument| !std::path::Path::new(argument).exists())
         .and_then(crate::share::link_id);
     let capture_path = argument.filter(|_| link.is_none()).map(std::path::PathBuf::from);
-    let open = chart::install_files(&app, &chart, capture_path, dirs.recordings.clone(), runtime.handle());
+    let open = chart::install_files(&app, &chart, capture_path, recordings.clone(), runtime.handle());
     if let Some(link) = link {
         chart::open_link(&app, &chart, &link, None);
     }
-    install_capture_list(&app, &dirs.recordings, open);
+    install_capture_list(&app, &recordings, open);
 
     let replaying = replay.is_some();
     let (session, events) = {
@@ -130,7 +132,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let pump = Pump::new(
         session.clone(),
         app.as_weak(),
-        Files::new(dirs.clone()),
+        FileHost { folder: recordings },
         initial_rate,
         preferences.pd_trace_enabled,
         preferences.identify_in_captures,
@@ -184,10 +186,9 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    let path = dirs.preferences.clone();
     let preferences = crate::preferences::Keeper::new(&app, &chart, preferences, move |preferences| {
-        if let Err(error) = preferences.save(&path) {
-            warn!("Could not save preferences to {}: {error}", path.display());
+        if let Err(error) = preferences.save(&preferences_file) {
+            warn!("Could not save preferences to {}: {error}", preferences_file.display());
         }
     });
 
@@ -199,7 +200,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.run().expect("event loop failed");
 
     preferences.store_now();
-    // Stopping the pump drops its files, which finishes a running recording
+    // Stopping the pump drops its recordings, which finishes a running one
     // and its table; wait for that however long the table takes.
     pump.abort();
     let _ = runtime.block_on(pump);
@@ -251,53 +252,6 @@ fn install_renderer(app: &App, chart: chart::Shared) {
             _ => {}
         })
         .expect("Unable to set rendering notifier");
-}
-
-/// Files on disk, and finding the meter again by discovery.
-impl Host for Files {
-    fn start_recording(&mut self, record_as: RecordAs, identify: bool, device: Option<&DeviceState>) -> FilesUpdate {
-        Files::start_recording(self, record_as, identify, device)
-    }
-    fn stop_recording(&mut self) -> FilesUpdate {
-        Files::stop_recording(self)
-    }
-    fn record_frame(&mut self, frame: &km003c_lib::bytes::Bytes, rate: SampleRate) -> FilesUpdate {
-        Files::record_frame(self, frame, rate)
-    }
-    fn request_catalog(&mut self, session: &Session, connected: bool) -> FilesUpdate {
-        Files::request_catalog(self, session, connected)
-    }
-    fn catalog(&mut self, catalog: Vec<km003c_lib::LogMetadata>) -> FilesUpdate {
-        Files::catalog(self, catalog)
-    }
-    fn download(
-        &mut self,
-        index: usize,
-        format: Option<RecordingFormat>,
-        session: &Session,
-        connected: bool,
-    ) -> FilesUpdate {
-        Files::download(self, index, format, session, connected)
-    }
-    fn downloaded(&mut self, log: km003c_lib::OfflineLog, device: Option<&DeviceState>) -> FilesUpdate {
-        Files::downloaded(self, log, device)
-    }
-    fn offline_failed(&mut self, error: String) -> FilesUpdate {
-        Files::offline_failed(self, error)
-    }
-    fn device_disconnected(&mut self) -> FilesUpdate {
-        Files::device_disconnected(self)
-    }
-    fn poll(&mut self) -> FilesUpdate {
-        Files::poll(self)
-    }
-    fn reconnect(&mut self, session: &Session, rate: SampleRate) {
-        let session = session.clone();
-        tokio::spawn(async move {
-            tokio::time::sleep(RECONNECT_DELAY).await;
-            let _ = session.connect(rate, USB_RESET);
-        });
-    }
 }
 
 /// `--replay FILE [--speed N] [--once]`: play a capture as if its meter
