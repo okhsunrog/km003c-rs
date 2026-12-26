@@ -270,12 +270,27 @@ fn a_capture_kept_in_memory_slices_and_saves_like_a_recorded_one() {
     let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &slice.metadata, false).unwrap();
     writer.write_capture(&slice).unwrap();
     let saved = Capture::read(&writer.finish().unwrap().into_inner()).unwrap();
-    assert_eq!(saved.metadata, metadata());
+    // The host's time of its own first sample, 2 ms after the whole's.
+    let started_at = |started_unix_ms| CaptureMetadata {
+        started_unix_ms,
+        ..metadata()
+    };
+    let whole = metadata().started_unix_ms;
+    assert_eq!(saved.metadata, started_at(whole + 2));
     assert_eq!(saved.pd_packets, slice.pd_packets);
     assert_eq!(saved.pd_statuses, slice.pd_statuses);
     assert_eq!(saved.adc_blocks, slice.adc_blocks);
 
+    // Without samples, that of its first status block; an unknown time
+    // stays unknown, and nothing kept has none of its own.
+    assert_eq!(memory.slice(&(1_005..=1_010)).metadata, started_at(whole + 12));
+    assert_eq!(memory.slice(&(5_000..=6_000)).metadata, metadata());
+    let mut unknown = memory.clone();
+    unknown.metadata.started_unix_ms = 0;
+    assert_eq!(unknown.slice(&(1_000..=1_004)).metadata.started_unix_ms, 0);
+
     memory.trim_before(1_002);
+    assert_eq!(memory.metadata, started_at(whole + 4));
     assert_eq!(memory.pd_statuses.len(), 2);
     assert_eq!(memory.adc_sample_count(), 2);
     assert_eq!(memory.pd_packets.len(), 1);

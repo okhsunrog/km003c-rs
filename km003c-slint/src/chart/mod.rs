@@ -536,6 +536,54 @@ mod tests {
         assert_eq!(again.capture.adc_sample_count(), part.adc_sample_count());
     }
 
+    /// The meter's data kept for saving parts starts when its first sample
+    /// came, not when the meter connected or its metadata last changed.
+    #[tokio::test]
+    async fn live_data_starts_with_its_first_sample() {
+        use km003c_lib::session::ReplayOptions;
+        use km003c_lib::{Session, SessionEvent};
+        let (session, mut events) = Session::replay(
+            km003c_lib::capture::Capture::read(FIXTURE).unwrap(),
+            ReplayOptions {
+                speed: 1000.0,
+                looped: false,
+            },
+        );
+        session.set_frame_forwarding(true).unwrap();
+        let mut frames = Vec::new();
+        while frames.len() < 20 {
+            match events.recv().await.unwrap() {
+                SessionEvent::Frame { frame, rate } => frames.push((frame, rate)),
+                SessionEvent::Disconnected { .. } => panic!("the replay ended early"),
+                _ => {}
+            }
+        }
+        let connected = |started_unix_ms| {
+            let mut metadata = CaptureMetadata::new("KM003C", "2.0.7", "2.1");
+            metadata.started_unix_ms = started_unix_ms;
+            metadata
+        };
+        let started = |doc: &Document| doc.capture.metadata.started_unix_ms;
+        let mut doc = Document::new(Timeline::default(), EntryFilter::default());
+        doc.set_metadata(connected(1));
+        assert_eq!(started(&doc), 1, "nothing kept yet");
+        for (frame, rate) in &frames[..10] {
+            doc.keep_frame(frame, *rate);
+        }
+        let first = started(&doc);
+        assert!(first > 1_700_000_000_000, "{first}");
+        // As when the user chooses to include the serial number meanwhile.
+        doc.set_metadata(connected(2));
+        assert_eq!(started(&doc), first);
+        // Cleared, the data starts over with the next sample.
+        doc.clear();
+        doc.capture.metadata.started_unix_ms = 3;
+        for (frame, rate) in &frames[10..] {
+            doc.keep_frame(frame, *rate);
+        }
+        assert!(started(&doc) >= first);
+    }
+
     #[test]
     fn a_recording_stored_on_the_meter_starts_at_zero_without_cc_lines() {
         use km003c_lib::uom::si::electric_charge::microampere_hour;

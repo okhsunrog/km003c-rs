@@ -112,7 +112,16 @@ impl Document {
             self.capture.metadata = metadata;
             self.capture_epoch = self.timeline.epoch();
         }
+        let holds = |capture: &Capture| (capture.adc_sample_count() > 0, !capture.pd_statuses.is_empty());
+        let (had_samples, had_statuses) = holds(&self.capture);
         self.capture.push_frame(frame, rate, false);
+        // The start time is that of the first sample kept, or of the first
+        // status block until there is one: not of the connection, which may
+        // be long before, as after the data was cleared.
+        let (samples, statuses) = holds(&self.capture);
+        if !had_samples && (samples || (!had_statuses && statuses)) {
+            self.capture.metadata.started_unix_ms = unix_ms_now();
+        }
         // The oldest sample shown, in the meter's time; samples from an
         // earlier epoch leave nothing to trim.
         let Some(first_sample) = self
@@ -133,9 +142,14 @@ impl Document {
         }
     }
 
-    /// Who and what the meter's responses come from, for saved parts.
+    /// Who and what the meter's responses come from, for saved parts. The
+    /// responses kept already keep their start time.
     pub fn set_metadata(&mut self, metadata: CaptureMetadata) {
+        let started_unix_ms = self.capture.metadata.started_unix_ms;
         self.capture.metadata = metadata;
+        if self.capture.adc_sample_count() > 0 || !self.capture.pd_statuses.is_empty() {
+            self.capture.metadata.started_unix_ms = started_unix_ms;
+        }
     }
 
     /// The responses between two times in seconds, as a capture of their own.
@@ -401,6 +415,14 @@ impl Document {
         let frame = *span.get(nearest);
         (!frame.is_gap()).then_some(frame)
     }
+}
+
+/// The host's time in Unix milliseconds.
+fn unix_ms_now() -> u64 {
+    use km003c_lib::runtime::SystemTime;
+    SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// Widen the lowest and highest value of every series to a frame's.

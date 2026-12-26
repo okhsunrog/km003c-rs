@@ -692,6 +692,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capture's last block, up to ten seconds or all of a short recording, left
   a file that looked complete and wrote no table. The app now finishes the
   capture and its tables before it ends, also a table still being written.
+- A part saved or shared from a capture kept the start time of the whole,
+  so its wall-clock times (`inspect --time local`, `unix_time_ms`) were off
+  by where it began. `Capture::slice` moves `started_unix_ms` to the part's
+  first sample, and the app's live data starts when its first sample came,
+  not when the meter connected or its metadata last changed.
 
 - From the reviews, the rest:
   - A reopened capture showed no firmware trace, and counted a change of

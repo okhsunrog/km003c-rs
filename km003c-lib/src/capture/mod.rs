@@ -129,7 +129,9 @@ pub struct CaptureMetadata {
     pub hardware: String,
     /// The program that wrote the file, such as `km003c-rs 0.4.0`.
     pub software: String,
-    /// Host time when the capture started, in Unix milliseconds.
+    /// Host time when the capture started, in Unix milliseconds: that of
+    /// its first AdcQueue sample, or of its first status block without any.
+    /// Zero when it is not known.
     pub started_unix_ms: u64,
     pub title: Option<String>,
     pub note: Option<String>,
@@ -449,13 +451,13 @@ impl Capture {
     }
 
     /// The part of the capture between two meter times, inclusive, with the
-    /// same metadata. Status blocks and samples are compared on the meter's
-    /// 32-bit clock, so a range spanning its wrap or a restart of the
-    /// meter's clock is not supported.
+    /// same metadata but its own start time. Status blocks and samples are
+    /// compared on the meter's 32-bit clock, so a range spanning its wrap or
+    /// a restart of the meter's clock is not supported.
     pub fn slice(&self, range: &RangeInclusive<u64>) -> Self {
         let inside = |time_ms: u64| range.contains(&time_ms);
         let payloads = |items: &[CapturedPayload]| items.iter().filter(|item| inside(item.time_ms)).cloned().collect();
-        Self {
+        let mut part = Self {
             metadata: self.metadata.clone(),
             pd_packets: payloads(&self.pd_packets),
             pd_statuses: self
@@ -494,7 +496,27 @@ impl Capture {
                 .collect(),
             clock_restarts: Vec::new(),
             truncated: false,
+        };
+        // The host's time of the part's first sample, not of the whole's.
+        let own_start = part.start_ms();
+        let started = &mut part.metadata.started_unix_ms;
+        if *started != 0
+            && let (Some(whole), Some(own)) = (self.start_ms(), own_start)
+        {
+            *started = started.saturating_add(own).saturating_sub(whole);
         }
+        part
+    }
+
+    /// The meter's time that [`CaptureMetadata::started_unix_ms`] stands
+    /// for: the first AdcQueue sample's, or the first status block's
+    /// without any.
+    fn start_ms(&self) -> Option<u64> {
+        let sample = self.adc_blocks.iter().find_map(|block| block.samples.first());
+        sample
+            .map(|sample| sample.timestamp)
+            .or_else(|| self.pd_statuses.first().map(|status| status.timestamp))
+            .map(|time| u64::from(time.as_millis()))
     }
 
     /// Drop everything before `time_ms`, to bound a capture kept in memory.
