@@ -56,6 +56,9 @@ export struct Axis { labels: [string], series: int }
 // A value under the cursor: its text, its series and its height on the plot
 // as a fraction from the top.
 export struct CursorValue { text: string, series: int, y: float }
+// What the selected range sums up to in one quantity: its mean with the
+// extremes, or what flowed. `series` gives the colour, -1 none.
+export struct RangeStat { label: string, value: string, detail: string, series: int }
 
 // The chart screen, for live data from the meter or an opened capture.
 export global Chart {
@@ -103,6 +106,7 @@ export global Chart {
     in property <float> selection-left: -1;
     in property <float> selection-right: -1;
     in property <string> selection-text;
+    in property <[RangeStat]> selection-stats;
     // Dragging selects a range instead of panning, for touch screens;
     // Shift-drag selects either way.
     in-out property <bool> selecting;
@@ -449,6 +453,35 @@ export component ChartPage inherits FocusScope {
             IconButton {
                 icon: Icons.close; tooltip: "Clear the selection";
                 clicked => { Chart.clear-range(); }
+            }
+        }
+        if Chart.selection-text != "" && Chart.selection-stats.length > 0: FlexboxLayout {
+            spacing-horizontal: Layout.compact ? 12px : 18px;
+            spacing-vertical: 2px;
+            vertical-stretch: 0;
+            for stat in Chart.selection-stats: HorizontalLayout {
+                spacing: 5px;
+                alignment: start;
+                Text {
+                    text: stat.label;
+                    font-size: 12px;
+                    color: MaterialPalette.on_surface_variant;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: stat.value;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: stat.series >= 0 ? DataColors.series[stat.series] : MaterialPalette.on_surface;
+                    vertical-alignment: center;
+                }
+                // A phone on its side keeps the height for the chart.
+                if stat.detail != "" && !Layout.short: Text {
+                    text: stat.detail;
+                    font-size: 12px;
+                    color: MaterialPalette.on_surface_variant;
+                    vertical-alignment: center;
+                }
             }
         }
         stage := Rectangle {

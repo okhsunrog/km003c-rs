@@ -48,9 +48,9 @@ pub struct Document {
     /// Different for every document, also one rebuilt in place by
     /// [`Self::clear`], so the GPU buffer knows its frames are another's.
     pub(super) instance: u64,
-    /// A recording stored on the meter: its samples are in the levels only,
-    /// without a timeline or responses behind them.
-    pub(super) stored: bool,
+    /// A recording stored on the meter: its samples are here and in the
+    /// levels, without a timeline or responses behind them.
+    pub(super) stored: Option<OfflineRecordingView>,
 }
 
 impl Document {
@@ -72,7 +72,7 @@ impl Document {
                 static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
-            stored: false,
+            stored: None,
         };
         doc.sync();
         doc
@@ -81,7 +81,7 @@ impl Document {
     /// A recording stored on the meter, on its own time axis from zero.
     pub fn stored(view: &OfflineRecordingView) -> Self {
         let mut doc = Self::new(Timeline::default(), EntryFilter::default());
-        doc.stored = true;
+        doc.stored = Some(view.clone());
         for &sample in &view.samples {
             let frame = Frame::of_stored(sample.elapsed_seconds(), sample);
             note_extents(&mut doc.extents, &frame);
@@ -182,12 +182,45 @@ impl Document {
 
     /// The first and last time of anything held, in seconds.
     pub(super) fn full(&self) -> Option<[f64; 2]> {
-        if self.stored {
+        if self.stored.is_some() {
             let frames = &self.levels.0.first()?.frames;
             return Some([frames.front()?.time, frames.back()?.time]);
         }
         let t = &self.timeline;
         t.time_range_ms().map(|r| [t.seconds(*r.start()), t.seconds(*r.end())])
+    }
+
+    /// The samples between two times in seconds, by index.
+    pub(super) fn samples_between(&self, [from, to]: [f64; 2]) -> Range<usize> {
+        let Some(view) = &self.stored else {
+            let t = &self.timeline;
+            return t.samples_in(&(t.time_ms_at(from)..=t.time_ms_at(to)));
+        };
+        let before = |time: f64| view.samples.partition_point(|sample| sample.elapsed_seconds() < time);
+        let end = view.samples.partition_point(|sample| sample.elapsed_seconds() <= to);
+        before(from).min(end)..end
+    }
+
+    /// What the samples at `range` sum up to.
+    pub(super) fn stats(&self, range: Range<usize>) -> Option<Stats> {
+        match &self.stored {
+            Some(view) => view.stats(range),
+            None => self.timeline.stats(range),
+        }
+    }
+
+    /// Which samples `range` holds, however the timeline is trimmed.
+    pub(super) fn range_key(&self, range: &Range<usize>) -> RangeKey {
+        let (first, held) = match &self.stored {
+            Some(view) => (0, view.samples.len()),
+            None => (self.timeline.first_sample_number(), self.timeline.samples().len()),
+        };
+        (
+            self.instance,
+            first + range.start as u64,
+            first + range.end as u64,
+            range.end < held,
+        )
     }
 
     /// Take in what was added to the timeline since the last call.

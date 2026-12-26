@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   current and power (minimum, mean over time, maximum), charge and energy
   over a range of samples, and `contracts` the PD contracts of a capture in
   turn with the same for each.
+- A range selected on the Slint app's chart is summed up above it: the
+  means of VBUS, current and power over time with their extremes, and the
+  charge and energy that flowed.
 
 - `Settings::choices` and `SettingChange::chosen`: the changeable settings
   as positions in the lists of the meter's menus (`Choice`, `Choices`,

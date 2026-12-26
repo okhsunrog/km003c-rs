@@ -72,7 +72,7 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
         return;
     };
     let doc = doc.borrow();
-    if doc.stored {
+    if doc.stored.is_some() {
         show_share_step(
             app,
             ShareStep::Failed,

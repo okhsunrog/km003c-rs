@@ -82,7 +82,10 @@ show as breaks in the line rather than being joined across.
   presenting it as live.
 
 Shift-drag on the chart, or turn on **Select** and drag on a touch screen, to
-select a range: **Zoom** fits it, **Save…** writes it as a capture of its own,
+select a range. A line above the chart sums it up, as `km003c inspect --from
+--to` does: VBUS, current and power as means over time with their extremes,
+and the charge and energy that flowed, for the meter's data, an opened
+capture and a recording stored on the meter alike. **Zoom** fits it, **Save…** writes it as a capture of its own,
 from the meter's data as much as from an opened capture. The app keeps the
 meter's responses for this as long as their samples are shown, so a moment
 can be saved after it happened, without a recording running. The desktop asks

@@ -1,6 +1,7 @@
 //! The chart's state: what is open and the span shown.
 
 use super::*;
+use crate::RangeStat;
 
 #[derive(Default)]
 pub struct State {
@@ -18,6 +19,8 @@ pub struct State {
     pub(super) shown: [bool; N],
     /// A range of the shown data, in seconds.
     pub(super) selection: Option<[f64; 2]>,
+    /// The samples of the selection whose statistics are shown.
+    pub(super) summed: Option<RangeKey>,
     /// Saves a part of the shown data, as the platform does: a file dialog,
     /// the recordings folder or a browser download.
     pub(super) save: Option<Saver>,
@@ -59,6 +62,7 @@ pub(super) struct Models {
     pub(super) ticks: Rc<VecModel<Tick>>,
     pub(super) axes: Rc<VecModel<Axis>>,
     pub(super) cursor_values: Rc<VecModel<CursorValue>>,
+    pub(super) selection_stats: Rc<VecModel<RangeStat>>,
 }
 
 /// Make `model` hold `rows`, changing only the rows that differ.
@@ -163,6 +167,7 @@ impl State {
         ui.set_selection_left(left);
         ui.set_selection_right(right);
         ui.set_selection_text(text.into());
+        self.show_range_stats(&doc);
         let ticks: Vec<Tick> = time_ticks(range, self.size[0])
             .into_iter()
             .map(|(time, label)| Tick {
@@ -263,6 +268,21 @@ impl State {
         }
         update_rows(&self.models.marks, marks);
         app.window().request_redraw();
+    }
+
+    /// Show what the selected range sums up to, if its samples changed.
+    fn show_range_stats(&mut self, doc: &Document) {
+        let samples = self.selection.map(|range| doc.samples_between(range));
+        let summed = samples.as_ref().map(|samples| doc.range_key(samples));
+        if summed == self.summed {
+            return;
+        }
+        self.summed = summed;
+        let stats = samples.and_then(|samples| doc.stats(samples));
+        update_rows(
+            &self.models.selection_stats,
+            stats.as_ref().map(range_stats).unwrap_or_default(),
+        );
     }
 
     pub(super) fn select(&mut self, app: &App, row: Row, reveal_in_list: bool) {

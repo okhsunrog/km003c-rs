@@ -16,6 +16,7 @@ use km003c_lib::pd_tracks::{
     trace_text,
 };
 use km003c_lib::preferences::PlotScaleMode;
+use km003c_lib::summary::Stats;
 use km003c_lib::time_view::{TimeView, ZoomFocus};
 use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, SampleRate, Sop, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
@@ -29,6 +30,7 @@ mod levels;
 #[cfg(not(target_arch = "wasm32"))]
 mod opening;
 mod packets;
+mod range;
 mod render;
 mod sharing;
 mod view;
@@ -39,6 +41,7 @@ use levels::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use opening::*;
 use packets::*;
+use range::*;
 pub use sharing::*;
 pub use view::*;
 
@@ -188,6 +191,7 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
         ui.set_ticks(ModelRc::from(s.models.ticks.clone()));
         ui.set_axes(ModelRc::from(s.models.axes.clone()));
         ui.set_cursor_values(ModelRc::from(s.models.cursor_values.clone()));
+        ui.set_selection_stats(ModelRc::from(s.models.selection_stats.clone()));
         for (unit, [lo, hi]) in &preferences.y_ranges {
             let unit = SERIES.iter().map(|metric| metric.unit()).find(|u| u == unit);
             if let Some(unit) = unit
@@ -316,7 +320,7 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
     });
     action!(on_save_range, |s, app| {
         if let (Some(range), Some(doc), Some(save)) = (s.selection, s.current(), s.save.clone()) {
-            if doc.borrow().stored {
+            if doc.borrow().stored.is_some() {
                 app.global::<Chart>()
                     .set_status("A recording stored on the meter holds measurements only: export it from Files".into());
             } else {
@@ -622,6 +626,16 @@ mod tests {
         let doc = Document::stored(&view);
         assert_eq!(doc.full(), Some([0., 20.]));
         assert!(doc.rows.is_empty());
+        // Its statistics come from the meter's own counters.
+        assert_eq!(doc.samples_between([5., 15.]), 1..2);
+        let range = doc.samples_between([-1., 30.]);
+        assert_eq!(range, 0..3);
+        assert!(doc.range_key(&range) != doc.range_key(&(0..2)));
+        let stats = doc.stats(range).unwrap();
+        assert_eq!(
+            stats.charge_uah,
+            view.samples[2].charge_uah - view.samples[0].charge_uah
+        );
         let frames = &doc.levels.0[0].frames;
         assert_eq!(frames.len(), 3);
         assert!(frames[1].values[0] > 4. && frames[1].values[1] >= 0.);
