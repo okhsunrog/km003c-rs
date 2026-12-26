@@ -29,7 +29,6 @@ macro_rules! recording_schema {
         pub(crate) const COLUMNS: [Column; COLUMN_COUNT] = [$(Column {
             name: stringify!($field),
             kind: <$ty as ColumnValue>::KIND,
-            offline: recording_schema!(@offline $($offline)?),
         }),*];
 
         pub(crate) const COLUMN_COUNT: usize = [$(stringify!($field)),*].len();
@@ -172,8 +171,6 @@ macro_rules! recording_schema {
             None => None,
         }
     };
-    (@offline offline) => { true };
-    (@offline) => { false };
     (@cell $sample:ident, $field:ident, offline) => { Some($sample.$field.into_cell()) };
     (@cell $sample:ident, $field:ident) => { None };
 }
@@ -203,14 +200,11 @@ recording_schema! {
     dm_uv: i64,
 }
 
-/// One column of the recording schema.
+/// A column of a table: of the recording schema, or of the PD table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Column {
     pub(crate) name: &'static str,
     pub(crate) kind: ColumnKind,
-    /// Offline logs store this column; their exports leave the others empty.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub(crate) offline: bool,
 }
 
 /// The type of a column's values.
@@ -221,19 +215,24 @@ pub(crate) enum ColumnKind {
     I64,
     F64,
     Bool,
+    /// UTF-8 text, in the PD table.
+    #[cfg_attr(not(feature = "export"), allow(dead_code))]
+    Str,
 }
 
-/// One value of a row.
+/// One value of a row, borrowed for text.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Cell {
+pub(crate) enum Cell<'a> {
     U32(u32),
     U64(u64),
     I64(i64),
     F64(f64),
     Bool(bool),
+    #[cfg_attr(not(feature = "export"), allow(dead_code))]
+    Str(&'a str),
 }
 
-impl std::fmt::Display for Cell {
+impl std::fmt::Display for Cell<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::U32(value) => value.fmt(f),
@@ -241,12 +240,13 @@ impl std::fmt::Display for Cell {
             Self::I64(value) => value.fmt(f),
             Self::F64(value) => value.fmt(f),
             Self::Bool(value) => value.fmt(f),
+            Self::Str(value) => value.fmt(f),
         }
     }
 }
 
 /// A row as cells in column order; `None` where a value is unavailable.
-pub(crate) type Cells = [Option<Cell>; COLUMN_COUNT];
+pub(crate) type Cells = [Option<Cell<'static>>; COLUMN_COUNT];
 
 /// The values of one column, typed as the recording schema types it.
 #[derive(Debug, Clone, PartialEq)]
@@ -259,15 +259,17 @@ pub enum ColumnValues {
 }
 
 impl ColumnValues {
-    /// No values yet, of `kind`.
-    pub(crate) const fn new(kind: ColumnKind) -> Self {
-        match kind {
+    /// No values yet, of `kind`; `None` for text, which no measurement
+    /// column holds.
+    pub(crate) const fn new(kind: ColumnKind) -> Option<Self> {
+        Some(match kind {
             ColumnKind::U32 => Self::U32(Vec::new()),
             ColumnKind::U64 => Self::U64(Vec::new()),
             ColumnKind::I64 => Self::I64(Vec::new()),
             ColumnKind::F64 => Self::F64(Vec::new()),
             ColumnKind::Bool => Self::Bool(Vec::new()),
-        }
+            ColumnKind::Str => return None,
+        })
     }
 
     pub fn len(&self) -> usize {
@@ -296,7 +298,7 @@ pub(crate) trait ColumnValue: Copy {
     const KIND: ColumnKind;
     fn into_values(values: Vec<Self>) -> ColumnValues;
     fn from_values(values: ColumnValues) -> Option<Vec<Self>>;
-    fn into_cell(self) -> Cell;
+    fn into_cell(self) -> Cell<'static>;
 }
 
 macro_rules! numeric_column {
@@ -312,7 +314,7 @@ macro_rules! numeric_column {
                     _ => None,
                 }
             }
-            fn into_cell(self) -> Cell {
+            fn into_cell(self) -> Cell<'static> {
                 Cell::$kind(self)
             }
         }
@@ -332,7 +334,7 @@ impl ColumnValue for bool {
             _ => None,
         }
     }
-    fn into_cell(self) -> Cell {
+    fn into_cell(self) -> Cell<'static> {
         Cell::Bool(self)
     }
 }
@@ -422,10 +424,10 @@ mod tests {
         assert_eq!(COLUMN_COUNT, 22);
         assert_eq!(COLUMNS[6].name, "interpolated");
         assert_eq!(COLUMNS[6].kind, ColumnKind::Bool);
-        let offline: Vec<_> = COLUMNS
-            .iter()
-            .filter(|column| column.offline)
-            .map(|column| column.name)
+        let view = crate::offline_view::captured_test_view();
+        let offline: Vec<_> = MeasurementColumns::from_offline(&view)
+            .into_named()
+            .map(|(name, _)| name)
             .collect();
         assert_eq!(
             offline,

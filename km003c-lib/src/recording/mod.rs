@@ -16,7 +16,7 @@ use crate::device::DeviceState;
 
 #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
 mod export;
-mod row;
+pub(crate) mod row;
 #[cfg(feature = "tables")]
 pub(crate) mod table;
 

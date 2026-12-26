@@ -35,7 +35,7 @@ export global Meter {
 export global FilesTab {
     in property <bool> recording;
     in-out property <int> recording-seconds;
-    // 0: .km003c capture, 1: Parquet, 2: CSV.
+    // 0: .km003c capture, 1: Parquet, 2: CSV; for the next recording.
     in-out property <int> recording-format-index;
     in property <string> recording-progress;
     in property <string> recording-status;
@@ -45,7 +45,6 @@ export global FilesTab {
     in property <[OfflineRow]> offline-rows;
     in property <bool> offline-busy;
     in property <string> offline-status: "Not loaded";
-    callback recording-format-selected(int);
     callback start-recording();
     callback stop-recording();
     callback captures-refresh();

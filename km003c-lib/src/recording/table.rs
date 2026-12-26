@@ -49,88 +49,18 @@ fn compression() -> Result<Compression, RecordingError> {
     Ok(Compression::SNAPPY)
 }
 
-/// A column of a table file: the measurement columns, and the text ones of
-/// the PD table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct TableColumn {
-    pub(crate) name: &'static str,
-    pub(crate) kind: TableKind,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum TableKind {
-    U32,
-    U64,
-    I64,
-    F64,
-    Bool,
-    /// UTF-8 text.
-    #[cfg_attr(not(feature = "export"), allow(dead_code))]
-    Str,
-}
-
-impl From<Column> for TableColumn {
-    fn from(column: Column) -> Self {
-        Self {
-            name: column.name,
-            kind: match column.kind {
-                ColumnKind::U32 => TableKind::U32,
-                ColumnKind::U64 => TableKind::U64,
-                ColumnKind::I64 => TableKind::I64,
-                ColumnKind::F64 => TableKind::F64,
-                ColumnKind::Bool => TableKind::Bool,
-            },
-        }
-    }
-}
-
-/// One value of a table, borrowed for text.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Value<'a> {
-    U32(u32),
-    U64(u64),
-    I64(i64),
-    F64(f64),
-    Bool(bool),
-    #[cfg_attr(not(feature = "export"), allow(dead_code))]
-    Str(&'a str),
-}
-
-/// A cell a table writer takes: a measurement [`Cell`] or a [`Value`].
-pub(crate) trait TableCell {
-    fn value(&self) -> Value<'_>;
-}
-
-impl TableCell for Cell {
-    fn value(&self) -> Value<'_> {
-        match *self {
-            Self::U32(value) => Value::U32(value),
-            Self::U64(value) => Value::U64(value),
-            Self::I64(value) => Value::I64(value),
-            Self::F64(value) => Value::F64(value),
-            Self::Bool(value) => Value::Bool(value),
-        }
-    }
-}
-
-impl TableCell for Value<'_> {
-    fn value(&self) -> Value<'_> {
-        *self
-    }
-}
-
 /// The measurement columns of the recording schema.
-pub(crate) fn measurement_columns() -> Vec<TableColumn> {
-    COLUMNS.iter().copied().map(TableColumn::from).collect()
+pub(crate) fn measurement_columns() -> Vec<Column> {
+    COLUMNS.to_vec()
 }
 
 /// The schema's columns and the Unix time column after them.
 #[cfg_attr(all(target_arch = "wasm32", not(feature = "export")), allow(dead_code))]
-pub(crate) fn columns_with_unix_time() -> Vec<TableColumn> {
+pub(crate) fn columns_with_unix_time() -> Vec<Column> {
     let mut columns = measurement_columns();
-    columns.push(TableColumn {
+    columns.push(Column {
         name: UNIX_TIME_COLUMN,
-        kind: TableKind::U64,
+        kind: ColumnKind::U64,
     });
     columns
 }
@@ -159,7 +89,7 @@ pub(crate) fn write_measurements<W: Write + Send>(
     let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
     let mut table = TableWriter::new(out, format, columns_with_unix_time(), metadata)?;
     for chunk in samples.chunks(ROW_GROUP_ROWS) {
-        let rows: Vec<[Option<Cell>; COLUMN_COUNT + 1]> = chunk
+        let rows: Vec<[Option<Cell<'_>>; COLUMN_COUNT + 1]> = chunk
             .iter()
             .map(|&sample| {
                 let cells = own(sample);
@@ -194,7 +124,7 @@ pub(crate) fn parquet_metadata(
 
 /// A Parquet or CSV table written a batch of rows at a time.
 pub(crate) struct TableWriter<W: Write + Send> {
-    columns: Vec<TableColumn>,
+    columns: Vec<Column>,
     inner: Inner<W>,
 }
 
@@ -208,7 +138,7 @@ impl<W: Write + Send> TableWriter<W> {
     pub(crate) fn new(
         out: W,
         format: RecordingFormat,
-        columns: Vec<TableColumn>,
+        columns: Vec<Column>,
         metadata: Vec<(String, String)>,
     ) -> Result<Self, RecordingError> {
         let inner = match format {
@@ -244,7 +174,7 @@ impl<W: Write + Send> TableWriter<W> {
 
     /// Write rows, each with a cell per column, `None` where a value is
     /// missing. A Parquet file gets a row group per [`ROW_GROUP_ROWS`].
-    pub(crate) fn write<C: TableCell, R: AsRef<[Option<C>]>>(&mut self, rows: &[R]) -> Result<(), RecordingError> {
+    pub(crate) fn write<'c, R: AsRef<[Option<Cell<'c>>]>>(&mut self, rows: &[R]) -> Result<(), RecordingError> {
         for chunk in rows.chunks(ROW_GROUP_ROWS) {
             match &mut self.inner {
                 Inner::Csv(out) => write_csv(out, chunk)?,
@@ -266,16 +196,16 @@ impl<W: Write + Send> TableWriter<W> {
 
 /// The Parquet schema of `columns`, all optional. Unsigned integers are
 /// stored in the signed physical type with an unsigned annotation.
-fn parquet_schema(columns: &[TableColumn]) -> String {
+fn parquet_schema(columns: &[Column]) -> String {
     let mut schema = String::from("message km003c {\n");
     for column in columns {
         let (physical, logical) = match column.kind {
-            TableKind::U32 => ("INT32", " (INTEGER(32,false))"),
-            TableKind::U64 => ("INT64", " (INTEGER(64,false))"),
-            TableKind::I64 => ("INT64", ""),
-            TableKind::F64 => ("DOUBLE", ""),
-            TableKind::Bool => ("BOOLEAN", ""),
-            TableKind::Str => ("BYTE_ARRAY", " (UTF8)"),
+            ColumnKind::U32 => ("INT32", " (INTEGER(32,false))"),
+            ColumnKind::U64 => ("INT64", " (INTEGER(64,false))"),
+            ColumnKind::I64 => ("INT64", ""),
+            ColumnKind::F64 => ("DOUBLE", ""),
+            ColumnKind::Bool => ("BOOLEAN", ""),
+            ColumnKind::Str => ("BYTE_ARRAY", " (UTF8)"),
         };
         schema.push_str(&format!("OPTIONAL {physical} {}{logical};\n", column.name));
     }
@@ -283,20 +213,16 @@ fn parquet_schema(columns: &[TableColumn]) -> String {
     schema
 }
 
-fn write_csv<C: TableCell, R: AsRef<[Option<C>]>>(out: &mut impl Write, rows: &[R]) -> io::Result<()> {
+fn write_csv<'c, R: AsRef<[Option<Cell<'c>>]>>(out: &mut impl Write, rows: &[R]) -> io::Result<()> {
     for row in rows {
         for (index, cell) in row.as_ref().iter().enumerate() {
             if index > 0 {
                 out.write_all(b",")?;
             }
-            match cell.as_ref().map(TableCell::value) {
+            match cell {
                 None => {}
-                Some(Value::U32(value)) => write!(out, "{value}")?,
-                Some(Value::U64(value)) => write!(out, "{value}")?,
-                Some(Value::I64(value)) => write!(out, "{value}")?,
-                Some(Value::F64(value)) => write!(out, "{value}")?,
-                Some(Value::Bool(value)) => write!(out, "{value}")?,
-                Some(Value::Str(text)) => write_csv_text(out, text)?,
+                Some(Cell::Str(text)) => write_csv_text(out, text)?,
+                Some(number) => write!(out, "{number}")?,
             }
         }
         out.write_all(b"\n")?;
@@ -314,9 +240,9 @@ fn write_csv_text(out: &mut impl Write, text: &str) -> io::Result<()> {
     }
 }
 
-fn write_row_group<W: Write + Send, C: TableCell, R: AsRef<[Option<C>]>>(
+fn write_row_group<'c, W: Write + Send, R: AsRef<[Option<Cell<'c>>]>>(
     writer: &mut SerializedFileWriter<W>,
-    columns: &[TableColumn],
+    columns: &[Column],
     rows: &[R],
 ) -> Result<(), RecordingError> {
     let mut group = writer.next_row_group()?;
@@ -333,7 +259,7 @@ fn write_row_group<W: Write + Send, C: TableCell, R: AsRef<[Option<C>]>>(
                 let values: Vec<_> = rows
                     .iter()
                     .filter_map(|row| match cell_value(row, index) {
-                        Some(Value::$variant(value)) => Some(($convert)(value)),
+                        Some(Cell::$variant(value)) => Some(($convert)(value)),
                         _ => None,
                     })
                     .collect();
@@ -343,12 +269,12 @@ fn write_row_group<W: Write + Send, C: TableCell, R: AsRef<[Option<C>]>>(
             }};
         }
         match spec.kind {
-            TableKind::U32 => write_column!(U32, Int32Type, |value: u32| value.cast_signed()),
-            TableKind::U64 => write_column!(U64, Int64Type, |value: u64| value.cast_signed()),
-            TableKind::I64 => write_column!(I64, Int64Type, std::convert::identity),
-            TableKind::F64 => write_column!(F64, DoubleType, std::convert::identity),
-            TableKind::Bool => write_column!(Bool, BoolType, std::convert::identity),
-            TableKind::Str => write_column!(Str, ByteArrayType, |text: &str| ByteArray::from(text)),
+            ColumnKind::U32 => write_column!(U32, Int32Type, |value: u32| value.cast_signed()),
+            ColumnKind::U64 => write_column!(U64, Int64Type, |value: u64| value.cast_signed()),
+            ColumnKind::I64 => write_column!(I64, Int64Type, std::convert::identity),
+            ColumnKind::F64 => write_column!(F64, DoubleType, std::convert::identity),
+            ColumnKind::Bool => write_column!(Bool, BoolType, std::convert::identity),
+            ColumnKind::Str => write_column!(Str, ByteArrayType, |text: &str| ByteArray::from(text)),
         }
         column.close()?;
     }
@@ -357,8 +283,8 @@ fn write_row_group<W: Write + Send, C: TableCell, R: AsRef<[Option<C>]>>(
 }
 
 /// The value of a row's cell in column `index`, if it has one.
-fn cell_value<'r, C: TableCell + 'r, R: AsRef<[Option<C>]>>(row: &'r R, index: usize) -> Option<Value<'r>> {
-    row.as_ref().get(index)?.as_ref().map(TableCell::value)
+fn cell_value<'c, R: AsRef<[Option<Cell<'c>>]>>(row: &R, index: usize) -> Option<Cell<'c>> {
+    row.as_ref().get(index).copied().flatten()
 }
 
 /// What a recording file holds.
@@ -387,15 +313,18 @@ fn invalid(reason: impl Into<String>) -> RecordingError {
     RecordingError::InvalidRecording(reason.into())
 }
 
-/// The type a column of a recording file has, by its name.
-fn known_kind(name: &str) -> Option<ColumnKind> {
-    if name == UNIX_TIME_COLUMN {
-        return Some(ColumnKind::U64);
-    }
-    COLUMNS
-        .iter()
-        .find(|column| column.name == name)
-        .map(|column| column.kind)
+/// An empty column to read the one called `name` into; `None` for a column
+/// this crate does not know, which is left out.
+fn known_column(name: &str) -> Option<Collected> {
+    let kind = if name == UNIX_TIME_COLUMN {
+        ColumnKind::U64
+    } else {
+        COLUMNS.iter().find(|column| column.name == name)?.kind
+    };
+    Some(Collected {
+        values: ColumnValues::new(kind)?,
+        nulls: 0,
+    })
 }
 
 /// A column being read: its values and how many cells were empty.
@@ -451,29 +380,19 @@ fn read_parquet(bytes: Bytes) -> Result<RecordingFile, RecordingError> {
         })
         .unwrap_or_default();
     let schema = file.schema_descr();
-    // Columns this crate does not know are left out.
-    let wanted: Vec<(usize, String, ColumnKind)> = (0..schema.num_columns())
-        .filter_map(|index| {
-            let name = schema.column(index).name().to_string();
-            known_kind(&name).map(|kind| (index, name, kind))
-        })
-        .collect();
-    let mut collected: HashMap<String, Collected> = wanted
-        .iter()
-        .map(|(_, name, kind)| {
-            (
-                name.clone(),
-                Collected {
-                    values: ColumnValues::new(*kind),
-                    nulls: 0,
-                },
-            )
-        })
-        .collect();
+    let mut wanted = Vec::new();
+    let mut collected = HashMap::new();
+    for index in 0..schema.num_columns() {
+        let column = schema.column(index);
+        if let Some(empty) = known_column(column.name()) {
+            wanted.push((index, column.name().to_string()));
+            collected.insert(column.name().to_string(), empty);
+        }
+    }
     for group in 0..reader.num_row_groups() {
         let group = reader.get_row_group(group)?;
         let group_rows = usize::try_from(group.metadata().num_rows()).map_err(|_| invalid("negative row count"))?;
-        for (index, name, _) in &wanted {
+        for (index, name) in &wanted {
             let column = collected.get_mut(name).expect("every wanted column is collected");
             let nulls = match (group.get_column_reader(*index)?, &mut column.values) {
                 (ColumnReader::Int32ColumnReader(mut reader), ColumnValues::U32(values)) => {
@@ -523,23 +442,10 @@ fn read_values<T: DataType, V>(
 fn read_csv(text: &str) -> Result<RecordingFile, RecordingError> {
     let mut lines = text.lines();
     let header = lines.next().ok_or_else(|| invalid("the CSV is empty"))?;
-    let columns: Vec<(String, Option<ColumnKind>)> = header
-        .split(',')
-        .map(|name| (name.to_string(), known_kind(name)))
-        .collect();
+    let columns: Vec<&str> = header.split(',').collect();
     let mut collected: HashMap<String, Collected> = columns
         .iter()
-        .filter_map(|(name, kind)| {
-            kind.map(|kind| {
-                (
-                    name.clone(),
-                    Collected {
-                        values: ColumnValues::new(kind),
-                        nulls: 0,
-                    },
-                )
-            })
-        })
+        .filter_map(|&name| Some((name.to_string(), known_column(name)?)))
         .collect();
     let mut rows = 0;
     for (number, line) in lines.enumerate() {
@@ -550,11 +456,10 @@ fn read_csv(text: &str) -> Result<RecordingFile, RecordingError> {
         if fields.len() != columns.len() {
             return Err(invalid(format!("line {} has {} fields", number + 2, fields.len())));
         }
-        for ((name, kind), field) in columns.iter().zip(fields) {
-            if kind.is_none() {
+        for (&name, field) in columns.iter().zip(fields) {
+            let Some(column) = collected.get_mut(name) else {
                 continue;
-            }
-            let column = collected.get_mut(name).expect("every known column is collected");
+            };
             if field.is_empty() {
                 column.nulls += 1;
                 continue;
@@ -575,10 +480,10 @@ fn read_csv(text: &str) -> Result<RecordingFile, RecordingError> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::row::{COLUMN_COUNT, MeasurementRow};
+    use super::super::row::{COLUMN_COUNT, Cells, MeasurementRow};
     use super::*;
 
-    fn encode(format: RecordingFormat, rows: &[[Option<Cell>; COLUMN_COUNT]]) -> Bytes {
+    fn encode(format: RecordingFormat, rows: &[Cells]) -> Bytes {
         let mut writer = TableWriter::new(
             Vec::new(),
             format,
@@ -590,7 +495,7 @@ mod tests {
         Bytes::from(writer.finish().unwrap())
     }
 
-    fn rows(count: u64) -> Vec<[Option<Cell>; COLUMN_COUNT]> {
+    fn rows(count: u64) -> Vec<Cells> {
         (0..count)
             .map(|index| {
                 MeasurementRow {
@@ -680,7 +585,7 @@ mod tests {
             .into_named()
             .map(|(name, values)| (name, values.len()))
             .collect();
-        assert_eq!(named.len(), COLUMNS.iter().filter(|column| column.offline).count());
+        assert_eq!(named.len(), 9);
         assert_eq!(named[0], ("elapsed_us", view.samples.len()));
         assert!(named.iter().all(|(name, _)| *name != "cc1_uv"));
         assert_eq!(

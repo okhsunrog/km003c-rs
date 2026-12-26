@@ -18,16 +18,17 @@ use zip::write::{SimpleFileOptions, ZipWriter};
 use crate::capture::{Capture, CaptureMetadata};
 use crate::error::KMError;
 use crate::pd_tracks::{EntryFilter, PdLinks, entry_text};
-use crate::recording::table::{TableColumn, TableKind, TableWriter, Value, parquet_metadata, write_measurements};
+use crate::recording::row::{Cell, Column, ColumnKind};
+use crate::recording::table::{TableWriter, parquet_metadata, write_measurements};
 use crate::recording::{RecordingError, RecordingFormat, RecordingMetadata};
 use crate::{MeasurementSample, PD_RECORD_SCHEMA, PdRecord, Timeline};
 
 /// The columns of the PD table, in file order: the fields of [`PdRecord`],
 /// with its detail lines joined by line breaks.
-const PD_COLUMNS: [TableColumn; 23] = {
-    use TableKind::{Bool, I64, Str, U32, U64};
-    const fn column(name: &'static str, kind: TableKind) -> TableColumn {
-        TableColumn { name, kind }
+const PD_COLUMNS: [Column; 23] = {
+    use ColumnKind::{Bool, I64, Str, U32, U64};
+    const fn column(name: &'static str, kind: ColumnKind) -> Column {
+        Column { name, kind }
     }
     [
         column("index", U64),
@@ -149,7 +150,7 @@ impl<'a> CaptureExport<'a> {
         );
         let records = self.pd_records();
         let details: Vec<String> = records.iter().map(|record| record.details.join("\n")).collect();
-        let rows: Vec<Vec<Option<Value<'_>>>> = records
+        let rows: Vec<Vec<Option<Cell<'_>>>> = records
             .iter()
             .zip(&details)
             .map(|(record, details)| pd_row(record, details))
@@ -296,33 +297,33 @@ fn metadata_json(metadata: &CaptureMetadata) -> Json {
 }
 
 /// A PD record as a row of [`PD_COLUMNS`].
-fn pd_row<'r>(record: &'r PdRecord, details: &'r str) -> Vec<Option<Value<'r>>> {
-    let text = |value: Option<&'r str>| value.map(Value::Str);
-    let count = |value: Option<u64>| value.map(Value::U64);
+fn pd_row<'r>(record: &'r PdRecord, details: &'r str) -> Vec<Option<Cell<'r>>> {
+    let text = |value: Option<&'r str>| value.map(Cell::Str);
+    let count = |value: Option<u64>| value.map(Cell::U64);
     vec![
-        Some(Value::U64(record.index)),
-        Some(Value::I64(record.elapsed_us)),
-        Some(Value::U32(record.device_time_ms)),
-        Some(Value::Str(record.kind)),
+        Some(Cell::U64(record.index)),
+        Some(Cell::I64(record.elapsed_us)),
+        Some(Cell::U32(record.device_time_ms)),
+        Some(Cell::Str(record.kind)),
         text(record.sop.as_deref()),
         text(record.sender),
-        Some(Value::Bool(record.sent_by_meter)),
+        Some(Cell::Bool(record.sent_by_meter)),
         text(record.cc.as_deref()),
         text(record.message_type),
-        record.message_id.map(|id| Value::U32(u32::from(id))),
+        record.message_id.map(|id| Cell::U32(u32::from(id))),
         text(record.power_role),
         text(record.data_role),
-        Some(Value::Str(&record.label)),
-        Some(Value::Str(details)),
-        Some(Value::Str(&record.raw_hex)),
+        Some(Cell::Str(&record.label)),
+        Some(Cell::Str(details)),
+        Some(Cell::Str(&record.raw_hex)),
         count(record.exchange.map(|exchange| exchange as u64)),
         text(record.exchange_place),
         count(record.reply_to),
         count(record.reply_delay_ms),
         count(record.reply_or),
         text(record.missing),
-        record.vbus_uv.map(Value::I64),
-        record.ibus_ua.map(Value::I64),
+        record.vbus_uv.map(Cell::I64),
+        record.ibus_ua.map(Cell::I64),
     ]
 }
 

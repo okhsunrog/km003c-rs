@@ -46,9 +46,6 @@ export component FilesPage inherits ScrollView {
                     SegmentedButton {
                         items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
                         current_index <=> FilesTab.recording-format-index;
-                        index_changed(index) => {
-                            FilesTab.recording-format-selected(index);
-                        }
                     }
                 }
 

@@ -196,8 +196,6 @@ pub fn install_controls(
             let _ = commands.send(UiCommand::StopRecording);
         });
     }
-    // The format applies when the next recording or export starts.
-    app.global::<FilesTab>().on_recording_format_selected(|_| {});
     {
         let commands = commands.clone();
         app.global::<FilesTab>().on_offline_load(move || {
