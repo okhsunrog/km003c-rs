@@ -7,6 +7,7 @@ use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::thread::JoinHandle;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use km003c_lib::SampleRate;
@@ -18,6 +19,7 @@ use km003c_lib::{
     DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
     RecordingMetadata, RecoveryOutcome, Session, write_atomically, write_measurement_recording,
 };
+use tracing::{info, warn};
 
 use crate::OfflineRow;
 use crate::live::{FilesUpdate, RecordAs, offline_row, open_on_chart};
@@ -62,6 +64,7 @@ impl CaptureRecording {
 /// A table being written from a capture just recorded, on its own thread.
 struct TableExport {
     result: Receiver<String>,
+    thread: JoinHandle<()>,
 }
 
 /// Export the measurements of the capture at `capture`, and its PD messages
@@ -94,7 +97,9 @@ fn export_table(capture: &Path, table: &Path, format: RecordingFormat) -> String
 pub struct Files {
     dirs: Arc<Dirs>,
     capture: Option<CaptureRecording>,
-    table_export: Option<TableExport>,
+    /// Tables still being written: a recording may start and stop again
+    /// before the table of the last one is done.
+    table_exports: Vec<TableExport>,
     catalog: Vec<LogMetadata>,
     export: Option<OfflineExport>,
     /// What the download in progress is for: a file in this format, or the
@@ -108,7 +113,7 @@ impl Files {
         Self {
             dirs,
             capture: None,
-            table_export: None,
+            table_exports: Vec::new(),
             catalog: Vec::new(),
             export: None,
             export_format: None,
@@ -227,8 +232,8 @@ impl Files {
                 let _ = sender.send(export_table(&path, &output, format));
             });
         Some(match spawned {
-            Ok(_) => {
-                self.table_export = Some(TableExport { result });
+            Ok(thread) => {
+                self.table_exports.push(TableExport { result, thread });
                 format!("{status}; writing the table…")
             }
             Err(error) => format!("{status}; could not write the table: {error}"),
@@ -369,19 +374,17 @@ impl Files {
                 elapsed.as_secs_f64()
             ));
         }
-        if let Some(export) = &self.table_export {
-            match export.result.try_recv() {
-                Ok(status) => {
-                    self.table_export = None;
-                    update.status = Some(status);
-                }
-                Err(TryRecvError::Empty) => {}
-                Err(TryRecvError::Disconnected) => {
-                    self.table_export = None;
-                    update.status = Some("The table could not be written; the capture is kept".to_string());
-                }
+        self.table_exports.retain(|export| match export.result.try_recv() {
+            Ok(status) => {
+                update.status = Some(status);
+                false
             }
-        }
+            Err(TryRecvError::Empty) => true,
+            Err(TryRecvError::Disconnected) => {
+                update.status = Some("The table could not be written; the capture is kept".to_string());
+                false
+            }
+        });
         if let Some(event) = self.export.as_mut().and_then(OfflineExport::poll_event) {
             self.export = None;
             self.offline_busy = false;
@@ -395,6 +398,23 @@ impl Files {
             });
         }
         update
+    }
+}
+
+impl Drop for Files {
+    /// The app closes: finish the capture being recorded, whose last seconds
+    /// are still in memory, and wait for the tables being written.
+    fn drop(&mut self) {
+        if let Some(status) = self.finish_capture() {
+            info!("{status}");
+        }
+        for export in self.table_exports.drain(..) {
+            if export.thread.join().is_err() {
+                warn!("The table could not be written; the capture is kept");
+            } else if let Ok(status) = export.result.try_recv() {
+                info!("{status}");
+            }
+        }
     }
 }
 
@@ -432,7 +452,6 @@ fn unix_seconds() -> u64 {
         .map_or(0, |duration| duration.as_secs())
 }
 
-/// Write `capture` to a new file at `path`.
 /// A new capture file in `dir`, named after `stem` and the time. A second
 /// file within the same second gets a numbered name rather than replacing
 /// the first.
@@ -598,6 +617,60 @@ mod tests {
         );
         assert!(capture.exists(), "the capture is kept");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Closing the app drops its files: what was recorded until then is
+    /// saved, the open block of the capture and the table included.
+    #[tokio::test]
+    async fn closing_the_app_finishes_the_recording_and_its_table() {
+        use km003c_lib::SessionEvent;
+        use km003c_lib::session::ReplayOptions;
+
+        let directory = std::env::temp_dir().join(format!("km003c-slint-closing-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let mut files = Files::new(Arc::new(Dirs {
+            preferences: PathBuf::new(),
+            journal: PathBuf::new(),
+            recordings: directory.clone(),
+        }));
+        let (session, mut events) = Session::replay(
+            Capture::read(include_bytes!("../tests/fixtures/negotiation.km003c")).unwrap(),
+            ReplayOptions {
+                speed: 1000.0,
+                looped: false,
+            },
+        );
+        session.set_frame_forwarding(true).unwrap();
+        let mut frames = 0;
+        while let Some(event) = events.recv().await {
+            match event {
+                SessionEvent::Connected(device) => {
+                    let update = files.start_recording(RecordAs::Table(RecordingFormat::Csv), false, Some(&device));
+                    assert_eq!(update.recording, Some(true), "{:?}", update.status);
+                }
+                SessionEvent::Frame { frame, rate } => {
+                    files.record_frame(&frame, rate);
+                    frames += 1;
+                }
+                SessionEvent::Disconnected { .. } => break,
+                _ => {}
+            }
+            // Less than a block of ten seconds: nothing is on disk yet.
+            if frames == 100 {
+                break;
+            }
+        }
+        assert_eq!(frames, 100);
+
+        drop(files);
+
+        let path = captures(&directory).pop().unwrap().path;
+        let capture = Capture::read(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(!capture.truncated);
+        assert!(capture.adc_sample_count() > 1000, "{}", capture.adc_sample_count());
+        let table = km003c_lib::read_recording(&path.with_extension("csv")).unwrap();
+        assert_eq!(table.columns.len(), capture.measurements().len());
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[test]

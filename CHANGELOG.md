@@ -688,6 +688,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Closing the Slint app while it recorded lost what was recorded since the
+  capture's last block, up to ten seconds or all of a short recording, left
+  a file that looked complete and wrote no table. The app now finishes the
+  capture and its tables before it ends, also a table still being written.
+
 - From the reviews, the rest:
   - A reopened capture showed no firmware trace, and counted a change of
     sample rate as missing or repeated samples; it loads the trace and

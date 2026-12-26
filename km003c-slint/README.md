@@ -120,8 +120,9 @@ capture of every response, PD included, which the chart opens again; Parquet
 or CSV tables are the alternatives on the Files tab. A table is recorded as
 a capture too and exported beside it when the recording stops: the
 measurements in `NAME.parquet`, the PD messages in `NAME.pd.parquet`, and
-`NAME.km003c` kept. After a crash the capture holds all but its last few
-seconds and exports with `km003c export`. The sample rate is locked while a
+`NAME.km003c` kept. Closing the app ends a recording the same way. After a
+crash the capture holds all but its last ten seconds or so and exports with
+`km003c export`. The sample rate is locked while a
 recording runs. Files go to `~/Documents/KM003C` on the desktop
 and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
 `adb pull` and `adb push` reach them. The Files tab lists the captures there,

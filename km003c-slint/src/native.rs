@@ -138,7 +138,7 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         preferences.pd_trace_enabled,
         preferences.identify_in_captures,
     );
-    runtime.spawn(pump.run(events, command_rx));
+    let pump = runtime.spawn(pump.run(events, command_rx));
     if replaying {
         // The replay connects by itself.
     } else if open_live && backend::auto_connect(std::env::var("KM003C_AUTO_CONNECT").ok().as_deref()) {
@@ -202,11 +202,14 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     app.run().expect("event loop failed");
 
     preferences.store_now();
+    // Stopping the pump drops its files, which finishes a running recording
+    // and its table; wait for that however long the table takes.
+    pump.abort();
+    let _ = runtime.block_on(pump);
     // An installation goes on after the window closes, as when Android
     // recreates the activity: let it finish before the runtime stops.
     crate::firmware::wait_for_install(Duration::from_secs(180));
     let _ = session.disconnect();
-    // Dropping the runtime drops a running recorder, which writes its file.
     runtime.shutdown_timeout(Duration::from_secs(5));
 }
 
