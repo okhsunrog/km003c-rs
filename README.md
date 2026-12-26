@@ -217,9 +217,7 @@ sample (or, without AdcQueue, the first PD status block), within a few tens
 of milliseconds of the host's clock, which is what to compare with a
 kernel log taken on the same host or an NTP-synchronized one. `--from`
 and `--to` take a time in the same base, a time of day (`19:26:37.5`) or a
-date and time (`2026-12-09 19:26:37`, or ISO 8601 with `Z` or an offset). The commands before 0.5 (`adc read|stream`, `pd capture|trace`,
-`capture record|info|export`, `logs`) still work for one release, with a
-note naming their replacement.
+date and time (`2026-12-09 19:26:37`, or ISO 8601 with `Z` or an offset).
 
 ### Captures
 

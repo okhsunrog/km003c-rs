@@ -43,15 +43,15 @@ ci: fmt-check test lint doc python-test
 
 # Read one ADC sample from a connected KM003C.
 hardware-adc:
-    cargo run -p km003c-cli -- adc read
+    cargo run -p km003c-cli -- measure
 
 # Stream from a connected KM003C at RATE SPS for DURATION seconds.
 hardware-stream rate="50" duration="10":
-    cargo run -p km003c-cli -- adc stream --rate {{rate}} --duration {{duration}}
+    cargo run -p km003c-cli -- watch --no-pd --rate {{rate}} --duration {{duration}}
 
 # Capture USB Power Delivery traffic from a connected KM003C.
 hardware-pd:
-    cargo run -p km003c-cli -- pd capture
+    cargo run -p km003c-cli -- watch --no-adc
 
 # Start the app.
 gui:

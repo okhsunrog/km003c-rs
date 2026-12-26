@@ -38,7 +38,7 @@ pub struct DownloadArgs {
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct Selection {
-    /// Zero-based index printed by `logs list`.
+    /// Zero-based index printed by `recordings list`.
     #[arg(short, long)]
     pub index: Option<usize>,
     /// Select the highest numbered `A<number>.d` recording; no timestamps are available.

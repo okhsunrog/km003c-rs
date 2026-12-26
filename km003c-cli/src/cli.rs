@@ -3,7 +3,7 @@ use km003c_lib::{DeviceConfig, DeviceSelector};
 
 use crate::capture::{ExportArgs, InfoArgs};
 use crate::live::{RecordArgs, WatchArgs};
-use crate::{cable, firmware, legacy, logs, memory, pd, settings};
+use crate::{cable, firmware, logs, memory, pd, settings};
 
 /// Watch, record and inspect what a POWER-Z KM003C measures, and manage
 /// the meter itself.
@@ -77,10 +77,9 @@ pub enum Command {
     Measure,
     /// Summarize a .km003c capture, with its PD messages if asked.
     Inspect(InfoArgs),
-    /// Export a capture's measurements as Parquet or CSV.
+    /// Export a capture as Parquet, CSV, text, JSON or a zip of everything.
     Export(ExportArgs),
     /// List and download the recordings stored on the meter.
-    #[command(alias = "logs")]
     Recordings {
         #[command(subcommand)]
         command: logs::Command,
@@ -104,21 +103,6 @@ pub enum Command {
         #[command(subcommand)]
         command: DebugCommand,
     },
-    #[command(hide = true)]
-    Adc {
-        #[command(subcommand)]
-        command: legacy::AdcCommand,
-    },
-    #[command(hide = true)]
-    Pd {
-        #[command(subcommand)]
-        command: legacy::PdCommand,
-    },
-    #[command(hide = true)]
-    Capture {
-        #[command(subcommand)]
-        command: legacy::CaptureCommand,
-    },
 }
 
 impl Command {
@@ -141,17 +125,6 @@ pub enum DebugCommand {
 }
 
 impl Cli {
-    /// Parse the arguments, with old command names turned into new ones.
-    pub fn parse_upgraded() -> Self {
-        Self::parse().upgrade()
-    }
-
-    #[must_use]
-    pub fn upgrade(mut self) -> Self {
-        self.command = self.command.upgrade();
-        self
-    }
-
     /// Reject unsupported combinations before opening or resetting USB.
     pub fn validate(&self) -> std::result::Result<(), clap::Error> {
         let conflict = |message: String| Self::command().error(ErrorKind::ArgumentConflict, message);
@@ -191,28 +164,7 @@ mod tests {
     fn all_workflows_are_available_under_one_binary() {
         for arguments in [
             vec!["info"],
-            vec!["adc", "read", "--interface", "hid"],
-            vec!["adc", "stream", "--rate", "1000", "--duration", "1", "--every", "1"],
-            vec!["logs", "list", "--json"],
-            vec!["logs", "download", "--latest", "-o", "recording.csv"],
-            vec!["logs", "download", "--index", "0", "--format", "json"],
-            vec!["pd", "capture", "--duration", "1", "--raw"],
-            vec!["pd", "capture", "--adc", "--rate", "1000", "--every", "100"],
-            vec![
-                "capture",
-                "record",
-                "--rate",
-                "50",
-                "--duration",
-                "5",
-                "--no-pd",
-                "-o",
-                "a.km003c",
-            ],
-            vec!["capture", "record", "--trace", "--raw", "--identify", "--title", "t"],
-            vec!["capture", "info", "a.km003c", "--pd"],
-            vec!["capture", "export", "a.km003c", "-o", "a.parquet"],
-            vec!["pd", "trace", "--polls", "1", "--interval-ms", "10"],
+            vec!["measure", "--interface", "hid"],
             vec!["cable"],
             vec!["cable", "--timeout", "5", "--json"],
             vec!["debug", "memory", "read", "0x420", "--size", "64"],
@@ -234,6 +186,7 @@ mod tests {
             vec!["watch", "--no-adc", "--trace", "--json", "--good-crc", "--hex"],
             vec!["record"],
             vec!["record", "run.km003c", "--rate", "50", "--quiet", "--identify", "--raw"],
+            vec!["record", "--trace", "--no-pd", "--duration", "5"],
             vec!["record", "run.parquet", "--json", "--title", "t", "--note", "n"],
             vec![
                 "record",
@@ -246,6 +199,7 @@ mod tests {
             ],
             vec!["--interface", "hid", "measure"],
             vec!["inspect", "a.km003c", "--json"],
+            vec!["inspect", "a.km003c", "--pd"],
             vec!["export", "a.km003c", "-o", "a.csv"],
             vec!["export", "a.km003c", "-o", "a.csv", "--force"],
             vec!["export", "a.km003c", "-o", "a.csv", "--resample", "1s"],
@@ -254,56 +208,19 @@ mod tests {
             ],
             vec!["recordings", "list", "--json"],
             vec!["recordings", "download", "--latest", "-o", "recording.csv"],
-            vec!["debug", "trace", "--polls", "2"],
+            vec!["recordings", "download", "--index", "0", "--format", "json"],
+            vec!["debug", "trace", "--polls", "2", "--interval-ms", "10"],
         ] {
-            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments))
-                .unwrap()
-                .upgrade();
+            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
             cli.validate().unwrap();
         }
     }
 
     #[test]
-    fn old_names_become_the_new_commands() {
-        let upgraded = |arguments: &[&str]| {
-            Cli::try_parse_from(std::iter::once("km003c").chain(arguments.iter().copied()))
-                .unwrap()
-                .upgrade()
-                .command
-        };
-        assert!(matches!(upgraded(&["adc", "read"]), Command::Measure));
-        let Command::Watch(watch) = upgraded(&["pd", "capture", "--raw"]) else {
-            panic!("pd capture is watch")
-        };
-        assert!(watch.stream.no_adc && !watch.stream.no_pd && watch.show.hex);
-        assert_eq!(watch.stream.duration, Some(20));
-        let Command::Watch(watch) = upgraded(&["adc", "stream"]) else {
-            panic!("adc stream is watch")
-        };
-        assert!(watch.stream.no_pd && !watch.stream.no_adc);
-        let Command::Record(record) = upgraded(&["capture", "record", "-o", "a.km003c", "--no-pd"]) else {
-            panic!("capture record is record")
-        };
-        assert_eq!(record.file.as_deref(), Some(std::path::Path::new("a.km003c")));
-        assert!(record.stream.no_pd);
-        assert!(matches!(
-            upgraded(&["capture", "info", "a.km003c"]),
-            Command::Inspect(_)
-        ));
-        assert!(matches!(
-            upgraded(&["pd", "trace"]),
-            Command::Debug {
-                command: DebugCommand::Trace(_)
-            }
-        ));
-        assert!(matches!(upgraded(&["logs", "list"]), Command::Recordings { .. }));
-    }
-
-    #[test]
     fn global_options_work_before_and_after_subcommands() {
         for arguments in [
-            vec!["--no-reset", "--verbose", "--serial", "123", "logs", "list"],
-            vec!["logs", "list", "--no-reset", "--verbose", "--serial", "123"],
+            vec!["--no-reset", "--verbose", "--serial", "123", "recordings", "list"],
+            vec!["recordings", "list", "--no-reset", "--verbose", "--serial", "123"],
         ] {
             let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
             assert!(cli.connection.no_reset);
@@ -315,20 +232,14 @@ mod tests {
     #[test]
     fn invalid_arguments_fail_without_usb_access() {
         for arguments in [
-            vec!["logs", "download"],
-            vec!["logs", "download", "--latest", "--index", "0"],
-            vec!["adc", "stream", "--rate", "3"],
-            vec!["adc", "stream", "--every", "0"],
-            vec!["adc", "stream", "--duration", "0"],
-            vec!["pd", "trace", "--polls", "0"],
+            vec!["recordings", "download"],
+            vec!["recordings", "download", "--latest", "--index", "0"],
+            vec!["watch", "--rate", "3"],
+            vec!["watch", "--duration", "0"],
+            vec!["debug", "trace", "--polls", "0"],
             vec!["cable", "--timeout", "0"],
-            vec!["pd", "capture", "--rate", "1000"],
-            vec!["pd", "capture", "--every", "1"],
-            vec!["pd", "capture", "--adc-output", "power.csv"],
-            vec!["capture", "record", "--duration", "0"],
-            vec!["capture", "info"],
-            vec!["pd", "capture", "--adc", "--rate", "3"],
-            vec!["pd", "capture", "--adc", "--every", "0"],
+            vec!["record", "--duration", "0"],
+            vec!["inspect"],
             vec!["debug", "memory", "read", "0xnope"],
             vec!["debug", "memory", "read", "0x420", "--size", "0"],
             vec!["--reset", "--no-reset", "info"],
@@ -342,18 +253,23 @@ mod tests {
             assert!(Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).is_err());
         }
         for arguments in [
-            vec!["--interface", "hid", "logs", "list"],
-            vec!["--interface", "hid", "pd", "capture"],
+            vec!["--interface", "hid", "recordings", "list"],
             vec!["--interface", "hid", "cable"],
             vec!["--reset", "firmware", "check", "image.mencrypt"],
-            vec!["logs", "download", "--latest", "-f", "csv", "-o", "recording.json"],
+            vec![
+                "recordings",
+                "download",
+                "--latest",
+                "-f",
+                "csv",
+                "-o",
+                "recording.json",
+            ],
             vec!["--interface", "hid", "watch"],
             vec!["watch", "--no-adc", "--no-pd"],
             vec!["record", "run.txt"],
         ] {
-            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments))
-                .unwrap()
-                .upgrade();
+            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
             assert!(cli.validate().is_err());
         }
     }

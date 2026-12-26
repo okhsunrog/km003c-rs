@@ -3,7 +3,6 @@ mod cable;
 mod capture;
 mod cli;
 mod firmware;
-mod legacy;
 mod live;
 mod logs;
 mod marks;
@@ -17,6 +16,7 @@ mod time;
 
 use std::process::ExitCode;
 
+use clap::Parser;
 use km003c_lib::KM003C;
 
 use cli::{Cli, Command, DebugCommand};
@@ -26,7 +26,7 @@ type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[tokio::main]
 async fn main() -> ExitCode {
     quiet_on_closed_stdout();
-    let args = Cli::parse_upgraded();
+    let args = Cli::parse();
     if let Err(error) = args.validate() {
         error.exit();
     }
@@ -49,8 +49,9 @@ async fn main() -> ExitCode {
 }
 
 /// `km003c inspect a.km003c --pd | head` closes stdout early, and `println!`
-/// panics then; `2>&1 | head` does the same to `eprintln!`. Exit as a tool killed by SIGPIPE would, quietly. The
-/// streaming commands notice it themselves and stop the meter first.
+/// panics then; `2>&1 | head` does the same to `eprintln!`. Exit as a tool
+/// killed by SIGPIPE would, quietly. The streaming commands notice it
+/// themselves and stop the meter first.
 fn quiet_on_closed_stdout() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -122,7 +123,7 @@ async fn run(args: Cli) -> Result {
             },
             DebugCommand::Trace(args) => pd::trace(&mut device, args).await,
         },
-        (command, _) => unreachable!("handled before connecting or upgraded: {command:?}"),
+        (command, _) => unreachable!("handled before connecting: {command:?}"),
     };
     let disconnect = device.send(km003c_lib::Command::Disconnect).await;
     result?;
