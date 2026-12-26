@@ -3,7 +3,7 @@
 
 use km003c_lib::Timeline;
 use km003c_lib::pd_log::{Inferred, format_pdo};
-use km003c_lib::summary::{Contract, Extent, Readings, Requested, Spread, Stats};
+use km003c_lib::summary::{Contract, Extent, Problem, Readings, Requested, Spread, Stats};
 use serde_json::{Value, json};
 
 use crate::time::Clock;
@@ -32,6 +32,23 @@ pub fn contract_json(contract: &Contract, timeline: &Timeline, clock: &Clock) ->
         "requested": contract.requested.as_ref().map(requested_json),
         "ended_by": contract.ended_by.name(),
         "measurements": contract.stats.as_ref().map(stats_json),
+    })
+}
+
+pub fn problem_json(problem: &Problem, timeline: &Timeline, clock: &Clock) -> Value {
+    let at = |time_ms| {
+        json!({
+            "elapsed_us": (timeline.seconds(time_ms) * 1e6).round() as i64,
+            "device_time_ms": timeline.device_ms(time_ms),
+            "unix_ms": clock.unix_ms(timeline, time_ms),
+        })
+    };
+    json!({
+        "kind": problem.kind.name(),
+        "requested": problem.requested.as_ref().map(requested_json),
+        "count": problem.count,
+        "first": at(problem.first_ms),
+        "last": at(problem.last_ms),
     })
 }
 
@@ -96,5 +113,28 @@ mod tests {
         assert_eq!(json["duration_ms"], pps.end_ms - pps.start_ms);
         assert_eq!(json["measurements"]["samples"], pps.stats.unwrap().samples);
         assert!(json["measurements"]["vbus_uv"]["mean"].as_f64().unwrap() > 8.9e6);
+    }
+
+    #[test]
+    fn a_problem_as_json_says_what_was_refused_and_when() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../km003c-slint/tests/fixtures/negotiation.km003c"
+        );
+        let capture = Capture::read(&std::fs::read(path).unwrap()).unwrap();
+        let timeline = Timeline::from_capture(&capture).unwrap();
+        let clock = Clock::of(TimeBase::Elapsed, capture.metadata.started_unix_ms, &timeline);
+        let problems = km003c_lib::summary::problems(&capture, &timeline, &(0..=u64::MAX)).unwrap();
+        let json: Vec<_> = problems
+            .iter()
+            .map(|problem| problem_json(problem, &timeline, &clock))
+            .collect();
+        assert_eq!(json.len(), 2);
+        assert_eq!(json[0]["kind"], "rejected");
+        assert_eq!(json[0]["requested"]["object_position"], 2);
+        assert_eq!(json[0]["first"]["elapsed_us"], 20_004_000);
+        assert_eq!(json[1]["kind"], "source_soft_reset");
+        assert_eq!(json[1]["requested"], Value::Null);
+        assert_eq!(json[1]["count"], 1);
     }
 }

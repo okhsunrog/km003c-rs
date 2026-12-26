@@ -9,7 +9,7 @@ use km003c_lib::capture::Capture;
 use km003c_lib::export::{Table, TableOptions, write_samples, write_table};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
-use km003c_lib::summary::{Contract, ContractEnd, Spread, Stats, contracts};
+use km003c_lib::summary::{Contract, ContractEnd, Problem, Spread, Stats, contracts, problems};
 use km003c_lib::table::{Start, TableError, TableFormat, write_atomically};
 use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::live::{marker_text, pd_line};
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
-use crate::summary::{contract_json, stats_json};
+use crate::summary::{contract_json, problem_json, stats_json};
 use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
 
 /// Which part of a recording, the same for every command that reads one.
@@ -135,31 +135,35 @@ fn read(path: &Path) -> Result<Capture> {
     Ok(Capture::read(&bytes)?)
 }
 
+/// What `inspect` sums up of the interval.
+struct Findings {
+    stats: Option<Stats>,
+    contracts: Vec<Contract>,
+    problems: Vec<Problem>,
+    /// Those of `--every`, in turn.
+    windows: Vec<Slice>,
+}
+
 pub fn inspect(args: &InfoArgs) -> Result {
     let capture = read(&args.file)?;
     let timeline = Timeline::from_capture(&capture)?;
     let clock = Clock::of(args.interval.time, capture.metadata.started_unix_ms, &timeline);
     let window = Window::new(&args.interval, &args.types, &clock, &timeline)?;
     let samples = window.samples(&timeline);
-    let contracts: Vec<_> = contracts(&capture, &timeline)?
-        .into_iter()
-        .filter_map(|contract| contract.within(window.from_ms, window.to_ms, &timeline))
-        .collect();
-    let stats = timeline.stats(samples.clone());
-    let windows = args
-        .every
-        .map(|every| windows(&timeline, samples, &window, every))
-        .unwrap_or_default();
+    let findings = Findings {
+        stats: timeline.stats(samples.clone()),
+        contracts: contracts(&capture, &timeline)?
+            .into_iter()
+            .filter_map(|contract| contract.within(window.from_ms, window.to_ms, &timeline))
+            .collect(),
+        problems: problems(&capture, &timeline, &window.range(Table::Pd).unwrap_or(0..=u64::MAX))?,
+        windows: args
+            .every
+            .map(|every| windows(&timeline, samples, &window, every))
+            .unwrap_or_default(),
+    };
     if args.json {
-        return inspect_json(
-            &capture,
-            &timeline,
-            &clock,
-            &window,
-            stats.as_ref(),
-            &contracts,
-            &windows,
-        );
+        return inspect_json(&capture, &timeline, &clock, &window, &findings);
     }
     let metadata = &capture.metadata;
     println!(
@@ -243,7 +247,7 @@ pub fn inspect(args: &InfoArgs) -> Result {
             stamp(window.to_ms, "the end")
         );
     }
-    match &stats {
+    match &findings.stats {
         Some(stats) => print_stats(stats),
         None if !timeline.samples().is_empty() => println!("Measurements: none in the interval"),
         None => {}
@@ -251,8 +255,11 @@ pub fn inspect(args: &InfoArgs) -> Result {
     if capture.truncated {
         println!("The file ends early: it was read up to its last complete block.");
     }
-    if !contracts.is_empty() {
-        print_contracts(&contracts, &timeline, &clock);
+    if !findings.contracts.is_empty() {
+        print_contracts(&findings.contracts, &timeline, &clock);
+    }
+    if !findings.problems.is_empty() {
+        print_problems(&findings.problems, &timeline, &clock);
     }
     let markers: Vec<_> = timeline
         .markers()
@@ -271,7 +278,7 @@ pub fn inspect(args: &InfoArgs) -> Result {
         }
     }
     if let Some(every) = args.every {
-        print_windows(&windows, every, &timeline, &clock);
+        print_windows(&findings.windows, every, &timeline, &clock);
     }
     if args.lists_pd() {
         println!();
@@ -333,6 +340,28 @@ fn print_contracts(contracts: &[Contract], timeline: &Timeline, clock: &Clock) {
         if let Some(stats) = &contract.stats {
             println!("  {:stamp_width$}  {:duration_width$}  {}", "", "", stats.line());
         }
+    }
+}
+
+/// What went wrong in the negotiations, a line each: when first, what, and
+/// how often.
+fn print_problems(problems: &[Problem], timeline: &Timeline, clock: &Clock) {
+    println!();
+    println!("Problems:");
+    let stamps: Vec<_> = problems
+        .iter()
+        .map(|problem| clock.bracketed(timeline, problem.first_ms))
+        .collect();
+    let width = stamps.iter().map(|stamp| stamp.chars().count()).max().unwrap_or(0);
+    for (problem, stamp) in problems.iter().zip(stamps) {
+        let times = match problem.count {
+            1 => String::new(),
+            count => format!(
+                "; {count} times, the last at {}",
+                clock.bracketed(timeline, problem.last_ms)
+            ),
+        };
+        println!("  {stamp:<width$}  {}{times}", problem.text());
     }
 }
 
@@ -740,15 +769,7 @@ pub fn with_unix_time(record: Value, unix_ms: i64) -> Value {
 }
 
 /// The summary, the contracts and the PD messages as one JSON document.
-fn inspect_json(
-    capture: &Capture,
-    timeline: &Timeline,
-    clock: &Clock,
-    window: &Window,
-    stats: Option<&Stats>,
-    contracts: &[Contract],
-    windows: &[Slice],
-) -> Result {
+fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &Window, findings: &Findings) -> Result {
     let links = PdLinks::new(
         timeline,
         EntryFilter {
@@ -800,9 +821,10 @@ fn inspect_json(
                 }));
                 json!({"from": place(window.from_ms), "to": place(window.to_ms)})
             }),
-            "measurements": stats.map(stats_json),
-            "contracts": contracts.iter().map(|contract| contract_json(contract, timeline, clock)).collect::<Vec<_>>(),
-            "windows": windows.iter().map(|slice| json!({
+            "measurements": findings.stats.as_ref().map(stats_json),
+            "contracts": findings.contracts.iter().map(|contract| contract_json(contract, timeline, clock)).collect::<Vec<_>>(),
+            "problems": findings.problems.iter().map(|problem| problem_json(problem, timeline, clock)).collect::<Vec<_>>(),
+            "windows": findings.windows.iter().map(|slice| json!({
                 "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
                 "start_device_time_ms": timeline.device_ms(slice.start_ms),
                 "start_unix_ms": clock.unix_ms(timeline, slice.start_ms),

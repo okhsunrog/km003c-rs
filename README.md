@@ -241,6 +241,11 @@ reset; a PPS sink that requests again every few seconds, 20 mV at a time,
 stays one contract with the range of voltages and currents it asked for.
 Each has its start, duration, means, charge and energy.
 
+After them come the problems, if there were any, which is where to look when
+something charges slowly: requests the charger refused, put off or does not
+support, and resets from either side. The same one coming again is one line
+that says how many times and when last.
+
 A Request selects a PDO by its position in the source's
 Source_Capabilities, and its RDO means something else for a fixed supply
 than for PPS or AVS. When the meter missed the capabilities (plugged in or

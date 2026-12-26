@@ -34,7 +34,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     back, and takes markers while it runs; `watch` shows the same stream as
     text or JSON Lines.
   - `inspect` sums a recording up: statistics over all of it, an interval or
-    windows, the PD contracts in turn and the PD messages, as text or JSON.
+    windows, the PD contracts in turn, requests refused and resets, and the
+    PD messages, as text or JSON.
     `export` makes a CSV or Parquet table of its measurements, its PD
     messages or its markers.
   - `settings` shows and changes the meter's settings, `firmware` lists,

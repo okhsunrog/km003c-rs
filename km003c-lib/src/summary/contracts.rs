@@ -213,11 +213,11 @@ impl Requested {
     }
 
     /// Whether `other` selects the same supply, so the contract goes on.
-    fn same_supply(&self, other: &Self) -> bool {
+    pub(super) fn same_supply(&self, other: &Self) -> bool {
         self.position == other.position && self.kind == other.kind && self.pdo == other.pdo
     }
 
-    fn absorb(&mut self, other: &Self) {
+    pub(super) fn absorb(&mut self, other: &Self) {
         self.requests += other.requests;
         Extent::widen_with(&mut self.voltage_mv, other.voltage_mv);
         Extent::widen_with(&mut self.current_ma, other.current_ma);
@@ -235,6 +235,15 @@ impl Requested {
     /// `PDO#5 PPS 5.0-11.0V @ 3.0A (33W), requested 8.44–9.42 V at
     /// 1.50–2.20 A; 434 requests`.
     pub fn text(&self) -> String {
+        let mut text = self.what();
+        if self.requests > 1 {
+            text.push_str(&format!("; {} requests", self.requests));
+        }
+        text
+    }
+
+    /// [`Self::text`] without how many requests there were.
+    pub(super) fn what(&self) -> String {
         let pdo = match (&self.pdo, self.kind) {
             (Some(pdo), _) => format_pdo(pdo),
             (None, "unknown") => {
@@ -260,11 +269,24 @@ impl Requested {
             (_, _, Some(power)) => text.push_str(&format!(", requested {}", power.text("W"))),
             _ => {}
         }
-        if self.requests > 1 {
-            text.push_str(&format!("; {} requests", self.requests));
-        }
         text
     }
+}
+
+/// What the latest Request `contract` saw asks for, read against the
+/// capabilities `decoder` holds, or without any against `inferred` ones.
+pub(super) fn requested(
+    contract: &PdContract,
+    decoder: &PdSessionDecoder,
+    inferred: Option<&PdRequest>,
+) -> Option<Requested> {
+    let request = contract.request()?;
+    let offered = decoder
+        .source_capabilities()
+        .map(|capabilities| capabilities.pdos().to_vec())
+        .unwrap_or_default();
+    let request = inferred.filter(|_| request.readings().is_some()).unwrap_or(request);
+    Some(Requested::new(request, &offered))
 }
 
 /// Why a contract ended.
@@ -419,18 +441,10 @@ pub fn contracts(capture: &Capture, timeline: &Timeline) -> Result<Vec<Contract>
             continue;
         }
         let accepted = before == PdContractStage::Requested && after == PdContractStage::Accepted;
-        let Some(request) = contract.request().filter(|_| accepted) else {
+        let inferred = request_event.and_then(|index| inferred.get(index));
+        let Some(requested) = requested(&contract, &decoder, inferred).filter(|_| accepted) else {
             continue;
         };
-        let offered = decoder
-            .source_capabilities()
-            .map(|capabilities| capabilities.pdos().to_vec())
-            .unwrap_or_default();
-        let request = request_event
-            .and_then(|index| inferred.get(index))
-            .filter(|_| request.readings().is_some())
-            .unwrap_or(request);
-        let requested = Requested::new(request, &offered);
         if !settled {
             found.push(before_capture(start_ms, time_ms, ContractEnd::Request));
             settled = true;
@@ -491,7 +505,7 @@ fn samples_between(timeline: &Timeline, start_ms: u64, end_ms: u64, ended_by: Co
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::test_sample as sample;
     use super::*;
     use crate::runtime::Instant;
@@ -503,7 +517,7 @@ mod tests {
         timeline
     }
 
-    fn message(time_ms: u32, wire_hex: &str) -> PdEvent {
+    pub fn message(time_ms: u32, wire_hex: &str) -> PdEvent {
         PdEvent {
             timestamp: DeviceTime::from_millis(time_ms),
             sent_by_meter: false,
@@ -516,10 +530,10 @@ mod tests {
 
     /// The source in the captures: 5, 9, 15 and 20 V fixed, PPS 5–11 V and
     /// 4.5–21 V.
-    const SOURCE_CAPABILITIES: &str = "a1612c9181082cd102002cb104002c4106003c32dcc03c2da4c1";
+    pub const SOURCE_CAPABILITIES: &str = "a1612c9181082cd102002cb104002c4106003c32dcc03c2da4c1";
 
     /// A Request with the given RDO, accepted and followed by PS_RDY.
-    fn negotiation(at: u32, rdo_hex: &str) -> [PdEvent; 3] {
+    pub fn negotiation(at: u32, rdo_hex: &str) -> [PdEvent; 3] {
         [
             message(at, &format!("8210{rdo_hex}")),
             message(at + 10, "a303"),
@@ -563,7 +577,7 @@ mod tests {
         (timeline, events)
     }
 
-    fn capture_of(events: &[PdEvent]) -> Capture {
+    pub fn capture_of(events: &[PdEvent]) -> Capture {
         // One PD packet per event: the status block, then the event record.
         let mut capture = Capture::default();
         for event in events {

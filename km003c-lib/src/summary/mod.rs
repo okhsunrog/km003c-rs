@@ -1,6 +1,7 @@
 //! What measurements and PD traffic sum up to: VBUS, current and power,
-//! charge and energy over a stretch of samples ([`Stats`]), and the PD
-//! contracts of a capture in turn with the same for each ([`contracts`]).
+//! charge and energy over a stretch of samples ([`Stats`]), the PD
+//! contracts of a capture in turn with the same for each ([`contracts`]),
+//! and what went wrong in its negotiations ([`problems`]).
 //!
 //! [`Timeline::stats`](crate::Timeline::stats) and
 //! [`OfflineLogView::stats`](crate::OfflineLogView::stats) sum
@@ -8,10 +9,14 @@
 
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 mod contracts;
+#[cfg(all(feature = "usbpd", feature = "capture"))]
+mod problems;
 mod stats;
 
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 pub use contracts::{Contract, ContractEnd, Extent, Readings, Requested, contracts};
+#[cfg(all(feature = "usbpd", feature = "capture"))]
+pub use problems::{Problem, ProblemKind, problems};
 pub use stats::{Spread, Stats};
 
 /// A sample for the tests, without CC and D+/D−.
