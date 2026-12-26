@@ -30,7 +30,8 @@ export component MeterHeader inherits HorizontalLayout {
         horizontal-stretch: 1;
         MaterialText {
             // On a phone the recording's time leads the status, for room.
-            text: Layout.compact && FilesTab.recording ? "REC " + FilesTab.recording-seconds + " s · " + Meter.status : Meter.status;
+            text: (Layout.compact && FilesTab.recording ? "REC " + FilesTab.recording-seconds + " s · " : "")
+                + (Meter.replay != "" ? Meter.replay + " · " : "") + Meter.status;
             style: MaterialTypography.title_medium;
             color: Layout.compact && FilesTab.recording ? MaterialPalette.error : MaterialPalette.on_surface;
             overflow: elide;

@@ -121,6 +121,9 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     install_capture_list(&app, &recordings, open);
 
     let replaying = replay.is_some();
+    if replaying {
+        app.global::<Meter>().set_replay("Replay".into());
+    }
     let (session, events) = {
         let _guard = runtime.enter();
         match replay {

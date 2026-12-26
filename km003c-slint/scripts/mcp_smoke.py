@@ -129,14 +129,21 @@ class Mcp:
 
 
 class ShareService(BaseHTTPRequestHandler):
-    """Stands in for the sharing service up to the upload: its terms and
-    upload limit."""
+    """Stands in for the sharing service: its terms and upload limit, and an
+    upload it takes."""
 
     def do_GET(self):
         if self.path != "/api/v1/info":
             self.send_error(404)
             return
-        body = json.dumps({"terms_version": "test", "terms_url": None, "max_upload_bytes": 10_000_000}).encode()
+        self.reply({"terms_version": "test", "terms_url": None, "max_upload_bytes": 10_000_000})
+
+    def do_POST(self):
+        self.rfile.read(int(self.headers["Content-Length"]))
+        self.reply({"url": "https://example.test/c/abc", "delete_token": "delete-me"})
+
+    def reply(self, document):
+        body = json.dumps(document).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
@@ -237,6 +244,13 @@ def exercise(binary, output, backend="headless-software"):
                 question = next((label for label in labels if label.startswith("Upload negotiation")), None)
                 assert question and "PD packets" in question and "KB) to 127.0.0.1" in question, labels
                 client.click(root, "Cancel")
+                # The link and the code that deletes it can both be copied.
+                client.call("click_element", elementHandle=client.first(root, "Share…", "Button"))
+                client.call("click_element", elementHandle=client.wait_for(root, "Upload", "Button"))
+                for label, value in [("Link", "https://example.test/c/abc"), ("Code", "delete-me")]:
+                    field = client.wait_for(root, label, "TextInput")
+                    assert client.data("get_element_properties", elementHandle=field)["accessibleValue"] == value
+                client.click(root, "Close")
                 client.click(root, "Back to the meter")
 
                 record = client.find(root, "Start recording", "Button")
@@ -280,7 +294,7 @@ def exercise(binary, output, backend="headless-software"):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("The changed preferences were not saved")
                     time.sleep(0.1)
-                report = {"passed": ["opened capture and selected packet", "recording message on the chart", "share dialog up to the upload", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
+                report = {"passed": ["opened capture and selected packet", "recording message on the chart", "share dialog, its link and delete code", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
                 (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
                 print("MCP smoke test passed:", output)
             finally:
@@ -387,6 +401,9 @@ def record_replay(binary, output, backend="headless-software"):
                 messages = [line for line in pd_rows.splitlines()[1:] if ",message,SOP," in line]
                 assert any(",Request," in line for line in messages), pd_rows[:500]
                 client.screenshot(window, output / "replay-recorded.png")
+                # The capture's 1000 SPS is not the user's choice of rate.
+                preferences = json.loads((home / "config/km003c/preferences.json").read_text())
+                assert preferences["recording_format"] == "Csv" and preferences["sample_rate"] == "Sps50", preferences
                 return [f"replayed and recorded {len(rows) - 1} samples and the PD negotiation"]
             finally:
                 stop(process)

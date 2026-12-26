@@ -193,14 +193,14 @@ pub(super) fn upload_pending(app: &App, state: &Shared) {
         name,
         Box::new(|app, shared| match shared {
             Ok(shared) => {
-                app.global::<Chart>().set_share_link(shared.url.into());
+                let ui = app.global::<Chart>();
+                ui.set_share_link(shared.url.into());
+                ui.set_share_delete_code(shared.delete_token.into());
                 show_share_step(
                     app,
                     ShareStep::Done,
-                    format!(
-                        "Anyone with this link can open the capture. To delete it later, keep this code: {}",
-                        shared.delete_token
-                    ),
+                    "Anyone with this link can open the capture. The code deletes it: keep it if you may want to, \
+                     as it is shown only now.",
                 );
             }
             Err(error) => show_share_step(app, ShareStep::Failed, format!("The upload failed: {error}")),

@@ -57,7 +57,11 @@ pub fn current(app: &App, chart: &chart::Shared, saved: &Preferences) -> Prefere
         2 => AppearanceTheme::Dark,
         _ => AppearanceTheme::System,
     };
-    if let Some(&rate) = SampleRate::ALL.get(app.global::<Meter>().get_rate_index().max(0) as usize) {
+    // The rate shown while a capture plays is the capture's.
+    let meter = app.global::<Meter>();
+    if meter.get_replay().is_empty()
+        && let Some(&rate) = SampleRate::ALL.get(meter.get_rate_index().max(0) as usize)
+    {
         preferences.sample_rate = rate;
     }
     preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));

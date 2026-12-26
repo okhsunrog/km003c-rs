@@ -8,6 +8,8 @@ import { MenuItem } from "@material";
 export global Meter {
     in property <string> status: "Starting...";
     in property <string> device;
+    // "Demo" or "Replay" while a capture plays in the meter's place.
+    in property <string> replay;
     in property <string> voltage-text: "—";
     in property <string> current-text: "—";
     in property <string> power-text: "—";

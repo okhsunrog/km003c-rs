@@ -412,6 +412,9 @@ pub fn start() -> Result<(), JsValue> {
     // a capture the page fetched in its place.
     let replay = demo_capture();
     let replaying = replay.is_some();
+    if replaying {
+        app.global::<Meter>().set_replay("Demo".into());
+    }
     let (session, events) = match replay {
         Some(capture) => Session::replay(capture, km003c_lib::session::ReplayOptions::default()),
         None => Session::spawn(),
@@ -537,13 +540,20 @@ pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
 pub fn set_webusb(available: bool) {
     APP.with(|slot| {
         if let Some((app, _)) = slot.borrow().as_ref() {
+            let demo = if app.global::<Meter>().get_replay().is_empty() {
+                ""
+            } else {
+                " What plays here is a recorded example, not a meter."
+            };
             app.global::<Chart>().set_notice(if available {
                 "".into()
             } else {
-                "Limited mode: this browser cannot reach USB devices (it has no WebUSB), so it opens captures \
-                 and shared links but cannot connect to a KM003C. Use Chrome, Edge or another Chromium-based \
-                 browser to connect to the meter."
-                    .into()
+                format!(
+                    "Limited mode: this browser cannot reach USB devices (it has no WebUSB), so it opens captures \
+                     and shared links but cannot connect to a KM003C.{demo} Use Chrome, Edge or another \
+                     Chromium-based browser to connect to the meter."
+                )
+                .into()
             });
         }
     });

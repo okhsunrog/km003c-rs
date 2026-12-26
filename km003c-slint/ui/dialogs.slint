@@ -20,6 +20,36 @@ component DialogText inherits MaterialText {
     wrap: word-wrap;
 }
 
+// Text to take along: selectable, with a button that copies it.
+component CopyField inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> text;
+    spacing: 8px;
+    DialogText {
+        text: root.label;
+        width: 48px;
+        vertical-alignment: center;
+    }
+    Rectangle {
+        height: 40px;
+        border-radius: 8px;
+        background: MaterialPalette.surface_container_highest;
+        field := TextInput {
+            x: 10px; width: parent.width - 20px;
+            text: root.text;
+            read-only: true;
+            single-line: true;
+            vertical-alignment: center;
+            color: MaterialPalette.on_surface;
+            accessible-label: root.label;
+        }
+    }
+    TextButton {
+        text: "Copy";
+        clicked => { field.select-all(); field.copy(); }
+    }
+}
+
 export component Dialogs inherits Rectangle {
     // Where an on-screen keyboard starts, from the window's top.
     in property <length> keyboard-top: self.height;
@@ -32,26 +62,8 @@ export component Dialogs inherits Rectangle {
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
-        if Chart.share-step == 4: HorizontalLayout {
-            spacing: 8px;
-            Rectangle {
-                height: 40px;
-                border-radius: 8px;
-                background: MaterialPalette.surface_container_highest;
-                link := TextInput {
-                    x: 10px; width: parent.width - 20px;
-                    text: Chart.share-link;
-                    read-only: true;
-                    single-line: true;
-                    vertical-alignment: center;
-                    color: MaterialPalette.on_surface;
-                }
-            }
-            TextButton {
-                text: "Copy";
-                clicked => { link.select-all(); link.copy(); }
-            }
-        }
+        if Chart.share-step == 4: CopyField { label: "Link"; text: Chart.share-link; }
+        if Chart.share-step == 4: CopyField { label: "Code"; text: Chart.share-delete-code; }
         HorizontalLayout {
             alignment: end;
             spacing: 8px;

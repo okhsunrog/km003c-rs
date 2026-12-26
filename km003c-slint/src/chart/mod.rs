@@ -367,6 +367,7 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
                 s.share_ticket += 1;
                 show_share_step(&app, ShareStep::Closed, "");
                 app.global::<Chart>().set_share_link("".into());
+                app.global::<Chart>().set_share_delete_code("".into());
             }
         });
     }
