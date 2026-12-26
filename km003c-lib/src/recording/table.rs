@@ -24,9 +24,7 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 
-use super::row::{
-    COLUMN_COUNT, COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns, MeasurementRow, RecordingOrigin,
-};
+use super::row::{COLUMN_COUNT, COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns, MeasurementRow};
 use super::{RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
 use crate::measurement::MeasurementSample;
 
@@ -149,9 +147,7 @@ pub(crate) fn write_measurements<W: Write + Send>(
     samples: &[MeasurementSample],
     started_unix_ms: Option<u64>,
 ) -> Result<W, RecordingError> {
-    let own = |sample: MeasurementSample| {
-        MeasurementRow::from_sample(sample, RecordingOrigin::default(), sample.sample_index).cells()
-    };
+    let own = |sample: MeasurementSample| MeasurementRow::new(sample).cells();
     let Some(started_unix_ms) = started_unix_ms else {
         let mut table = TableWriter::new(out, format, measurement_columns(), metadata)?;
         for chunk in samples.chunks(ROW_GROUP_ROWS) {

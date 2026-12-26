@@ -1,6 +1,5 @@
-//! The Files tab: live recording, the captures in the recordings folder,
-//! recovery of interrupted recordings, and export of the recordings stored on
-//! the meter.
+//! The Files tab: live recording, the captures in the recordings folder and
+//! export of the recordings stored on the meter.
 
 use std::fs::File;
 use std::io::BufWriter;
@@ -17,7 +16,7 @@ use km003c_lib::capture::{CAPTURE_EXTENSION, Capture, CaptureMetadata, CaptureWr
 use km003c_lib::export::{CaptureExport, pd_table_path, recording_metadata};
 use km003c_lib::{
     DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
-    RecordingMetadata, RecoveryOutcome, Session, write_atomically, write_measurement_recording,
+    RecordingMetadata, Session, write_atomically, write_measurement_recording,
 };
 use tracing::{info, warn};
 
@@ -28,8 +27,6 @@ use crate::live::{FilesUpdate, RecordAs, offline_row, open_on_chart};
 #[derive(Debug, Clone)]
 pub struct Dirs {
     pub preferences: PathBuf,
-    /// Journals of running captures; see [`km003c_lib::Recorder`].
-    pub journal: PathBuf,
     /// Recordings and exports.
     pub recordings: PathBuf,
 }
@@ -418,24 +415,6 @@ impl Drop for Files {
     }
 }
 
-/// One line about the journals an earlier run left behind.
-pub fn recovery_message(outcomes: &[RecoveryOutcome]) -> Option<String> {
-    let recovered = outcomes
-        .iter()
-        .filter_map(|outcome| outcome.result.as_ref().ok())
-        .map(|summary| format!("{} ({} samples)", display_name(&summary.path), summary.rows))
-        .collect::<Vec<_>>();
-    let failed = outcomes.iter().filter(|outcome| outcome.result.is_err()).count();
-    let mut parts = Vec::new();
-    if !recovered.is_empty() {
-        parts.push(format!("Recovered an interrupted recording: {}", recovered.join(", ")));
-    }
-    if failed > 0 {
-        parts.push(format!("{failed} interrupted recording(s) could not be recovered"));
-    }
-    (!parts.is_empty()).then(|| parts.join(". "))
-}
-
 fn file_name(stem: &str, format: RecordingFormat) -> String {
     format!("{stem}-{}.{}", unix_seconds(), format.extension())
 }
@@ -555,7 +534,6 @@ mod tests {
         let (session, mut commands) = Session::detached();
         let mut files = Files::new(Arc::new(Dirs {
             preferences: PathBuf::new(),
-            journal: PathBuf::new(),
             recordings: PathBuf::new(),
         }));
 
@@ -630,7 +608,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&directory);
         let mut files = Files::new(Arc::new(Dirs {
             preferences: PathBuf::new(),
-            journal: PathBuf::new(),
             recordings: directory.clone(),
         }));
         let (session, mut events) = Session::replay(
@@ -678,7 +655,6 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("km003c-slint-files-{}", std::process::id()));
         let mut files = Files::new(Arc::new(Dirs {
             preferences: dir.join("preferences.json"),
-            journal: dir.join("journal"),
             recordings: dir.join("recordings"),
         }));
 

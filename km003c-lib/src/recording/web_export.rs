@@ -1,34 +1,15 @@
 //! Cooperative single-thread browser export through the shared table
 //! encoder: a chunk at a time, yielding to the page between them.
+use super::RecordingFormat;
 use super::row::Cells;
+use super::table::{ROW_GROUP_ROWS, TableWriter, measurement_columns};
 #[cfg(target_arch = "wasm32")]
-use super::row::MeasurementRow;
-use super::table::{ROW_GROUP_ROWS, TableWriter, measurement_columns, parquet_metadata};
-use super::{RecordingFormat, RecordingMetadata};
+use super::{RecordingMetadata, table::parquet_metadata};
 #[cfg(target_arch = "wasm32")]
 use crate::offline_view::OfflineRecordingView;
 #[cfg(target_arch = "wasm32")]
 use std::path::Path;
 use std::time::Duration;
-
-fn metadata(device: &RecordingMetadata, source: &str) -> Vec<(String, String)> {
-    parquet_metadata(
-        device,
-        source,
-        if source == "live" { "host_trapezoidal" } else { "device" },
-    )
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn save_live(
-    path: &Path,
-    format: RecordingFormat,
-    device: RecordingMetadata,
-    rows: &[MeasurementRow],
-) -> Result<(), String> {
-    let bytes = encode(format, metadata(&device, "live"), rows.len(), |i| rows[i].cells()).await?;
-    crate::runtime::download(&path.to_string_lossy(), &bytes).await
-}
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) async fn save_offline(
@@ -37,7 +18,7 @@ pub(crate) async fn save_offline(
     device: RecordingMetadata,
     view: &OfflineRecordingView,
 ) -> Result<(), String> {
-    let mut metadata = metadata(&device, "offline");
+    let mut metadata = parquet_metadata(&device, "offline", "device");
     metadata.extend([
         (
             "km003c.offline.filename".into(),
@@ -90,29 +71,11 @@ mod tests {
     };
 
     #[test]
-    fn live_and_offline_export_use_the_shared_schema() {
-        let live = super::super::row::MeasurementRow {
-            device_time_ms: u32::MAX,
-            interpolated: true,
-            ..Default::default()
-        }
-        .cells();
-        assert!(matches!(live[2], Some(Cell::U32(u32::MAX))));
-        assert!(matches!(live[6], Some(Cell::Bool(true))));
+    fn an_offline_sample_leaves_the_columns_it_lacks_empty() {
         let view = crate::offline_view::captured_test_view();
         let offline = view.samples[0].cells();
         assert!(offline[2].is_none());
         assert!(matches!(offline[11], Some(Cell::I64(4_999_553))));
-        let metadata = metadata(
-            &RecordingMetadata {
-                model: "KM003C".into(),
-                firmware: "test".into(),
-                serial: "1".into(),
-            },
-            "live",
-        );
-        assert_eq!(metadata.len(), 6);
-        assert_eq!(metadata[2].1, "host_trapezoidal");
     }
 
     fn test_row() -> Cells {

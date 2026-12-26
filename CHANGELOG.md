@@ -330,9 +330,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   toolchain. A manual run publishes only when asked for.
 - A `polars` feature for recording and export, moved from `km003c-egui` so
   every front end shares it:
-  - `Recorder` writes live measurements to Parquet or CSV on a background
-    thread. Rows are first appended to a journal, so `recover_interrupted`
-    can turn a recording interrupted by a crash into its file.
   - `OfflineExport` and `write_offline_recording` write downloaded offline
     logs in the same 23-column schema.
   - `measurements_to_dataframe`, `OfflineRecordingView::to_dataframe`,
@@ -422,8 +419,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NAME.pd.parquet` with the PD messages, and `NAME.km003c` kept beside
   them. A crash costs the capture's last few seconds rather than the
   table, and the table follows the "identify" setting: the serial goes in
-  only when captures store it. The app no longer journals; journals an
-  older version left are still recovered at start. In the browser a table
+  only when captures store it. In the browser a table
   recording downloads as one zip of the tables, the PD messages as text
   and JSON and the capture, and the meter's own recordings export as
   Parquet or CSV there too.
@@ -563,9 +559,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   reads a package from any reader without reading past that limit; the CLI,
   the egui app and the catalog download share the limit.
 - The recording schema is one table in `recording/row.rs`. The row type, the
-  journal record, the polars frames, the offline export's empty columns and
+  polars frames, the offline export's empty columns and
   the browser's Parquet schema and CSV header all come from it, where each
-  spelled out the 22 columns itself. A test pins the journal record layout.
+  spelled out the 22 columns itself.
 - `RecordingError`, `RecordingEvent` and `OfflineExportEvent` are one set of
   types on the desktop and in the browser. The browser's errors are the
   `MemoryLimit` and `Browser` variants rather than a `RecordingError(String)`
@@ -637,12 +633,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     return `None` for a sample before the previous one).
     `MeasurementSample` has `timestamp_ms` too, and its
     `discarded_sequence_samples` counters are `discarded_repeats` and
-    `cumulative_discarded_repeats`; `RecordingSummary` likewise.
+    `cumulative_discarded_repeats`.
   - The recording schema is version 2 with 22 columns: `device_time_ms`
     replaces `sequence` and `marker`, and the discard columns are
     `discarded_repeats` / `cumulative_discarded_repeats`. `pd capture
-    --adc-output` writes `device_time_ms` as well. Crash journals written by
-    0.4 have to be recovered with 0.4.
+    --adc-output` writes `device_time_ms` as well.
   - `PdEventData::DeviceStatus` and `DecodedPdEvent::DeviceStatus` are
     `UnknownStatus`: with the known events decoded, only status records with
     an unrecognised code remain. The PD log calls them `Unknown status record`.
@@ -815,8 +810,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   flush; the writers now write the file directly.
 - A recording kept accepting samples after the writer fell behind, reusing
   sample indexes and hiding the gap; it now stops and saves what it has.
-- A journal could be seen by recovery before it was locked; it is now locked
-  under a temporary name and renamed.
 - `get_device_info` reported success with empty fields when no block could be
   read, and Connect retries returned their errors as text.
 - `km003c debug memory scan` counted refused and unreadable addresses as
@@ -933,6 +926,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The live table recorder (`Recorder`, `RecordingEvent`,
+  `RecordingSummary`), its crash journal and `recover_interrupted`, which no
+  release had: the app and the CLI record captures and export tables from
+  them. Journals a build from `main` left after a crash are no longer
+  converted.
 - The `polars` feature and what it brought: `measurements_to_dataframe`,
   `OfflineRecordingView::to_dataframe`, `recording_schema`, the
   `km003c_lib::polars` re-export and `RecordingError::Polars`. Use

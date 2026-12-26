@@ -297,4 +297,4 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
           CHROMEDRIVER: /usr/local/share/chromedriver-linux64/chromedriver
-        run: cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_recording --locked
+        run: cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_export --locked

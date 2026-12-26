@@ -34,10 +34,8 @@ Firmware Type-C and protocol-engine traces are available separately as a typed
 Unknown codes remain available losslessly for firmware variants that have not
 yet been reverse engineered.
 
-The optional `tables` feature records live measurements to Parquet or CSV on a
-background thread through a crash-safe journal (`Recorder`,
-`recover_interrupted`), and exports captures and downloaded offline logs. It
-has one encoder on every platform, the `parquet` crate, with zstd on the
+The optional `tables` feature writes captures and downloaded offline logs as
+Parquet or CSV. It has one encoder on every platform, the `parquet` crate, with zstd on the
 desktop and Android and Snappy in the browser. `read_recording` reads a file
 back, ours or one polars wrote before 0.5, as `MeasurementColumns`: a vector
 per column, with the columns a stored recording lacks as `None`. They need

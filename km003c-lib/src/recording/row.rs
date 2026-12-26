@@ -1,5 +1,5 @@
-//! The recording schema: one table of columns, the row type it declares,
-//! and the row's fixed-size journal encoding.
+//! The recording schema: one table of columns, and the row and column types
+//! it declares.
 
 // Without a table writer only the row type is used, as by `watch --json`.
 #![cfg_attr(not(feature = "tables"), allow(dead_code))]
@@ -7,41 +7,11 @@
 use crate::measurement::MeasurementSample;
 use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
 
-/// Where a recording starts on the accumulator's timeline and totals.
-///
-/// Rows are relative to it, so a capture started mid-stream begins at zero.
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct RecordingOrigin {
-    elapsed_us: u64,
-    charge_uah: f64,
-    energy_uwh: f64,
-    charge_throughput_uah: f64,
-    energy_throughput_uwh: f64,
-    cumulative_missing_samples: u64,
-    cumulative_interpolated_duration_us: u64,
-    cumulative_discarded_repeats: u64,
-}
-
-impl From<Option<MeasurementSample>> for RecordingOrigin {
-    fn from(sample: Option<MeasurementSample>) -> Self {
-        sample.map_or_else(Self::default, |sample| Self {
-            elapsed_us: sample.elapsed_us,
-            charge_uah: sample.charge_uah,
-            energy_uwh: sample.energy_uwh,
-            charge_throughput_uah: sample.charge_throughput_uah,
-            energy_throughput_uwh: sample.energy_throughput_uwh,
-            cumulative_missing_samples: sample.cumulative_missing_samples,
-            cumulative_interpolated_duration_us: sample.cumulative_interpolated_duration_us,
-            cumulative_discarded_repeats: sample.cumulative_discarded_repeats,
-        })
-    }
-}
-
 /// Declares the recording schema: each line is a column, in file order, with
 /// its Rust type, and `[offline]` for the columns an offline log stores.
 ///
-/// From the one list come [`MeasurementRow`], [`COLUMNS`], the journal record
-/// size and encoding, and the cells a row or an offline sample fills in.
+/// From the one list come [`MeasurementRow`], [`MeasurementColumns`],
+/// [`COLUMNS`], and the cells a row or an offline sample fills in.
 macro_rules! recording_schema {
     ($($field:ident: $ty:ty $([$offline:ident])?),* $(,)?) => {
         /// One measurement as a row of the recording schema: the columns of
@@ -64,33 +34,9 @@ macro_rules! recording_schema {
 
         pub(crate) const COLUMN_COUNT: usize = [$(stringify!($field)),*].len();
 
-        /// Journal record size: the columns in order, little-endian, with a
-        /// `bool` as one byte.
-        #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-        pub(crate) const ROW_SIZE: usize = 0 $(+ <$ty as ColumnValue>::SIZE)*;
-
         impl MeasurementRow {
             pub(crate) fn cells(&self) -> Cells {
                 [$(Some(self.$field.into_cell())),*]
-            }
-
-            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-            pub(crate) fn encode(&self, out: &mut Vec<u8>) {
-                $(self.$field.write_le(out);)*
-            }
-
-            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-            // The last field's split leaves an empty rest that is not read.
-            #[allow(unused_assignments)]
-            pub(crate) fn decode(record: &[u8; ROW_SIZE]) -> Self {
-                let mut rest = &record[..];
-                Self {
-                    $($field: {
-                        let (field, tail) = rest.split_at(<$ty as ColumnValue>::SIZE);
-                        rest = tail;
-                        <$ty as ColumnValue>::read_le(field)
-                    },)*
-                }
             }
         }
 
@@ -350,14 +296,7 @@ pub(crate) trait ColumnValue: Copy {
     const KIND: ColumnKind;
     fn into_values(values: Vec<Self>) -> ColumnValues;
     fn from_values(values: ColumnValues) -> Option<Vec<Self>>;
-    /// Bytes in a journal record.
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    const SIZE: usize;
     fn into_cell(self) -> Cell;
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    fn write_le(self, out: &mut Vec<u8>);
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    fn read_le(bytes: &[u8]) -> Self;
 }
 
 macro_rules! numeric_column {
@@ -373,18 +312,8 @@ macro_rules! numeric_column {
                     _ => None,
                 }
             }
-            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-            const SIZE: usize = size_of::<$ty>();
             fn into_cell(self) -> Cell {
                 Cell::$kind(self)
-            }
-            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-            fn write_le(self, out: &mut Vec<u8>) {
-                out.extend_from_slice(&self.to_le_bytes());
-            }
-            #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-            fn read_le(bytes: &[u8]) -> Self {
-                Self::from_le_bytes(bytes.try_into().expect("a field of SIZE bytes"))
             }
         }
     )*};
@@ -403,18 +332,8 @@ impl ColumnValue for bool {
             _ => None,
         }
     }
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    const SIZE: usize = 1;
     fn into_cell(self) -> Cell {
         Cell::Bool(self)
-    }
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    fn write_le(self, out: &mut Vec<u8>) {
-        out.push(u8::from(self));
-    }
-    #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-    fn read_le(bytes: &[u8]) -> Self {
-        bytes[0] != 0
     }
 }
 
@@ -436,37 +355,28 @@ impl MeasurementColumns {
 }
 
 impl MeasurementRow {
-    /// The row of a measurement, as a stream from its start has it.
+    /// The row of a measurement, on the measurement's own timeline: times
+    /// and totals are the accumulator's.
     pub fn new(sample: MeasurementSample) -> Self {
-        Self::from_sample(sample, RecordingOrigin::default(), sample.sample_index)
-    }
-
-    pub(crate) fn from_sample(sample: MeasurementSample, origin: RecordingOrigin, sample_index: u64) -> Self {
         Self {
-            elapsed_us: sample.elapsed_us.saturating_sub(origin.elapsed_us),
-            sample_index,
+            elapsed_us: sample.elapsed_us,
+            sample_index: sample.sample_index,
             device_time_ms: sample.timestamp.as_millis(),
             sample_rate_hz: u32::from(sample.sample_rate_hz),
             missing_samples: u32::from(sample.missing_samples),
             gap_duration_us: sample.gap_duration_us,
             interpolated: sample.interpolated,
-            cumulative_missing_samples: sample
-                .cumulative_missing_samples
-                .saturating_sub(origin.cumulative_missing_samples),
-            cumulative_interpolated_duration_us: sample
-                .cumulative_interpolated_duration_us
-                .saturating_sub(origin.cumulative_interpolated_duration_us),
+            cumulative_missing_samples: sample.cumulative_missing_samples,
+            cumulative_interpolated_duration_us: sample.cumulative_interpolated_duration_us,
             discarded_repeats: sample.discarded_repeats,
-            cumulative_discarded_repeats: sample
-                .cumulative_discarded_repeats
-                .saturating_sub(origin.cumulative_discarded_repeats),
+            cumulative_discarded_repeats: sample.cumulative_discarded_repeats,
             vbus_uv: sample.vbus_uv,
             ibus_ua: sample.ibus_ua,
             power_uw: sample.power_uw,
-            charge_uah: sample.charge_uah - origin.charge_uah,
-            energy_uwh: sample.energy_uwh - origin.energy_uwh,
-            charge_throughput_uah: sample.charge_throughput_uah - origin.charge_throughput_uah,
-            energy_throughput_uwh: sample.energy_throughput_uwh - origin.energy_throughput_uwh,
+            charge_uah: sample.charge_uah,
+            energy_uwh: sample.energy_uwh,
+            charge_throughput_uah: sample.charge_throughput_uah,
+            energy_throughput_uwh: sample.energy_throughput_uwh,
             cc1_uv: sample.cc1_uv,
             cc2_uv: sample.cc2_uv,
             dp_uv: sample.dp_uv,
@@ -508,22 +418,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rows_are_relative_to_the_start() {
-        let origin = RecordingOrigin::from(Some(test_sample(1_000_000, 2, 40_000)));
-        let row = MeasurementRow::from_sample(test_sample(2_000_000, 3, 60_000), origin, 0);
-
-        assert_eq!(row.elapsed_us, 1_000_000);
-        assert_eq!(row.sample_index, 0);
-        assert_eq!(row.cumulative_missing_samples, 1);
-        assert_eq!(row.cumulative_interpolated_duration_us, 20_000);
-        assert_eq!(row.charge_uah, 0.0);
-    }
-
-    #[test]
-    fn the_schema_and_the_journal_record_keep_their_layout() {
-        // Journals written before an upgrade must still decode.
+    fn the_schema_keeps_its_layout() {
         assert_eq!(COLUMN_COUNT, 22);
-        assert_eq!(ROW_SIZE, 153);
         assert_eq!(COLUMNS[6].name, "interpolated");
         assert_eq!(COLUMNS[6].kind, ColumnKind::Bool);
         let offline: Vec<_> = COLUMNS
@@ -545,15 +441,5 @@ mod tests {
                 "energy_throughput_uwh"
             ]
         );
-    }
-
-    #[test]
-    fn journal_encoding_round_trips() {
-        let row = MeasurementRow::from_sample(test_sample(20_000, 1, 20_000), RecordingOrigin::default(), 7);
-        let mut bytes = Vec::new();
-        row.encode(&mut bytes);
-
-        assert_eq!(bytes.len(), ROW_SIZE);
-        assert_eq!(MeasurementRow::decode(bytes.as_slice().try_into().unwrap()), row);
     }
 }

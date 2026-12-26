@@ -63,8 +63,8 @@ serde = ["dep:serde", "uom/serde"]
 usbpd = ["dep:usbpd"]
 # Vendor names from the USB ID Repository in PD descriptions (adds the database to the binary).
 usb-ids = ["dep:usb-ids"]
-# Parquet and CSV recordings and exports: live recording with crash
-# recovery, offline and capture exports, and reading the files back.
+# Parquet and CSV tables: exports of captures and offline logs, and reading
+# the files back.
 tables = ["dep:parquet", "dep:tempfile"]
 # Exports of a capture: the PD table, the PD log as text and JSON, and a zip
 # bundle of everything.

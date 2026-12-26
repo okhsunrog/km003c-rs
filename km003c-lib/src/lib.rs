@@ -85,19 +85,18 @@ pub use pd_trace::{
 };
 #[cfg(feature = "preferences")]
 pub use preferences::{AppearanceTheme, PlotScaleMode, Preferences, PreferencesError};
+#[cfg(all(target_arch = "wasm32", feature = "browser"))]
+pub use recording::OfflineExport;
 pub use recording::{
     ColumnValues, MeasurementColumns, MeasurementRow, RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata,
-    RecordingSummary,
 };
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub use recording::{OfflineExport, Recorder};
 #[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
 pub use recording::{
-    OfflineExport, Recorder, RecoveryOutcome, read_recording, recover_interrupted, write_atomically,
-    write_measurement_recording, write_measurement_recording_with_unix_time, write_offline_recording,
+    OfflineExport, read_recording, write_atomically, write_measurement_recording,
+    write_measurement_recording_with_unix_time, write_offline_recording,
 };
 #[cfg(feature = "tables")]
-pub use recording::{OfflineExportEvent, RecordingError, RecordingEvent, RecordingFile, read_recording_bytes};
+pub use recording::{OfflineExportEvent, RecordingError, RecordingFile, read_recording_bytes};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
     Choice, Choices, DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations,

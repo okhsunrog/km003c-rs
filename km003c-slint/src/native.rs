@@ -26,18 +26,16 @@ pub fn main() {
     run(desktop_dirs(), |_| {});
 }
 
-/// The preferences in the user's config directory, the journal of a running
-/// recording in the local data directory, and recordings in Documents/KM003C.
+/// The preferences in the user's config directory, and recordings in
+/// Documents/KM003C.
 #[cfg(not(target_os = "android"))]
 fn desktop_dirs() -> Dirs {
     let config = dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("km003c");
-    let data = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("km003c");
     let documents = dirs::document_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(std::env::temp_dir);
     Dirs {
         preferences: config.join("preferences.json"),
-        journal: data.join("journal"),
         recordings: documents.join("KM003C"),
     }
 }
@@ -129,7 +127,6 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         }
     };
     let (commands, command_rx) = mpsc::unbounded_channel();
-    recover(runtime.handle(), dirs.journal.clone(), app.as_weak());
     let pump = Pump::new(
         session.clone(),
         app.as_weak(),
@@ -334,24 +331,6 @@ fn replay_arguments(
     Ok(Some((capture, options)))
 }
 
-/// Convert the journals of recordings an earlier run did not finish.
-fn recover(runtime: &tokio::runtime::Handle, journal: std::path::PathBuf, app: slint::Weak<App>) {
-    runtime.spawn_blocking(move || match km003c_lib::recover_interrupted(&journal) {
-        Ok(outcomes) => {
-            for outcome in &outcomes {
-                match &outcome.result {
-                    Ok(summary) => info!("Recovered {} samples to {}", summary.rows, summary.path.display()),
-                    Err(error) => warn!("Could not recover {}: {error}", outcome.journal.display()),
-                }
-            }
-            if let Some(message) = files::recovery_message(&outcomes) {
-                live::apply_files(&app, FilesUpdate::status(message));
-            }
-        }
-        Err(error) => warn!("Could not look for interrupted recordings: {error}"),
-    });
-}
-
 #[cfg(target_os = "android")]
 #[unsafe(no_mangle)]
 // Android hands the app over by value; this is its entry point.
@@ -382,12 +361,11 @@ fn android_main(app: slint::android::AndroidApp) {
     // app is in front. The flag only affects this window.
     app.set_window_flags(WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty());
 
-    // Settings and journals stay private to the app. Recordings go to its
+    // Settings stay private to the app. Recordings go to its
     // external files directory, which adb and file managers can read.
     let internal = app.internal_data_path().unwrap_or_else(std::env::temp_dir);
     let dirs = Dirs {
         preferences: internal.join("preferences.json"),
-        journal: internal.join("journal"),
         recordings: app
             .external_data_path()
             .unwrap_or_else(|| internal.clone())

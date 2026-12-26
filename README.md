@@ -313,9 +313,9 @@ counterparts; samples the meter sends twice are dropped and counted in
 `discarded_repeats`. The meter's stored logs lack device time, the sample
 rate, gap quality, CC and D+/D−; those columns are null rather than zero.
 
-On the desktop a recording goes to a journal first, flushed after every
-batch, and becomes the Parquet or CSV file when it stops; after a crash the
-next start converts the journal it left.
+A Parquet or CSV recording is a capture first, written block by block, and
+exported when it stops; after a crash the capture holds all but its last ten
+seconds or so.
 
 `recordings download` picks a recording by `--index` or `--latest` (the highest
 numbered `A<number>.d`; the meter keeps no timestamps), and writes CSV,
@@ -407,9 +407,8 @@ What it covers:
   defined messages and a cable e-marker's Discover Identity answer.
 - The firmware's Type-C and protocol-engine trace.
 - The meter's settings, read and written; device information; memory reads.
-- The recordings stored on the meter, and live recording and export to
-  Parquet/CSV with crash recovery, read back as plain columns (`tables`
-  feature).
+- The recordings stored on the meter, and export of them and of captures to
+  Parquet/CSV, read back as plain columns (`tables` feature).
 - `.km003c` captures (`capture` feature).
 - `Session`, the long-running connection the app is built on: streaming,
   reconnection, offline downloads and settings between polls, and a USB
