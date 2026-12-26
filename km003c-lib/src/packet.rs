@@ -167,7 +167,7 @@ pub enum Attribute {
     /// Internal USB PD state-machine trace queues.
     PdTrace = 0x20,
 
-    /// Offline recording metadata.
+    /// Metadata of the logs stored on the meter.
     LogMetadata = 0x200,
 
     #[num_enum(catch_all)]

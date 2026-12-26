@@ -59,9 +59,9 @@ pub enum SessionEvent {
     /// sent only while [`Session::set_frame_forwarding`] is on, for
     /// recording captures.
     Frame { frame: Bytes, rate: SampleRate },
-    /// Device offline-recording catalog.
+    /// The list of the logs stored on the meter.
     OfflineCatalog(Vec<LogMetadata>),
-    /// Complete selected offline recording.
+    /// The log asked for, complete.
     OfflineLogDownloaded(OfflineLog),
     /// An offline catalog or download operation failed.
     OfflineOperationFailed(String),

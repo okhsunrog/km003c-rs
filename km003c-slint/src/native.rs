@@ -230,6 +230,14 @@ fn install_capture_list(app: &App, recordings: &std::path::Path, open: chart::Op
                 .set_capture_rows(Rc::new(VecModel::from(rows)).into());
         });
     }
+    {
+        // A capture just recorded shows on the chart, where it is saved as
+        // something else.
+        let open = open.clone();
+        let recordings = recordings.to_path_buf();
+        app.global::<FilesTab>()
+            .on_recorded(move |name| open(Some(recordings.join(name.as_str()))));
+    }
     let weak = app.as_weak();
     app.global::<FilesTab>().on_capture_open(move |index| {
         let path = paths.borrow().get(index.max(0) as usize).cloned();
@@ -265,7 +273,7 @@ fn replay_arguments(
     if arguments.first().is_none_or(|first| first != "--replay") {
         return Ok(None);
     }
-    let path = arguments.get(1).ok_or("--replay needs a .km003c capture")?;
+    let path = arguments.get(1).ok_or("--replay needs a .km003c recording")?;
     let mut options = km003c_lib::session::ReplayOptions::default();
     let mut rest = arguments[2..].iter();
     while let Some(argument) = rest.next() {
@@ -284,7 +292,7 @@ fn replay_arguments(
     }
     let bytes = std::fs::read(path).map_err(|error| format!("cannot read {}: {error}", path.to_string_lossy()))?;
     let capture = km003c_lib::capture::Capture::read(&bytes)
-        .map_err(|error| format!("{} is not a capture: {error}", path.to_string_lossy()))?;
+        .map_err(|error| format!("{} does not open: {error}", path.to_string_lossy()))?;
     Ok(Some((capture, options)))
 }
 

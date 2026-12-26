@@ -490,16 +490,19 @@ fn a_clock_that_started_over_while_the_meter_was_away_is_told_apart() {
     assert!(!resumed.interpolated);
 
     // The timeline keeps the time away on its axis.
-    let timeline = crate::Timeline::from_capture(&capture).unwrap();
-    let samples: Vec<_> = timeline.samples().iter().map(|sample| sample.time_ms).collect();
-    assert!(samples.windows(2).all(|pair| pair[0] < pair[1]), "{samples:?}");
-    assert_eq!(timeline.epoch(), 1);
-    let first_after = timeline.samples()[5].time_ms;
-    assert_eq!(first_after - samples[4], 30_001);
-    let pd: Vec<_> = timeline.pd_entries().iter().map(|entry| entry.time_ms).collect();
-    assert_eq!(pd, [600_000, first_after, first_after + 5]);
-    let markers: Vec<_> = timeline.markers().iter().map(|marker| marker.time_ms).collect();
-    assert_eq!(markers, [600_004, first_after + 4]);
+    #[cfg(feature = "usbpd")]
+    {
+        let timeline = crate::Timeline::from_capture(&capture).unwrap();
+        let samples: Vec<_> = timeline.samples().iter().map(|sample| sample.time_ms).collect();
+        assert!(samples.windows(2).all(|pair| pair[0] < pair[1]), "{samples:?}");
+        assert_eq!(timeline.epoch(), 1);
+        let first_after = timeline.samples()[5].time_ms;
+        assert_eq!(first_after - samples[4], 30_001);
+        let pd: Vec<_> = timeline.pd_entries().iter().map(|entry| entry.time_ms).collect();
+        assert_eq!(pd, [600_000, first_after, first_after + 5]);
+        let markers: Vec<_> = timeline.markers().iter().map(|marker| marker.time_ms).collect();
+        assert_eq!(markers, [600_004, first_after + 4]);
+    }
 }
 
 #[test]

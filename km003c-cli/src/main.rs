@@ -113,7 +113,7 @@ async fn run(args: Cli) -> Result {
             println!("{}", device.state().ok_or("device information is unavailable")?);
             Ok(())
         }
-        (Command::Recordings { command }, _) => logs::run(&mut device, command).await,
+        (Command::Logs { command }, _) => logs::run(&mut device, command).await,
         (Command::Settings { command }, _) => settings::run(&mut device, command).await,
         (Command::Cable(args), _) => cable::identify(&mut device, args).await,
         (Command::Debug { command }, _) => match command {

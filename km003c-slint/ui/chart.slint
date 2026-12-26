@@ -110,6 +110,16 @@ export global Chart {
     // Dragging selects a range instead of panning, for touch screens;
     // Shift-drag selects either way.
     in-out property <bool> selecting;
+    // The dialog that saves the recording shown, or a part of it.
+    in-out property <bool> save-open;
+    // The part, for reading; empty for all of it.
+    in property <string> save-part;
+    // 0 the recording itself, 1 its measurements, 2 its PD messages.
+    in-out property <int> save-what;
+    // The tables' format: 0 CSV, 1 Parquet.
+    in-out property <int> save-format;
+    // A recording stored on the meter has nothing else.
+    in property <bool> save-measurements-only;
     // Sharing by link: 0 closed, 1 asking the service, 2 asking the user,
     // 3 uploading, 4 shared (share-link holds the link), 5 failed.
     in property <int> share-step;
@@ -145,7 +155,9 @@ export global Chart {
     callback pan-axis(int, float);
     callback clear-range();
     callback zoom-range();
-    callback save-range();
+    // Ask how to save what is shown, or with true the selected part of it.
+    callback save-as(bool);
+    callback save-confirm();
     callback share-range();
     callback share-all();
     callback share-confirm();
@@ -352,6 +364,7 @@ export component ChartPage inherits FocusScope {
                 color: MaterialPalette.on_surface;
                 vertical-alignment: center;
             }
+            TextButton { text: Layout.compact ? "Save" : "Save as…"; clicked => { Chart.save-as(false); } }
             TextButton { text: Layout.compact ? "Share" : "Share…"; clicked => { Chart.share-all(); } }
             if !Layout.compact: TextButton { text: "Back to the meter"; clicked => { Chart.close(); } }
             if Layout.compact: IconButton {
@@ -449,7 +462,7 @@ export component ChartPage inherits FocusScope {
                 min-width: 0px;
             }
             TextButton { text: "Zoom"; clicked => { Chart.zoom-range(); } }
-            TextButton { text: "Save…"; clicked => { Chart.save-range(); } }
+            TextButton { text: "Save as…"; clicked => { Chart.save-as(true); } }
             TextButton { text: "Share…"; clicked => { Chart.share-range(); } }
             IconButton {
                 icon: Icons.close; tooltip: "Clear the selection";

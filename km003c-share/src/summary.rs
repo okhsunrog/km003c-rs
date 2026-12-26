@@ -36,13 +36,13 @@ const MAX_IDENTITIES: usize = 8;
 /// Why a file was not accepted as a capture.
 #[derive(Debug, thiserror::Error)]
 pub enum AnalyzeError {
-    #[error("not a valid .km003c capture: {0}")]
+    #[error("not a valid .km003c recording: {0}")]
     Invalid(#[from] CaptureError),
-    #[error("the capture's PD packets do not decode: {0}")]
+    #[error("the recording's PD packets do not decode: {0}")]
     Pd(String),
-    #[error("the capture holds no samples and no PD data")]
+    #[error("the recording holds no samples and no PD data")]
     Empty,
-    #[error("the capture holds more data than an upload may")]
+    #[error("the recording holds more data than an upload may")]
     TooLarge,
 }
 
@@ -292,7 +292,7 @@ impl CaptureSummary {
             .as_deref()
             .or(name)
             .filter(|label| !label.trim().is_empty())
-            .unwrap_or("KM003C capture");
+            .unwrap_or("KM003C recording");
         let mut parts = vec![label.trim().to_string(), format_duration(self.duration_ms)];
         let mut counts: Vec<String> = NOTABLE_MESSAGES
             .iter()
@@ -311,7 +311,7 @@ impl CaptureSummary {
     /// A longer line for link previews: meter, samples and offered power.
     pub fn description(&self) -> String {
         let mut parts = vec![format!(
-            "USB PD capture from a {} (firmware {})",
+            "USB PD recording from a {} (firmware {})",
             self.model, self.firmware
         )];
         let messages: u64 = self.pd.messages.values().sum();

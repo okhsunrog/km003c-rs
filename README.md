@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="The app with a capture open: VBUS and |IBUS| with the USB PD packets over them, the packet list and the cursor" src="assets/km003c-slint-dark.png" width="49%">
+  <img alt="The app with a recording open: VBUS and |IBUS| with the USB PD packets over them, the packet list and the cursor" src="assets/km003c-slint-dark.png" width="49%">
   <img alt="The same in the light theme" src="assets/km003c-slint-light.png" width="49%">
 </p>
 
@@ -20,10 +20,9 @@ charges. This project talks to it over USB without the vendor's software:
 
 - **The app** (`km003c-slint`), on Linux, Windows, macOS, Android and in
   Chromium browsers: live measurements and PD packets on one chart,
-  recordings, captures you can share by link, the meter's settings and its
-  firmware.
-- **The CLI** (`km003c`): measurements, PD capture, `.km003c` captures, the
-  meter's stored recordings, cable e-markers and firmware updates from a
+  recordings you can share by link, the meter's settings and its firmware.
+- **The CLI** (`km003c`): measurements, PD messages, recordings and tables of
+  them, the meter's own logs, cable e-markers and firmware updates from a
   terminal.
 - **The library** (`km003c-lib`): everything the two above do, as typed async
   Rust, with physical values as [`uom`](https://docs.rs/uom) quantities.
@@ -40,7 +39,7 @@ How the protocol works is documented in
   to [GitHub Releases](https://github.com/okhsunrog/km003c-rs/releases).
 - **In the browser**: [okhsunrog.github.io/km003c-rs](https://okhsunrog.github.io/km003c-rs/)
   in Chrome, Edge or another browser with WebUSB. Other browsers open
-  captures and shared links only.
+  recordings and shared links only.
 - **Android**: build the APK as described in
   [`km003c-slint/README.md`](km003c-slint/README.md#android).
 - **Python**: `pip install km003c`.
@@ -79,7 +78,7 @@ the browser; the desktop app and the CLI need no driver change.
 
 ## The app
 
-One chart shows the meter's data, or an opened capture, with the USB PD
+One chart shows the meter's data, or an opened recording, with the USB PD
 packets drawn over it as labels in the order they crossed the wire:
 
 - VBUS, |IBUS|, power, CC1, CC2, D+ and D− at 2, 10, 50 or 1000 SPS, drawn on
@@ -89,10 +88,11 @@ packets drawn over it as labels in the order they crossed the wire:
 - **PD packets** lists them with their decoded fields and raw bytes, and
   copies them as text. Sink detection, CC voltages and the negotiated
   contract show under the readings.
-- Record `.km003c` captures or Parquet/CSV tables. Select a range — even
-  after the moment has passed — and save it, or **Share…** it as a link that
-  opens in the web app.
-- Download, plot and export the recordings stored on the meter.
+- Record. The recording opens when it stops, and **Save as…** keeps it as a
+  `.km003c` file or as a CSV or Parquet table of its measurements or its PD
+  messages. The same saves a range selected on the chart, even after the
+  moment has passed, and **Share…** makes a link that opens in the web app.
+- Download, plot and save the logs stored on the meter.
 - Read and change the meter's settings: language, brightness, screen timeouts,
   theme and orientation.
 - Install a newer, older or the same firmware from ChargerLAB's catalog or a
@@ -115,24 +115,33 @@ with the web app and the Android build.
 
 ## The CLI
 
+Three words keep their meaning throughout, in the app too:
+
+- a **recording** is one `.km003c` file with everything the meter sent.
+  `record` makes it, and `inspect` answers questions about it, on the screen;
+- a **table** is a CSV or Parquet file made of a recording for a spreadsheet
+  or Python, by `export`;
+- a **log** is what the meter stored itself, without a computer. `logs` lists
+  and downloads them.
+
 ```bash
 km003c watch                                  # measurements and PD messages as they come
 km003c watch --no-adc                         # PD only; --no-pd for measurements only
 km003c watch --json | jq 'select(.type == "pd")'
 km003c record --duration 60 --title "charger ↔ phone"
-km003c record run.parquet                     # records run.km003c, exports the table on stop
 km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
-km003c record run.km003c < marks.fifo          # each line written to the FIFO is a marker
+km003c record run.km003c < marks.fifo         # each line written to the FIFO is a marker
 km003c record --reconnect-timeout 30m run.km003c  # wait longer for a meter that went away
 km003c measure                                # one measurement
-km003c inspect capture.km003c                 # summary: V/I/P, mAh, Wh, each PD contract
-km003c inspect capture.km003c --pd            # or --json
-km003c inspect capture.km003c --time local --type Request --collapse
-km003c inspect capture.km003c --time local --from 19:22:30 --to 19:25 --every 10s
-km003c export capture.km003c -o power.parquet --unix-time  # and power.pd.parquet
-km003c export capture.km003c -o report.zip    # everything, for a bug report
-km003c recordings list                        # recordings stored on the meter
-km003c recordings download --latest --output recording.parquet
+km003c inspect run.km003c                     # summary: V/I/P, mAh, Wh, each PD contract
+km003c inspect run.km003c --pd                # or --json
+km003c inspect run.km003c --from 60 --to 90   # only that half minute
+km003c inspect run.km003c --time local --type Request --collapse
+km003c inspect run.km003c --time local --from 19:22:30 --to 19:25 --every 10s
+km003c export run.km003c -o power.csv         # its measurements, or .parquet
+km003c export run.km003c -o pd.csv --pd       # its PD messages
+km003c logs list                              # what the meter stored itself
+km003c logs download --latest --output log.parquet
 km003c info                                   # model, firmware, serial, authentication
 km003c cable                                  # the seated cable's e-marker, or --json
 km003c settings show                          # the meter's settings
@@ -145,7 +154,7 @@ km003c debug trace --polls 10                 # read the firmware's PD trace a f
 `km003c --help` and `km003c <command> --help` list every option. Connection
 flags (`--interface`, `--serial`, `--no-reset`, `--reset`) and `--verbose`
 can stand before or after the subcommand. HID works for `measure` only;
-everything else uses the vendor interface. Data goes to stdout; logs,
+everything else uses the vendor interface. Data goes to stdout; messages,
 warnings and totals go to stderr.
 
 ### Watching and recording
@@ -165,7 +174,7 @@ more came and until when. `record` shows the PD messages and a line every
 five seconds, or nothing with `--quiet`.
 
 `--json` prints JSON Lines for scripts: a `header`, then `sample` records
-with the columns of the Parquet and CSV recordings, `pd` records with the
+with the columns of the table of measurements, `pd` records with the
 fields of the PD table (`sender`, `message_type`, `reply_to`,
 `reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status` records without
 AdcQueue, `trace` records, and a `summary` at the end. Every record has
@@ -174,14 +183,14 @@ AdcQueue, `trace` records, and a `summary` at the end. Every record has
 `record` rides out USB trouble. At the start it tries again every second
 for up to `--connect-timeout` (30 s) while the meter cannot be reached, as
 while it is being plugged in. When the meter goes away or stops answering
-during a recording, the capture stays open with a marker where it went,
+during a recording, the file stays open with a marker where it went,
 and `record` keeps trying for up to `--reconnect-timeout` (5 min). Once the
-meter is back the recording goes on into the same capture, with a marker
+meter is back the recording goes on into the same file, with a marker
 where it came back; the time away is a gap in the measurements
 (`missing_samples`, `gap_duration_us`), as any gap is, and if the meter
-lost power and its clock started over, the capture's times still go on
+lost power and its clock started over, the recording's times still go on
 from where its old clock would be. Only a meter that does not come back in
-time ends `record` with an error and exit status 1, the capture finished
+time ends `record` with an error and exit status 1, the file complete
 and readable.
 
 While `record` runs, markers note what happened when: SIGUSR1 adds one
@@ -195,33 +204,36 @@ time too, and shows in the stream at once.
 Without `--duration` a stream runs until Ctrl+C, SIGTERM or SIGHUP (SIGHUP
 only where the process can see that it is not ignored, as under `nohup`: on
 Linux). Any of them, the time limit or a closed pipe (`watch --json | head`)
-stops the streams on the meter and finishes the capture before the command
+stops the streams on the meter and finishes the recording before the command
 ends, so `record` started by a script and stopped with `kill` leaves a
 complete file; a second signal quits at once.
 
 ### Times
 
-The meter's millisecond clock lines PD messages and samples up; a capture
-also keeps the host's Unix time when it started. `--time` shows times in
-one of four bases, the same for samples, PD messages and contracts:
+Every command counts time from the recording's start: `--from 60 --to 90` is
+from one minute in to a minute and a half. `--time` chooses another base, for
+what is shown and for the seconds `--from` and `--to` take:
 
 | `--time` | Shows | Example |
 |---|---|---|
-| `elapsed` | seconds since the recording's first sample, as `elapsed_us` counts; the default of `watch` and `record` | `67.287` |
-| `meter` | the meter's clock in seconds, as `device_time_ms`; the default of `inspect`, whose PD log always showed it | `854.405` |
+| `elapsed` | seconds since the recording's first sample, as `elapsed_us` in tables; the default | `67.287` |
+| `meter` | the meter's own clock in seconds, as `device_time_ms` in tables | `854.405` |
 | `local` | the host's local time of day, with milliseconds | `19:26:37.761` |
 | `utc` | the host's time in UTC, ISO 8601 | `2026-12-09T16:26:37.761Z` |
 
-Wall-clock times are the start time plus the meter's clock since the first
-sample (or, without AdcQueue, the first PD status block), within a few tens
-of milliseconds of the host's clock, which is what to compare with a
-kernel log taken on the same host or an NTP-synchronized one. `--from`
-and `--to` take a time in the same base, a time of day (`19:26:37.5`) or a
-date and time (`2026-12-09 19:26:37`, or ISO 8601 with `Z` or an offset).
+`--from` and `--to` also take a time of day (`19:26:37.5`) or a date and time
+(`2026-12-09 19:26:37`, or ISO 8601 with `Z` or an offset).
 
-### Captures
+The meter's millisecond clock lines PD messages and samples up, and a
+recording also keeps the host's Unix time when it started. Wall-clock times
+are that start time plus the meter's clock since the first sample (or,
+without AdcQueue, the first PD status block), within a few tens of
+milliseconds of the host's clock, which is what to compare with a kernel log
+taken on the same host or an NTP-synchronized one.
 
-`inspect` summarizes a capture: the meter and when it was recorded, the
+### Recordings
+
+`inspect` summarizes a recording: the meter and when it was recorded, the
 streams, VBUS, current and power (minimum, mean over time and maximum), net
 charge and energy, and the PD contracts in turn. A contract runs from an
 accepted Request to the next one for another PDO, or to a Disconnect or a
@@ -232,8 +244,8 @@ Each has its start, duration, means, charge and energy.
 A Request selects a PDO by its position in the source's
 Source_Capabilities, and its RDO means something else for a fixed supply
 than for PPS or AVS. When the meter missed the capabilities (plugged in or
-started mid-negotiation), a capture reads the Request against the same
-source's capabilities from elsewhere in it, in this order: offered earlier
+started mid-negotiation), `inspect` reads the Request against the same
+source's capabilities from elsewhere in the recording, in this order: offered earlier
 on the same attachment (before a Hard Reset), offered later on it, offered
 on an earlier attachment (before a Disconnect), offered on a later one.
 The PDO at the position must be of a known type and, for PPS and AVS, hold
@@ -249,15 +261,14 @@ give the range of each reading.
 messages, which `--type` and `--collapse` select as for `watch`; `--json`
 puts everything in one document.
 
-`--from` and `--to` narrow all of it to an interval, given as `--time`
-shows times: `--time local --from 19:22:30 --to 19:25` sums up those
-minutes, with each contract cut to them (what it requested stays the whole
+`--from` and `--to` narrow all of it to an interval: `--from 60 --to 90`, or
+`--time local --from 19:22:30 --to 19:25`, sums up only that time, with each contract cut to them (what it requested stays the whole
 contract's). `--every 1s` (or `500ms`, `5m`, `1h`) adds a table with VBUS,
 current and power (mean, minimum, maximum), charge and energy for each
 window, the first starting at `--from` or at the first sample. Means are
-over time, as for the whole capture, and a window without samples says
-so. `export --resample 1s` writes the same windows as rows of the
-recording schema: VBUS, IBUS, power and the CC and D± lines are means over
+over time, as for the whole recording, and a window without samples says
+so. `export --every 1s` writes the same windows as rows of the table of
+measurements: VBUS, IBUS, power and the CC and D± lines are means over
 the window, the cumulative charge and energy their values at its end, the
 gap columns sums over it, and a window without samples is left out.
 
@@ -266,26 +277,26 @@ block of every poll and AdcQueue samples (1000 SPS by default) — to a
 `.km003c` file: an [MCAP](https://mcap.dev) file in which the samples and
 status blocks are stored column by column with
 [pco](https://github.com/pcodec/pcodec), about 3 KB/s at 1000 SPS. Nothing is
-decoded before saving, so a better decoder also reads old captures better.
+decoded before saving, so a better decoder also reads old recordings better.
 All streams use the meter's millisecond clock, so PD messages and samples
 line up without host timestamps. `--trace` adds the firmware's PD trace,
 `--raw` keeps every response whole, and `--identify` stores the meter's
-serial number and UUID, which are left out by default. A capture cut short
+serial number and UUID, which are left out by default. A recording cut short
 reads up to its last ten-second block, and with every marker added before
 it stopped. The app records and opens the same files.
 
 `inspect` lists the markers after the contracts and among the PD messages
-(`** MARK ** phone plugged in`), and `export --markers markers.csv` writes
-them as CSV: `elapsed_us`, `device_time_ms`, `unix_time_ms` (the host's
+(`** MARK ** phone plugged in`), and `export --markers -o markers.csv` writes
+them as a table: `elapsed_us`, `device_time_ms`, `unix_time_ms` (the host's
 time when it was added), `kind` and `text`. They are kept on a `/marker`
 channel of their own; the format stays `km003c-capture/1` because readers
 skip channels they do not know, so versions before markers read such
-captures, without them.
+recordings, without them.
 
-### Recordings
+### Tables
 
-Parquet and CSV recordings, from the app, from `export` and from the
-meter's stored logs, share one 22-column schema: elapsed time, the meter's
+Tables of measurements, from the app, from `export` and from the meter's
+logs, share one 22-column schema: elapsed time, the meter's
 own time (`device_time_ms`), VBUS/IBUS/power, CC1/CC2/D+/D−, cumulative
 charge and energy, and sample quality. Integer electrical columns carry their
 unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
@@ -293,32 +304,28 @@ unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
 `charge_throughput_uah` and `energy_throughput_uwh`. `export --unix-time`
 adds a 23rd column, `unix_time_ms`, the host's time of each sample.
 
-A capture's PD messages export beside its measurements, one row each, in
-`NAME.pd.parquet` or `NAME.pd.csv` (`--no-pd` leaves them out): their
-time on the same `elapsed_us` axis and the meter's `device_time_ms`, kind,
-SOP, sender, message type, ID and roles, label, details, raw bytes, the
-exchange they belong to, which message they answer and how much later, and
-VBUS and IBUS at that moment. `export -o run.txt` writes them as text, as
-the app copies them, and `-o run.json` as JSON with the same fields. `-o
-run.zip` puts the capture, its measurements and its PD messages as CSV,
-text and JSON, and a `manifest.json` into one file, which issue trackers
-take as an attachment.
+`export --pd` writes the PD messages instead, one row each: their time on
+the same `elapsed_us` axis and the meter's `device_time_ms`, kind, SOP,
+sender, message type, ID and roles, label, details, raw bytes, the exchange
+they belong to, which message they answer and how much later, and VBUS and
+IBUS at that moment. To read them rather than compute on them, use
+`inspect --pd`, or `inspect --json` in a script.
+
+`--from` and `--to` select an interval as for `inspect`. Its rows keep the
+times and totals of the whole recording, and PD messages are read with what
+came before the interval.
 
 Charge and energy integrate with the trapezoidal rule over the meter's clock.
 A missing interval is kept as a linear estimate and marked by
 `missing_samples`, `gap_duration_us`, `interpolated` and their cumulative
 counterparts; samples the meter sends twice are dropped and counted in
-`discarded_repeats`. The meter's stored logs lack device time, the sample
+`discarded_repeats`. The meter's logs lack device time, the sample
 rate, gap quality, CC and D+/D−; those columns are null rather than zero.
 
-A Parquet or CSV recording is a capture first, written block by block, and
-exported when it stops; after a crash the capture holds all but its last ten
-seconds or so.
-
-`recordings download` picks a recording by `--index` or `--latest` (the highest
-numbered `A<number>.d`; the meter keeps no timestamps), and writes CSV,
-Parquet or JSON by the output's extension; an extension it does not know is
-refused rather than written as CSV.
+`logs download` picks a log by `--index` or `--latest` (the highest numbered
+`A<number>.d`; the meter keeps no dates), and writes CSV, Parquet or JSON by
+the output's extension; an extension it does not know is refused rather than
+written as CSV.
 
 No command writes over an existing file, except `export --force`, which
 replaces its output. With several meters attached, a
@@ -366,7 +373,7 @@ marker codes, and append a CRC-32 to LogMetadata entries.
 | other releases | that of the nearest older checked release | no |
 
 An unchecked version decodes like the nearest older checked release, with a
-warning. Without a version, as for a capture with no metadata, the 2.x layout
+warning. Without a version, as for a recording with no metadata, the 2.x layout
 is assumed. Hardware revisions other than 2.1 are untested.
 
 ## The library
@@ -400,14 +407,15 @@ What it covers:
   interface, with `nusb` on Linux, Windows, macOS, Android and WebUSB.
 - Single ADC readings and AdcQueue streaming at 2–1000 SPS, with the CC and
   D+/D− lines.
-- USB PD capture and, with the `usbpd` feature, stateful decoding: the PD
+- USB PD events and, with the `usbpd` feature, stateful decoding: the PD
   log, SPR/EPR capabilities, chunked messages, the negotiated contract, vendor
   defined messages and a cable e-marker's Discover Identity answer.
 - The firmware's Type-C and protocol-engine trace.
 - The meter's settings, read and written; device information; memory reads.
-- The recordings stored on the meter, and export of them and of captures to
-  Parquet/CSV, read back as plain columns (`tables` feature).
-- `.km003c` captures (`capture` feature).
+- The logs stored on the meter.
+- `.km003c` recordings, called captures in the code (`capture` feature), and
+  Parquet and CSV tables of them and of the meter's logs (`export` and
+  `tables` features), read back as plain columns.
 - `Session`, the long-running connection the app is built on: streaming,
   reconnection, offline downloads and settings between polls, and a USB
   reservation for firmware updates.
@@ -431,7 +439,7 @@ let hardware_id = device.read_memory_block(0x4001_0450, 12).await?;
 ```
 
 and `km003c_lib::auth::decrypt_memory_read_response` decrypts captured
-ciphertext offline. Stored recordings:
+ciphertext offline. The meter's logs:
 
 ```rust
 let catalog = device.request_log_metadata().await?;

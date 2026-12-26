@@ -38,11 +38,11 @@ pub mod pd_tracks;
 pub mod pd_vdm;
 #[cfg(feature = "preferences")]
 pub mod preferences;
-pub mod recording;
 pub mod session;
 pub mod settings;
 pub mod stream;
 pub mod summary;
+pub mod table;
 pub mod time_view;
 #[cfg(feature = "usbpd")]
 pub mod timeline;
@@ -64,7 +64,7 @@ pub use marker::{Marker, MarkerKind};
 pub use measurement::{MeasurementAccumulator, MeasurementSample, Metric};
 pub use message::{Command, Packet, PayloadData};
 pub use offline::{LogMetadata, LogMetadataResponse, OfflineLog, OfflineLogSample, OfflineLogSampleRaw};
-pub use offline_view::{OfflineRecordingView, OfflineViewSample};
+pub use offline_view::{OfflineLogView, OfflineViewSample};
 pub use packet::{Attribute, AttributeSet, LogicalPacket, PacketPeek, RawPacket};
 pub use pd::{CcLine, PdEvent, PdEventData, PdEventStream, PdLinkEvent, PdReceiveError, PdStatus, Sop};
 pub use pd_connection::PdConnectionTracker;
@@ -86,23 +86,16 @@ pub use pd_trace::{
 };
 #[cfg(feature = "preferences")]
 pub use preferences::{AppearanceTheme, PlotScaleMode, Preferences, PreferencesError};
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub use recording::OfflineExport;
-pub use recording::{
-    ColumnValues, MeasurementColumns, MeasurementRow, RECORDING_SCHEMA_VERSION, RecordingFormat, RecordingMetadata,
-};
-#[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
-pub use recording::{
-    OfflineExport, read_recording, write_atomically, write_measurement_recording,
-    write_measurement_recording_with_unix_time, write_offline_recording,
-};
-#[cfg(feature = "tables")]
-pub use recording::{OfflineExportEvent, RecordingError, RecordingFile, read_recording_bytes};
 pub use session::{ReserveError, Session, SessionClosed, SessionCommand, SessionEvent, UsbReservation};
 pub use settings::{
     Choice, Choices, DIM_DELAYS, Language, SCREEN_SAVER_DELAYS, ScreenOrientation, SettingChange, SettingOperations,
     Settings, ThemeColor, setting_operations,
 };
+pub use table::{ColumnValues, MeasurementColumns, MeasurementRow, TABLE_SCHEMA_VERSION, TableFormat, TableMetadata};
+#[cfg(feature = "tables")]
+pub use table::{TableError, TableFile, read_table_bytes};
+#[cfg(all(feature = "tables", not(target_arch = "wasm32")))]
+pub use table::{read_table, write_atomically};
 #[cfg(feature = "usbpd")]
 pub use timeline::{Pushed, Timed, Timeline, TimelineCapacity};
 pub use uom;

@@ -1,10 +1,10 @@
 # km003c-share
 
-A web service that stores `.km003c` captures and serves them by unguessable
-link. A user uploads a capture and sends the link, for example to a
-charger vendor's support: "open this link: it lands on the Reject with the
-VBUS drop". Anyone with the link can view the capture. Captures are not
-listed anywhere, and they are not encrypted.
+A web service that stores `.km003c` recordings, which it calls captures, and
+serves them by unguessable link. A user uploads a capture and sends the link,
+for example to a charger vendor's support: "open this link: it lands on the
+Reject with the VBUS drop". Anyone with the link can view the capture.
+Captures are not listed anywhere, and they are not encrypted.
 
 The service is one binary. `km003c-share serve` runs the HTTP server, and
 `km003c-share admin …` manages captures directly in the database and the

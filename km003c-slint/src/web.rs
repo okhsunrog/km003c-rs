@@ -1,15 +1,13 @@
 use std::cell::RefCell;
 use std::io::Cursor;
-use std::path::{Path, PathBuf};
-use std::sync::mpsc;
 use std::time::Duration;
 
 use crate::live::{self, Pump};
-use crate::recordings::{Host, Recorded, Saved, unix_seconds};
-use crate::{App, CAPACITY, Chart, Meter, chart};
-use km003c_lib::capture::{CAPTURE_EXTENSION, Capture};
-use km003c_lib::export::{Bundle, CaptureExport};
-use km003c_lib::{RecordingFormat, SampleRate, Session, Timeline, TimelineCapacity};
+use crate::recordings::{Host, unix_seconds};
+use crate::{App, CAPACITY, Chart, FilesTab, Meter, OfflineRow, chart};
+use km003c_lib::capture::CAPTURE_EXTENSION;
+use km003c_lib::runtime::UnloadGuard;
+use km003c_lib::{SampleRate, Session, Timeline, TimelineCapacity};
 use slint::{ComponentHandle, Model};
 use wasm_bindgen::prelude::*;
 
@@ -143,25 +141,100 @@ impl chart::Sharer for FetchSharer {
     }
 }
 
-/// Save selected parts as browser downloads.
+/// Save files as downloads.
 fn install_downloads(state: &chart::Shared) {
-    chart::set_saver(state, |app, part| {
-        let sink = std::io::Cursor::new(Vec::new());
-        let written = km003c_lib::capture::CaptureWriter::new(sink, &part.metadata, false).and_then(|mut writer| {
-            writer.write_capture(&part)?;
-            writer.finish()
+    chart::set_saver(state, |app, file| {
+        let ui = app.global::<Chart>();
+        ui.set_status(format!("Writing {}…", file.name).into());
+        let shown = ui.get_name();
+        let weak = app.as_weak();
+        wasm_bindgen_futures::spawn_local(async move {
+            // Let the page show that before the work holds it.
+            km003c_lib::runtime::sleep(Duration::from_millis(50)).await;
+            let mut out = Cursor::new(Vec::new());
+            let status = match (file.write)(&mut out) {
+                Ok(written) => {
+                    download(&file.name, &out.into_inner());
+                    format!("Downloaded {written} as {}", file.name)
+                }
+                Err(error) => format!("Could not save {}: {error}", file.name),
+            };
+            let Some(app) = weak.upgrade() else { return };
+            app.global::<Chart>().set_status(status.into());
+            if file.whole {
+                KEPT.with_borrow_mut(|kept| {
+                    if let Some(kept) = kept.iter_mut().find(|kept| kept.name == shown.as_str()) {
+                        kept.unsaved = None;
+                    }
+                });
+                app.global::<FilesTab>().invoke_captures_refresh();
+            }
         });
-        match written {
-            Ok(sink) => download("km003c-part.km003c", &sink.into_inner()),
-            Err(error) => app
-                .global::<Chart>()
-                .set_status(format!("Could not save: {error}").into()),
+    });
+}
+
+/// A capture recorded since the page opened, which only the page has until
+/// it is saved.
+struct Kept {
+    name: String,
+    bytes: Vec<u8>,
+    /// Has the browser ask before the page closes.
+    unsaved: Option<UnloadGuard>,
+}
+
+thread_local! {
+    /// The captures recorded since the page opened, the newest last.
+    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The Files tab's list of the captures the page keeps.
+fn install_capture_list(app: &App) {
+    let files = app.global::<FilesTab>();
+    let weak = app.as_weak();
+    files.on_captures_refresh(move || {
+        let Some(app) = weak.upgrade() else { return };
+        let rows: Vec<_> = KEPT.with_borrow(|kept| {
+            kept.iter()
+                .rev()
+                .map(|kept| OfflineRow {
+                    name: kept.name.as_str().into(),
+                    detail: format!(
+                        "{:.1} KB · {}",
+                        kept.bytes.len() as f64 / 1024.,
+                        if kept.unsaved.is_some() {
+                            "not saved yet"
+                        } else {
+                            "saved"
+                        }
+                    )
+                    .into(),
+                })
+                .collect()
+        });
+        app.global::<FilesTab>()
+            .set_capture_rows(slint::ModelRc::new(slint::VecModel::from(rows)));
+    });
+    files.on_recorded(|name| show_kept(|kept| kept.iter().find(|kept| kept.name == name.as_str())));
+    let weak = app.as_weak();
+    files.on_capture_open(move |index| {
+        show_kept(|kept| kept.iter().rev().nth(index.max(0) as usize));
+        if let Some(app) = weak.upgrade() {
+            app.set_tab(0);
         }
     });
 }
 
-/// Recordings in memory, downloaded when they stop, and the meter found
-/// again among those the page may already use.
+/// Show a capture the page keeps on the chart.
+fn show_kept(find: impl FnOnce(&[Kept]) -> Option<&Kept>) {
+    KEPT.with_borrow(|kept| {
+        if let Some(kept) = find(kept) {
+            let _ = load_capture(&kept.name, &kept.bytes);
+        }
+    });
+}
+
+/// Recordings in memory, and the meter found again among those the page may
+/// already use.
 struct BrowserHost;
 
 impl Host for BrowserHost {
@@ -172,83 +245,22 @@ impl Host for BrowserHost {
         Ok((name, Cursor::default()))
     }
 
-    fn describe(&self, _name: &str, table: Option<RecordingFormat>) -> String {
-        if table.is_some() {
-            "Recording in memory; stopping downloads a zip of the tables and the capture".to_string()
-        } else {
-            "Recording in memory; stopping downloads the capture".to_string()
-        }
-    }
-
-    /// Download the capture, or a zip of it with its tables, as several
-    /// downloads at once get blocked. The zip takes a while.
-    fn save(&mut self, recorded: Recorded<Self::Sink>) -> Saved {
-        let Recorded {
-            name, sink, responses, ..
-        } = recorded;
-        let bytes = sink.into_inner();
-        let Some(format) = recorded.table else {
-            download(&name, &bytes);
-            return Saved {
-                status: self.written(&format!("{responses} responses"), &name),
-                rest: None,
-            };
-        };
-        let zip_name = Path::new(&name).with_extension("zip").display().to_string();
-        let status = format!("Preparing {zip_name}…");
-        let (sender, rest) = mpsc::channel();
-        wasm_bindgen_futures::spawn_local(async move {
-            // Let the page show the status before the work holds it.
-            km003c_lib::runtime::sleep(Duration::from_millis(50)).await;
-            let status = match bundle(&bytes, format) {
-                Ok(zip) => {
-                    download(&zip_name, &zip);
-                    format!("Downloaded {zip_name}: the {} tables and the capture", format.label())
-                }
-                Err(error) => {
-                    download(&name, &bytes);
-                    format!("Could not write the tables ({error}); downloaded the capture as {name}")
-                }
-            };
-            let _ = sender.send(status);
+    fn keep(&mut self, name: &str, sink: Self::Sink, responses: u64) -> Result<String, String> {
+        KEPT.with_borrow_mut(|kept| {
+            kept.push(Kept {
+                name: name.to_string(),
+                bytes: sink.into_inner(),
+                unsaved: Some(UnloadGuard::new()),
+            });
         });
-        Saved {
-            status,
-            rest: Some(rest),
-        }
-    }
-
-    fn export_path(&mut self, name: &str) -> Result<PathBuf, String> {
-        Ok(name.into())
-    }
-
-    fn written(&self, what: &str, name: &str) -> String {
-        format!("Downloaded {what} as {name}")
+        Ok(format!(
+            "Recorded {responses} responses; save them before you close the page"
+        ))
     }
 
     fn reconnect(&mut self, session: &Session, rate: SampleRate) {
         wait_for_meter(session, rate);
     }
-}
-
-/// A zip of a capture just recorded: its measurement and PD tables in
-/// `format`, the PD messages as text and JSON, and the capture.
-fn bundle(capture_file: &[u8], format: RecordingFormat) -> Result<Vec<u8>, String> {
-    let capture = Capture::read(capture_file).map_err(|error| error.to_string())?;
-    let export = CaptureExport::new(&capture).map_err(|error| error.to_string())?;
-    let samples = capture.measurements();
-    let zip = export
-        .write_bundle(
-            Cursor::new(Vec::new()),
-            Bundle {
-                capture_file: Some(capture_file),
-                samples: &samples,
-                source: "live",
-                tables: format,
-            },
-        )
-        .map_err(|error| error.to_string())?;
-    Ok(zip.into_inner())
 }
 
 /// Wait for the meter among those the page may use and connect to it;
@@ -387,6 +399,7 @@ pub fn start() -> Result<(), JsValue> {
     let state = chart::install(&app, Some(live), &preferences);
     live::set_chart(state.clone());
     install_downloads(&state);
+    install_capture_list(&app);
     chart::set_sharer(&state, FetchSharer);
     ui.on_open(open_capture_picker);
     let keeper = crate::preferences::Keeper::new(&app, &state, preferences.clone(), |preferences| {
@@ -514,7 +527,7 @@ fn demo_capture() -> Option<km003c_lib::capture::Capture> {
     match km003c_lib::capture::Capture::read(&bytes) {
         Ok(capture) => Some(capture),
         Err(error) => {
-            web_sys_warn(&format!("The demo capture does not read: {error}"));
+            web_sys_warn(&format!("The demo recording does not read: {error}"));
             None
         }
     }
@@ -549,7 +562,7 @@ pub fn set_webusb(available: bool) {
                 "".into()
             } else {
                 format!(
-                    "Limited mode: this browser cannot reach USB devices (it has no WebUSB), so it opens captures \
+                    "Limited mode: this browser cannot reach USB devices (it has no WebUSB), so it opens recordings \
                      and shared links but cannot connect to a KM003C.{demo} Use Chrome, Edge or another \
                      Chromium-based browser to connect to the meter."
                 )

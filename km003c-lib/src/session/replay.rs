@@ -236,7 +236,7 @@ pub(super) async fn run(
 ) {
     let polls = polls(&capture);
     info!(
-        "Replaying a capture of {} responses at {}× speed",
+        "Replaying a recording of {} responses at {}× speed",
         polls.len(),
         options.speed
     );
@@ -271,7 +271,7 @@ fn answer_unsupported(command: SessionCommand, tx: &mpsc::UnboundedSender<Sessio
         }
         SessionCommand::DownloadOfflineLog(_) => {
             let _ = tx.send(SessionEvent::OfflineOperationFailed(
-                "a replay has no recordings stored on a meter".to_string(),
+                "a replay has no logs stored on a meter".to_string(),
             ));
         }
         SessionCommand::RequestSettings | SessionCommand::WriteSettings(_) => {

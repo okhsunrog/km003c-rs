@@ -48,7 +48,7 @@ struct Refusal {
 pub fn refusal(status: u16, body: &[u8]) -> String {
     match serde_json::from_slice::<Refusal>(body) {
         Ok(refusal) => refusal.error,
-        Err(_) if status == 404 => "the capture was deleted or never existed".to_string(),
+        Err(_) if status == 404 => "the recording was deleted or never existed".to_string(),
         Err(_) => format!("the service answered {status}"),
     }
 }
@@ -199,8 +199,8 @@ impl crate::chart::Sharer for HttpSharer {
         self.run(app, move |server| download(server, &id), done);
     }
 
-    fn prepare(&self, app: &crate::App, capture: km003c_lib::capture::Capture, done: crate::chart::Done<Vec<u8>>) {
-        self.run(app, move |_| crate::chart::encode(&capture), done);
+    fn prepare(&self, app: &crate::App, work: crate::chart::Prepare, done: crate::chart::Done<Vec<u8>>) {
+        self.run(app, move |_| work(), done);
     }
 }
 
@@ -238,11 +238,11 @@ mod tests {
         assert_eq!(
             refusal(
                 400,
-                br#"{"error":"the capture runs 11 min; the limit is 10 min","code":"capture_too_long"}"#
+                br#"{"error":"the recording runs 11 min; the limit is 10 min","code":"capture_too_long"}"#
             ),
-            "the capture runs 11 min; the limit is 10 min"
+            "the recording runs 11 min; the limit is 10 min"
         );
-        assert_eq!(refusal(404, b"Not Found"), "the capture was deleted or never existed");
+        assert_eq!(refusal(404, b"Not Found"), "the recording was deleted or never existed");
         assert_eq!(refusal(502, b""), "the service answered 502");
     }
 }

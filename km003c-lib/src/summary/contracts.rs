@@ -240,7 +240,7 @@ impl Requested {
             (None, "unknown") => {
                 let readings: Vec<_> = self.readings.iter().map(Readings::text).collect();
                 format!(
-                    "of unknown type (no Source_Capabilities in the capture), requested {}",
+                    "of unknown type (no Source_Capabilities in the recording), requested {}",
                     readings.join(" or ")
                 )
             }
@@ -319,7 +319,7 @@ impl Contract {
     /// What was requested, for reading.
     pub fn requested_text(&self) -> String {
         self.requested.as_ref().map_or_else(
-            || "made before the capture began (no Request seen)".to_owned(),
+            || "made before the recording began (no Request seen)".to_owned(),
             Requested::text,
         )
     }
@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(requested.kind, "unknown");
         assert_eq!(
             requested.text(),
-            "PDO#5 of unknown type (no Source_Capabilities in the capture), requested as PPS 9.00 V at 2.20 A \
+            "PDO#5 of unknown type (no Source_Capabilities in the recording), requested as PPS 9.00 V at 2.20 A \
              or as Fixed/Variable 2.25 A (max 0.44 A), unlikely"
         );
         assert_eq!(requested.readings[0].kind, RdoKind::Pps);

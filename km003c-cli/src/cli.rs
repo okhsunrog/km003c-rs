@@ -13,7 +13,7 @@ pub struct Cli {
     #[command(flatten)]
     pub connection: ConnectionOptions,
 
-    /// Show protocol and USB debug logs on stderr.
+    /// Show protocol and USB debug messages on stderr.
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
@@ -70,17 +70,18 @@ impl ConnectionOptions {
 pub enum Command {
     /// Show measurements and PD messages as they come, as text or JSON Lines.
     Watch(WatchArgs),
-    /// Record measurements and PD messages to a .km003c capture, showing them
-    /// as `watch` does.
+    /// Record measurements and PD messages to a .km003c file, showing them as
+    /// `watch` does.
     Record(RecordArgs),
     /// Read the meter's measurements once.
     Measure,
-    /// Summarize a .km003c capture, with its PD messages if asked.
+    /// Show what is in a recording: a summary, and its PD messages if asked.
     Inspect(InfoArgs),
-    /// Export a capture as Parquet, CSV, text, JSON or a zip of everything.
+    /// Make a CSV or Parquet table of a recording: its measurements, PD
+    /// messages or markers.
     Export(ExportArgs),
-    /// List and download the recordings stored on the meter.
-    Recordings {
+    /// List and download the logs the meter stored itself.
+    Logs {
         #[command(subcommand)]
         command: logs::Command,
     },
@@ -139,7 +140,7 @@ impl Cli {
         match &self.command {
             Command::Watch(args) => args.stream.check().map_err(|error| conflict(error.to_string()))?,
             Command::Record(args) => args.check().map_err(|error| conflict(error.to_string()))?,
-            Command::Recordings {
+            Command::Logs {
                 command: logs::Command::Download(args),
             } => {
                 args.output_format()
@@ -187,7 +188,7 @@ mod tests {
             vec!["record"],
             vec!["record", "run.km003c", "--rate", "50", "--quiet", "--identify", "--raw"],
             vec!["record", "--trace", "--no-pd", "--duration", "5"],
-            vec!["record", "run.parquet", "--json", "--title", "t", "--note", "n"],
+            vec!["record", "run.km003c", "--json", "--title", "t", "--note", "n"],
             vec![
                 "record",
                 "run.km003c",
@@ -202,13 +203,16 @@ mod tests {
             vec!["inspect", "a.km003c", "--pd"],
             vec!["export", "a.km003c", "-o", "a.csv"],
             vec!["export", "a.km003c", "-o", "a.csv", "--force"],
-            vec!["export", "a.km003c", "-o", "a.csv", "--resample", "1s"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--every", "1s", "--unix-time"],
+            vec![
+                "export", "a.km003c", "-o", "a.csv", "--pd", "--time", "elapsed", "--from", "9", "--to", "11",
+            ],
             vec![
                 "inspect", "a.km003c", "--every", "500ms", "--from", "19:22:30", "--to", "19:23",
             ],
-            vec!["recordings", "list", "--json"],
-            vec!["recordings", "download", "--latest", "-o", "recording.csv"],
-            vec!["recordings", "download", "--index", "0", "--format", "json"],
+            vec!["logs", "list", "--json"],
+            vec!["logs", "download", "--latest", "-o", "log.csv"],
+            vec!["logs", "download", "--index", "0", "--format", "json"],
             vec!["debug", "trace", "--polls", "2", "--interval-ms", "10"],
         ] {
             let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
@@ -217,10 +221,31 @@ mod tests {
     }
 
     #[test]
+    fn every_command_counts_time_from_the_recordings_start() {
+        use crate::time::TimeBase;
+        for arguments in [
+            vec!["watch"],
+            vec!["record"],
+            vec!["inspect", "a.km003c"],
+            vec!["export", "a.km003c", "-o", "a.csv"],
+        ] {
+            let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
+            let time = match cli.command {
+                Command::Watch(args) => args.show.time,
+                Command::Record(args) => args.show.time,
+                Command::Inspect(args) => args.interval.time,
+                Command::Export(args) => args.interval.time,
+                other => unreachable!("{other:?}"),
+            };
+            assert_eq!(time, TimeBase::Elapsed);
+        }
+    }
+
+    #[test]
     fn global_options_work_before_and_after_subcommands() {
         for arguments in [
-            vec!["--no-reset", "--verbose", "--serial", "123", "recordings", "list"],
-            vec!["recordings", "list", "--no-reset", "--verbose", "--serial", "123"],
+            vec!["--no-reset", "--verbose", "--serial", "123", "logs", "list"],
+            vec!["logs", "list", "--no-reset", "--verbose", "--serial", "123"],
         ] {
             let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
             assert!(cli.connection.no_reset);
@@ -232,8 +257,8 @@ mod tests {
     #[test]
     fn invalid_arguments_fail_without_usb_access() {
         for arguments in [
-            vec!["recordings", "download"],
-            vec!["recordings", "download", "--latest", "--index", "0"],
+            vec!["logs", "download"],
+            vec!["logs", "download", "--latest", "--index", "0"],
             vec!["watch", "--rate", "3"],
             vec!["watch", "--duration", "0"],
             vec!["debug", "trace", "--polls", "0"],
@@ -248,23 +273,17 @@ mod tests {
             vec!["watch", "--every", "0"],
             vec!["record", "a.km003c", "--quiet", "--json"],
             vec!["inspect", "a.km003c", "--pd", "--json"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--pd", "--markers"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--pd", "--every", "1s"],
             vec!["measure", "extra"],
         ] {
             assert!(Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).is_err());
         }
         for arguments in [
-            vec!["--interface", "hid", "recordings", "list"],
+            vec!["--interface", "hid", "logs", "list"],
             vec!["--interface", "hid", "cable"],
             vec!["--reset", "firmware", "check", "image.mencrypt"],
-            vec![
-                "recordings",
-                "download",
-                "--latest",
-                "-f",
-                "csv",
-                "-o",
-                "recording.json",
-            ],
+            vec!["logs", "download", "--latest", "-f", "csv", "-o", "log.json"],
             vec!["--interface", "hid", "watch"],
             vec!["watch", "--no-adc", "--no-pd"],
             vec!["record", "run.txt"],

@@ -21,9 +21,8 @@ pub struct State {
     pub(super) selection: Option<[f64; 2]>,
     /// The samples of the selection whose statistics are shown.
     pub(super) summed: Option<RangeKey>,
-    /// Saves a part of the shown data, as the platform does: a file dialog,
-    /// the recordings folder or a browser download.
-    pub(super) save: Option<Saver>,
+    /// Saves files, as the platform does.
+    pub(super) save: Option<saving::Saver>,
     /// Talks to the sharing service, as the platform does.
     pub(super) sharer: Option<Rc<dyn Sharer>>,
     /// The file being shared and its name, between asking and uploading.

@@ -10,14 +10,13 @@ use std::time::Duration;
 use km003c_lib::runtime::Instant;
 use km003c_lib::uom::si::electric_potential::volt;
 use km003c_lib::{
-    DeviceState, MeasurementAccumulator, MeasurementSample, Metric, RecordingFormat, SampleRate, Session, SessionEvent,
-    Timeline,
+    DeviceState, MeasurementAccumulator, MeasurementSample, Metric, SampleRate, Session, SessionEvent, Timeline,
 };
 use slint::{ComponentHandle, VecModel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::recordings::{FilesUpdate, Host, RecordAs, Recordings};
+use crate::recordings::{FilesUpdate, Host, Recordings};
 use crate::{App, AppSettings, FilesTab, InfoRow, Meter, MeterSettings, chart};
 
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
@@ -32,23 +31,16 @@ const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::Current, Metric::
 /// Requests from the UI thread to the pump.
 #[derive(Debug, Clone, Copy)]
 pub enum UiCommand {
-    StartRecording(RecordAs),
+    StartRecording,
     StopRecording,
     LoadCatalog,
-    /// Download a recording from the meter to a file in the format, or to
-    /// the chart without one.
-    DownloadOffline(usize, Option<RecordingFormat>),
+    /// Download a recording from the meter to the chart.
+    OpenStored(usize),
     SetPdTrace(bool),
     /// Include the meter's serial number and UUID in captures.
     SetIdentify(bool),
     /// Read the meter's settings for the Settings tab.
     ReadSettings,
-}
-
-/// The table format for exports of the meter's own recordings, which hold
-/// measurements only.
-fn export_format_at(index: i32) -> RecordingFormat {
-    RecordAs::at(index).table().unwrap_or_default()
 }
 
 /// Wire the controls that drive the session, the files and the chart's PD
@@ -94,12 +86,8 @@ pub fn install_controls(
     }
     {
         let commands = commands.clone();
-        let weak = app.as_weak();
         app.global::<FilesTab>().on_start_recording(move || {
-            if let Some(app) = weak.upgrade() {
-                let record_as = RecordAs::at(app.global::<FilesTab>().get_recording_format_index());
-                let _ = commands.send(UiCommand::StartRecording(record_as));
-            }
+            let _ = commands.send(UiCommand::StartRecording);
         });
     }
     {
@@ -116,18 +104,8 @@ pub fn install_controls(
     }
     {
         let commands = commands.clone();
-        let weak = app.as_weak();
-        app.global::<FilesTab>().on_offline_export(move |index| {
-            if let Some(app) = weak.upgrade() {
-                let format = export_format_at(app.global::<FilesTab>().get_recording_format_index());
-                let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, Some(format)));
-            }
-        });
-    }
-    {
-        let commands = commands.clone();
         app.global::<FilesTab>().on_offline_open(move |index| {
-            let _ = commands.send(UiCommand::DownloadOffline(index.max(0) as usize, None));
+            let _ = commands.send(UiCommand::OpenStored(index.max(0) as usize));
         });
     }
     {
@@ -259,13 +237,14 @@ pub fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
         offline_busy,
         offline_status,
         offline_rows,
+        recorded,
         open_stored,
     } = update;
-    if let Some((name, view)) = open_stored {
+    if let Some((name, view, meter)) = open_stored {
         let _ = app.upgrade_in_event_loop(move |app| {
             with_chart(|chart| {
                 app.set_tab(0);
-                chart::open_stored(&app, chart, &name, &view);
+                chart::open_stored(&app, chart, &name, view, meter);
             });
         });
     }
@@ -302,6 +281,12 @@ pub fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
         }
         if let Some(status) = offline_status {
             app.global::<FilesTab>().set_offline_status(status.into());
+        }
+        if let Some(recorded) = recorded {
+            app.global::<FilesTab>().invoke_recorded(recorded.name.into());
+            if recorded.stopped {
+                app.set_tab(0);
+            }
         }
         if let Some(rows) = offline_rows {
             app.global::<FilesTab>()
@@ -494,15 +479,10 @@ impl<H: Host> Pump<H> {
 
     fn command(&mut self, command: UiCommand) {
         let update = match command {
-            UiCommand::StartRecording(record_as) => {
-                self.recordings.start(record_as, self.identify, self.device.as_deref())
-            }
+            UiCommand::StartRecording => self.recordings.start(self.identify, self.device.as_deref()),
             UiCommand::StopRecording => self.recordings.stop(),
             UiCommand::LoadCatalog => self.recordings.list_stored(&self.session, self.device.is_some()),
-            UiCommand::DownloadOffline(index, format) => {
-                self.recordings
-                    .download(index, format, &self.session, self.device.as_deref())
-            }
+            UiCommand::OpenStored(index) => self.recordings.download(index, &self.session, self.device.as_deref()),
             UiCommand::SetIdentify(identify) => {
                 self.identify = identify;
                 if let Some(device) = &self.device {

@@ -24,7 +24,10 @@ pub(super) struct Tracks {
 }
 
 pub struct Document {
-    pub(super) timeline: Timeline,
+    /// Shared with what saves it, which may take a while.
+    pub(super) timeline: Arc<Timeline>,
+    /// The file it was opened from, to save and share it as it is.
+    pub(super) file: Option<Arc<[u8]>>,
     /// The responses behind the timeline, for saving a part of it.
     pub(super) capture: Capture,
     /// The timeline's epoch the kept responses belong to: after a restart
@@ -34,7 +37,7 @@ pub struct Document {
     /// The packet markers and the exchanges of the PD packets, built when
     /// first asked for after the packets changed: a burst of PD data builds
     /// them once, not once a batch.
-    tracks: RefCell<Option<std::sync::Arc<Tracks>>>,
+    tracks: RefCell<Option<Arc<Tracks>>>,
     pub(super) levels: Levels,
     /// The lowest and highest value of every series.
     pub(super) extents: [[f32; 2]; N],
@@ -50,13 +53,14 @@ pub struct Document {
     pub(super) instance: u64,
     /// A recording stored on the meter: its samples are here and in the
     /// levels, without a timeline or responses behind them.
-    pub(super) stored: Option<OfflineRecordingView>,
+    pub(super) stored: Option<(Arc<OfflineLogView>, TableMetadata)>,
 }
 
 impl Document {
     pub fn new(timeline: Timeline, filter: EntryFilter) -> Self {
         let mut doc = Self {
-            timeline,
+            timeline: Arc::new(timeline),
+            file: None,
             capture: Capture::default(),
             capture_epoch: 0,
             filter,
@@ -79,14 +83,14 @@ impl Document {
     }
 
     /// A recording stored on the meter, on its own time axis from zero.
-    pub fn stored(view: &OfflineRecordingView) -> Self {
+    pub fn stored(view: OfflineLogView, meter: TableMetadata) -> Self {
         let mut doc = Self::new(Timeline::default(), EntryFilter::default());
-        doc.stored = Some(view.clone());
         for &sample in &view.samples {
             let frame = Frame::of_stored(sample.elapsed_seconds(), sample);
             note_extents(&mut doc.extents, &frame);
             doc.levels.push(frame);
         }
+        doc.stored = Some((Arc::new(view), meter));
         doc
     }
 
@@ -96,6 +100,7 @@ impl Document {
         let truncated = capture.truncated;
         let mut doc = Self::new(timeline, filter);
         doc.capture = capture;
+        doc.file = Some(bytes.into());
         // Here, off the UI thread, rather than on the first frame.
         doc.tracks();
         Ok((doc, truncated))
@@ -153,7 +158,11 @@ impl Document {
     }
 
     /// The responses between two times in seconds, as a capture of their own.
-    pub(super) fn part(&self, [from, to]: [f64; 2]) -> Capture {
+    pub(super) fn part(&self, [from, to]: [f64; 2]) -> Result<Capture, String> {
+        // Cut by the meter's own clock, which then reads some times twice.
+        if !self.capture.clock_restarts.is_empty() {
+            return Err("The meter lost power in this recording: a part of it saves as a table only".into());
+        }
         let t = &self.timeline;
         // The responses kept carry the meter's own times, of the current
         // epoch; a range reaching back before it starts where the epoch does.
@@ -168,11 +177,11 @@ impl Document {
             }
         };
         part.metadata.note = Some(format!("{from:.3}–{to:.3} s of the original"));
-        part
+        Ok(part)
     }
 
     pub fn timeline_mut(&mut self) -> &mut Timeline {
-        &mut self.timeline
+        Arc::make_mut(&mut self.timeline)
     }
 
     /// The time of the newest sample, in seconds.
@@ -192,7 +201,7 @@ impl Document {
 
     /// The samples between two times in seconds, by index.
     pub(super) fn samples_between(&self, [from, to]: [f64; 2]) -> Range<usize> {
-        let Some(view) = &self.stored else {
+        let Some((view, _)) = &self.stored else {
             let t = &self.timeline;
             return t.samples_in(&(t.time_ms_at(from)..=t.time_ms_at(to)));
         };
@@ -204,7 +213,7 @@ impl Document {
     /// What the samples at `range` sum up to.
     pub(super) fn stats(&self, range: Range<usize>) -> Option<Stats> {
         match &self.stored {
-            Some(view) => view.stats(range),
+            Some((view, _)) => view.stats(range),
             None => self.timeline.stats(range),
         }
     }
@@ -212,7 +221,7 @@ impl Document {
     /// Which samples `range` holds, however the timeline is trimmed.
     pub(super) fn range_key(&self, range: &Range<usize>) -> RangeKey {
         let (first, held) = match &self.stored {
-            Some(view) => (0, view.samples.len()),
+            Some((view, _)) => (0, view.samples.len()),
             None => (self.timeline.first_sample_number(), self.timeline.samples().len()),
         };
         (
@@ -289,11 +298,11 @@ impl Document {
     }
 
     /// The packet markers and the exchanges, as of the timeline now.
-    pub(super) fn tracks(&self) -> std::sync::Arc<Tracks> {
+    pub(super) fn tracks(&self) -> Arc<Tracks> {
         if let Some(tracks) = self.tracks.borrow().as_ref() {
             return tracks.clone();
         }
-        let tracks = std::sync::Arc::new(Tracks {
+        let tracks = Arc::new(Tracks {
             stairs: PacketStairs::new(&self.timeline, self.filter),
             links: PdLinks::new(&self.timeline, self.filter),
         });
@@ -316,8 +325,9 @@ impl Document {
     pub(super) fn clear(&mut self) {
         let filter = self.filter;
         let metadata = std::mem::take(&mut self.capture.metadata);
-        self.timeline.clear();
-        *self = Self::new(std::mem::take(&mut self.timeline), filter);
+        let timeline = Arc::make_mut(&mut self.timeline);
+        timeline.clear();
+        *self = Self::new(std::mem::take(timeline), filter);
         self.capture.metadata = metadata;
     }
 

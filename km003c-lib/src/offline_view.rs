@@ -1,6 +1,6 @@
 //! Offline recordings decoded for plotting and export.
 //!
-//! [`OfflineRecordingView`] places the samples of a downloaded [`OfflineLog`]
+//! [`OfflineLogView`] places the samples of a downloaded [`OfflineLog`]
 //! on a time axis in the same integer units as live [`MeasurementSample`]s,
 //! and derives the transferred charge and energy the device does not store.
 //!
@@ -57,15 +57,15 @@ impl OfflineViewSample {
     }
 }
 
-/// A downloaded offline recording and its decoded samples.
+/// A log downloaded from the meter and its decoded samples.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
-pub struct OfflineRecordingView {
+pub struct OfflineLogView {
     pub log: Arc<OfflineLog>,
     pub samples: Vec<OfflineViewSample>,
 }
 
-impl OfflineRecordingView {
+impl OfflineLogView {
     pub fn new(log: OfflineLog) -> Self {
         let log = Arc::new(log);
         let interval_us = log.metadata.interval.get::<microsecond>().round() as u64;
@@ -125,7 +125,7 @@ fn decode_sample(
 
 /// Three samples captured from a KM003C, for tests.
 #[cfg(test)]
-pub(crate) fn captured_test_view() -> OfflineRecordingView {
+pub(crate) fn captured_test_view() -> OfflineLogView {
     use crate::offline::LogMetadata;
     use uom::si::electric_charge::microampere_hour;
     use uom::si::energy::microwatt_hour;
@@ -142,7 +142,7 @@ pub(crate) fn captured_test_view() -> OfflineRecordingView {
     .collect::<Vec<_>>();
     let mut filename_raw = [0; 16];
     filename_raw[..5].copy_from_slice(b"A01.d");
-    OfflineRecordingView::new(
+    OfflineLogView::new(
         OfflineLog::from_bytes(
             LogMetadata {
                 filename_raw,

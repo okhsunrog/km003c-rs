@@ -37,8 +37,6 @@ export global Meter {
 export global FilesTab {
     in property <bool> recording;
     in-out property <int> recording-seconds;
-    // 0: .km003c capture, 1: Parquet, 2: CSV; for the next recording.
-    in-out property <int> recording-format-index;
     in property <string> recording-progress;
     in property <string> recording-status;
     // Counts the times recording-status was set, also to the same text.
@@ -55,7 +53,8 @@ export global FilesTab {
     callback capture-open(int);
     callback offline-load();
     callback offline-open(int);
-    callback offline-export(int);
+    // A capture by this name was recorded and kept: show it.
+    callback recorded(string);
 }
 
 // The app's own settings.

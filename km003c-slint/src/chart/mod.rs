@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::ops::Range;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{Capture, CaptureMetadata};
@@ -18,7 +19,7 @@ use km003c_lib::pd_tracks::{
 use km003c_lib::preferences::PlotScaleMode;
 use km003c_lib::summary::Stats;
 use km003c_lib::time_view::{TimeView, ZoomFocus};
-use km003c_lib::{MeasurementSample, Metric, OfflineRecordingView, PdLogEntry, SampleRate, Sop, Timeline};
+use km003c_lib::{MeasurementSample, Metric, OfflineLogView, PdLogEntry, SampleRate, Sop, TableMetadata, Timeline};
 use slint::{ComponentHandle, Model, ModelNotify, ModelRc, ModelTracker, SharedString, VecModel};
 use slint_realtime_plot::{PlotBuffer, PlotConfig, PlotRenderer, PlotView};
 
@@ -32,6 +33,7 @@ mod opening;
 mod packets;
 mod range;
 mod render;
+mod saving;
 mod sharing;
 mod view;
 
@@ -42,6 +44,7 @@ use levels::*;
 pub use opening::*;
 use packets::*;
 use range::*;
+pub use saving::{TABLE_FORMATS, set_saver};
 pub use sharing::*;
 pub use view::*;
 
@@ -78,7 +81,7 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
     let ui = app.global::<Chart>();
     ui.set_panel_open(false);
     ui.set_status(if truncated {
-        "Recovered through the last complete capture block".into()
+        "This recording was cut short: up to its last ten seconds may be missing".into()
     } else {
         "".into()
     });
@@ -90,8 +93,8 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
 }
 
 /// Show a recording stored on the meter.
-pub fn open_stored(app: &App, state: &Shared, name: &str, view: &OfflineRecordingView) {
-    open_capture(app, state, name, Document::stored(view), false);
+pub fn open_stored(app: &App, state: &Shared, name: &str, view: OfflineLogView, meter: TableMetadata) {
+    open_capture(app, state, name, Document::stored(view, meter), false);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -113,11 +116,6 @@ pub fn set_live_metadata(state: &Shared, metadata: CaptureMetadata) {
     if let Some(doc) = &state.borrow().live {
         doc.borrow_mut().set_metadata(metadata);
     }
-}
-
-/// Set how a selected part of the shown data is saved.
-pub fn set_saver(state: &Shared, save: impl Fn(&App, Capture) + 'static) {
-    state.borrow_mut().save = Some(Rc::new(save));
 }
 
 /// Add data to the meter's document: `feed` pushes it into the timeline.
@@ -318,16 +316,11 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
             s.focus = None;
         }
     });
-    action!(on_save_range, |s, app| {
-        if let (Some(range), Some(doc), Some(save)) = (s.selection, s.current(), s.save.clone()) {
-            if doc.borrow().stored.is_some() {
-                app.global::<Chart>()
-                    .set_status("A recording stored on the meter holds measurements only: export it from Files".into());
-            } else {
-                let part = doc.borrow().part(range);
-                save(&app, part);
-            }
-        }
+    action!(on_save_as, |s, app, selected| {
+        saving::ask(&app, &s, selected);
+    });
+    action!(on_save_confirm, |s, app| {
+        saving::confirm(&app, &s);
     });
     {
         let state = state.clone();
@@ -522,7 +515,7 @@ mod tests {
         let doc = fixture();
         let whole = doc.capture.adc_sample_count();
         let first_packet = doc.timeline.seconds(doc.timeline.pd_entries()[1].time_ms);
-        let part = doc.part([first_packet - 0.5, first_packet + 0.5]);
+        let part = doc.part([first_packet - 0.5, first_packet + 0.5]).unwrap();
         assert!(part.adc_sample_count() > 0 && part.adc_sample_count() < whole);
         assert!(!part.pd_packets.is_empty());
         assert!(
@@ -623,8 +616,9 @@ mod tests {
             reserved_0x28: [0; 4],
             checksum: 0,
         };
-        let view = OfflineRecordingView::new(OfflineLog::from_bytes(metadata, &bytes).unwrap());
-        let doc = Document::stored(&view);
+        let view = OfflineLogView::new(OfflineLog::from_bytes(metadata, &bytes).unwrap());
+        let counted = view.samples[2].charge_uah - view.samples[0].charge_uah;
+        let doc = Document::stored(view, TableMetadata::new("KM003C", "2.0.7", ""));
         assert_eq!(doc.full(), Some([0., 20.]));
         assert!(doc.rows.is_empty());
         // Its statistics come from the meter's own counters.
@@ -633,10 +627,7 @@ mod tests {
         assert_eq!(range, 0..3);
         assert!(doc.range_key(&range) != doc.range_key(&(0..2)));
         let stats = doc.stats(range).unwrap();
-        assert_eq!(
-            stats.charge_uah,
-            view.samples[2].charge_uah - view.samples[0].charge_uah
-        );
+        assert_eq!(stats.charge_uah, counted);
         let frames = &doc.levels.0[0].frames;
         assert_eq!(frames.len(), 3);
         assert!(frames[1].values[0] > 4. && frames[1].values[1] >= 0.);

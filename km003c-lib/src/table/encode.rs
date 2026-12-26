@@ -4,12 +4,13 @@
 //! Everything goes through [`std::io::Write`], so a table goes to a file or
 //! to memory alike. Parquet columns are compressed, with zstd or in the
 //! browser Snappy, and written in row groups of [`ROW_GROUP_ROWS`]; every
-//! column is optional, so a recording stored on the meter can leave the ones
+//! column is optional, so a log stored on the meter can leave the ones
 //! it lacks empty. CSV has a header line, an empty field for a missing value
 //! and no metadata.
 
 use std::collections::HashMap;
 use std::io::{self, BufWriter, Write};
+use std::ops::Range;
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -24,9 +25,11 @@ use parquet::file::reader::{FileReader, SerializedFileReader};
 use parquet::file::writer::SerializedFileWriter;
 use parquet::schema::parser::parse_message_type;
 
-use super::row::{COLUMN_COUNT, COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns, MeasurementRow};
-use super::{RECORDING_SCHEMA_VERSION, RecordingError, RecordingFormat, RecordingMetadata};
+use super::row::{COLUMNS, Cell, Column, ColumnKind, ColumnValues, MeasurementColumns, MeasurementRow};
+use super::{TABLE_SCHEMA_VERSION, TableError, TableFormat, TableMetadata};
 use crate::measurement::MeasurementSample;
+use crate::offline_view::{OfflineLogView, OfflineViewSample};
+use uom::si::time::microsecond;
 
 /// Rows per Parquet row group, and per step of a chunked export.
 pub(crate) const ROW_GROUP_ROWS: usize = 8_192;
@@ -39,23 +42,23 @@ pub const UNIX_TIME_COLUMN: &str = "unix_time_ms";
 /// about a third smaller than Snappy. zstd is C, so the browser build uses
 /// Snappy, pure Rust; every Parquet reader takes both.
 #[cfg(not(target_arch = "wasm32"))]
-fn compression() -> Result<Compression, RecordingError> {
+fn compression() -> Result<Compression, TableError> {
     Ok(Compression::ZSTD(ZstdLevel::try_new(3)?))
 }
 
 #[cfg(target_arch = "wasm32")]
 #[allow(clippy::unnecessary_wraps)]
-fn compression() -> Result<Compression, RecordingError> {
+fn compression() -> Result<Compression, TableError> {
     Ok(Compression::SNAPPY)
 }
 
-/// The measurement columns of the recording schema.
+/// The measurement columns of the measurement table.
 pub(crate) fn measurement_columns() -> Vec<Column> {
     COLUMNS.to_vec()
 }
 
 /// The schema's columns and the Unix time column after them.
-#[cfg_attr(all(target_arch = "wasm32", not(feature = "export")), allow(dead_code))]
+#[cfg_attr(not(feature = "export"), allow(dead_code))]
 pub(crate) fn columns_with_unix_time() -> Vec<Column> {
     let mut columns = measurement_columns();
     columns.push(Column {
@@ -65,55 +68,95 @@ pub(crate) fn columns_with_unix_time() -> Vec<Column> {
     columns
 }
 
+/// What a recording's start time stands for: the host's Unix time at an
+/// elapsed time, normally its first sample's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Start {
+    pub unix_ms: u64,
+    pub elapsed_us: u64,
+}
+
 /// Write measurements on their own timeline (times and totals are the
 /// accumulator's, not relative to the first sample) as a table, with the
-/// host's Unix time of each sample after the schema's columns when
-/// `started_unix_ms` is given. `metadata` goes into a Parquet footer.
-#[cfg_attr(all(target_arch = "wasm32", not(feature = "export")), allow(dead_code))]
+/// host's Unix time of each sample after the schema's columns when `start`
+/// is given. `metadata` goes into a Parquet footer. A row group at a time is
+/// held in memory.
+#[cfg_attr(not(feature = "export"), allow(dead_code))]
 pub(crate) fn write_measurements<W: Write + Send>(
     out: W,
-    format: RecordingFormat,
+    format: TableFormat,
     metadata: Vec<(String, String)>,
-    samples: &[MeasurementSample],
-    started_unix_ms: Option<u64>,
-) -> Result<W, RecordingError> {
-    let own = |sample: MeasurementSample| MeasurementRow::new(sample).cells();
-    let Some(started_unix_ms) = started_unix_ms else {
-        let mut table = TableWriter::new(out, format, measurement_columns(), metadata)?;
-        for chunk in samples.chunks(ROW_GROUP_ROWS) {
-            let rows: Vec<_> = chunk.iter().map(|&sample| own(sample)).collect();
-            table.write(&rows)?;
-        }
-        return table.finish();
+    samples: impl Iterator<Item = MeasurementSample>,
+    start: Option<Start>,
+) -> Result<W, TableError> {
+    let columns = if start.is_some() {
+        columns_with_unix_time()
+    } else {
+        measurement_columns()
     };
-    let first_us = samples.first().map_or(0, |sample| sample.elapsed_us);
-    let mut table = TableWriter::new(out, format, columns_with_unix_time(), metadata)?;
-    for chunk in samples.chunks(ROW_GROUP_ROWS) {
-        let rows: Vec<[Option<Cell<'_>>; COLUMN_COUNT + 1]> = chunk
-            .iter()
-            .map(|&sample| {
-                let cells = own(sample);
-                let unix_ms = started_unix_ms + (sample.elapsed_us.saturating_sub(first_us) + 500) / 1_000;
-                std::array::from_fn(|index| cells.get(index).copied().unwrap_or(Some(Cell::U64(unix_ms))))
-            })
-            .collect();
+    let width = columns.len();
+    let mut table = TableWriter::new(out, format, columns, metadata)?;
+    let mut samples = samples.peekable();
+    let mut rows: Vec<Vec<Option<Cell<'_>>>> = Vec::with_capacity(ROW_GROUP_ROWS);
+    while samples.peek().is_some() {
+        rows.clear();
+        rows.extend(samples.by_ref().take(ROW_GROUP_ROWS).map(|sample| {
+            let mut row = Vec::with_capacity(width);
+            row.extend(MeasurementRow::new(sample).cells());
+            if let Some(start) = start {
+                let since_us = sample.elapsed_us.saturating_sub(start.elapsed_us);
+                row.push(Some(Cell::U64(start.unix_ms.saturating_add((since_us + 500) / 1_000))));
+            }
+            row
+        }));
         table.write(&rows)?;
     }
     table.finish()
 }
 
-/// Parquet key-value metadata shared by every recording and export.
-#[cfg_attr(all(target_arch = "wasm32", not(feature = "browser")), allow(dead_code))]
+/// Write the samples at `range` of a log stored on the meter. The
+/// columns the meter does not store are left empty.
+pub fn write_stored<W: Write + Send>(
+    out: W,
+    format: TableFormat,
+    metadata: &TableMetadata,
+    view: &OfflineLogView,
+    range: Range<usize>,
+) -> Result<(W, usize), TableError> {
+    let samples = view.samples.get(range).unwrap_or_default();
+    if samples.is_empty() {
+        return Err(TableError::NoRows);
+    }
+    let log = &view.log.metadata;
+    let mut entries = parquet_metadata(metadata, "offline", "device");
+    entries.extend(
+        [
+            ("km003c.offline.filename", log.filename_lossy().into_owned()),
+            (
+                "km003c.offline.interval_us",
+                log.interval.get::<microsecond>().round().to_string(),
+            ),
+            ("km003c.offline.max_samples", log.max_samples.to_string()),
+            ("km003c.offline.finished", log.is_finished().to_string()),
+        ]
+        .map(|(key, value)| (key.to_string(), value)),
+    );
+    let mut table = TableWriter::new(out, format, measurement_columns(), entries)?;
+    for chunk in samples.chunks(ROW_GROUP_ROWS) {
+        let rows: Vec<_> = chunk.iter().map(OfflineViewSample::cells).collect();
+        table.write(&rows)?;
+    }
+    Ok((table.finish()?, samples.len()))
+}
+
+/// Parquet key-value metadata shared by every table.
 pub(crate) fn parquet_metadata(
-    metadata: &RecordingMetadata,
+    metadata: &TableMetadata,
     source: &str,
     accumulator_source: &str,
 ) -> Vec<(String, String)> {
     vec![
-        (
-            "km003c.schema_version".to_string(),
-            RECORDING_SCHEMA_VERSION.to_string(),
-        ),
+        ("km003c.schema_version".to_string(), TABLE_SCHEMA_VERSION.to_string()),
         ("km003c.source".to_string(), source.to_string()),
         ("km003c.accumulator_source".to_string(), accumulator_source.to_string()),
         ("km003c.model".to_string(), metadata.model.clone()),
@@ -137,18 +180,18 @@ impl<W: Write + Send> TableWriter<W> {
     /// A table of `columns`; `metadata` goes into a Parquet file's footer.
     pub(crate) fn new(
         out: W,
-        format: RecordingFormat,
+        format: TableFormat,
         columns: Vec<Column>,
         metadata: Vec<(String, String)>,
-    ) -> Result<Self, RecordingError> {
+    ) -> Result<Self, TableError> {
         let inner = match format {
-            RecordingFormat::Csv => {
+            TableFormat::Csv => {
                 let mut out = BufWriter::new(out);
                 let names: Vec<_> = columns.iter().map(|column| column.name).collect();
                 writeln!(out, "{}", names.join(","))?;
                 Inner::Csv(out)
             }
-            RecordingFormat::Parquet => {
+            TableFormat::Parquet => {
                 let schema = parse_message_type(&parquet_schema(&columns))?;
                 let properties = WriterProperties::builder()
                     .set_compression(compression()?)
@@ -174,7 +217,7 @@ impl<W: Write + Send> TableWriter<W> {
 
     /// Write rows, each with a cell per column, `None` where a value is
     /// missing. A Parquet file gets a row group per [`ROW_GROUP_ROWS`].
-    pub(crate) fn write<'c, R: AsRef<[Option<Cell<'c>>]>>(&mut self, rows: &[R]) -> Result<(), RecordingError> {
+    pub(crate) fn write<'c, R: AsRef<[Option<Cell<'c>>]>>(&mut self, rows: &[R]) -> Result<(), TableError> {
         for chunk in rows.chunks(ROW_GROUP_ROWS) {
             match &mut self.inner {
                 Inner::Csv(out) => write_csv(out, chunk)?,
@@ -186,7 +229,7 @@ impl<W: Write + Send> TableWriter<W> {
 
     /// Finish the table and hand back where it went. Errors of the last
     /// write surface here rather than being lost on drop.
-    pub(crate) fn finish(self) -> Result<W, RecordingError> {
+    pub(crate) fn finish(self) -> Result<W, TableError> {
         match self.inner {
             Inner::Csv(out) => out.into_inner().map_err(|error| error.into_error().into()),
             Inner::Parquet(writer) => Ok(writer.into_inner()?),
@@ -244,7 +287,7 @@ fn write_row_group<'c, W: Write + Send, R: AsRef<[Option<Cell<'c>>]>>(
     writer: &mut SerializedFileWriter<W>,
     columns: &[Column],
     rows: &[R],
-) -> Result<(), RecordingError> {
+) -> Result<(), TableError> {
     let mut group = writer.next_row_group()?;
     for (index, spec) in columns.iter().enumerate() {
         let mut column = group
@@ -287,10 +330,10 @@ fn cell_value<'c, R: AsRef<[Option<Cell<'c>>]>>(row: &R, index: usize) -> Option
     row.as_ref().get(index).copied().flatten()
 }
 
-/// What a recording file holds.
+/// What a measurement table's file holds.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct RecordingFile {
+pub struct TableFile {
     pub columns: MeasurementColumns,
     /// The host's Unix time of each sample, in files exported with it.
     pub unix_time_ms: Option<Vec<u64>>,
@@ -298,19 +341,19 @@ pub struct RecordingFile {
     pub metadata: Vec<(String, String)>,
 }
 
-/// Read a recording written by this crate, or by polars before it, from
+/// Read a measurement table written by this crate, or by polars before it, from
 /// its bytes.
-pub fn read_recording_bytes(bytes: Bytes, format: RecordingFormat) -> Result<RecordingFile, RecordingError> {
+pub fn read_table_bytes(bytes: Bytes, format: TableFormat) -> Result<TableFile, TableError> {
     match format {
-        RecordingFormat::Parquet => read_parquet(bytes),
-        RecordingFormat::Csv => {
+        TableFormat::Parquet => read_parquet(bytes),
+        TableFormat::Csv => {
             read_csv(std::str::from_utf8(&bytes).map_err(|error| invalid(format!("the CSV is not UTF-8: {error}")))?)
         }
     }
 }
 
-fn invalid(reason: impl Into<String>) -> RecordingError {
-    RecordingError::InvalidRecording(reason.into())
+fn invalid(reason: impl Into<String>) -> TableError {
+    TableError::Invalid(reason.into())
 }
 
 /// An empty column to read the one called `name` into; `None` for a column
@@ -339,7 +382,7 @@ fn assemble(
     mut collected: HashMap<String, Collected>,
     rows: usize,
     metadata: Vec<(String, String)>,
-) -> Result<RecordingFile, RecordingError> {
+) -> Result<TableFile, TableError> {
     let mut whole = HashMap::new();
     for (name, column) in collected.drain() {
         if column.nulls == rows {
@@ -359,14 +402,14 @@ fn assemble(
         None => None,
     };
     let columns = MeasurementColumns::from_named(|name| whole.remove(name)).map_err(invalid)?;
-    Ok(RecordingFile {
+    Ok(TableFile {
         columns,
         unix_time_ms,
         metadata,
     })
 }
 
-fn read_parquet(bytes: Bytes) -> Result<RecordingFile, RecordingError> {
+fn read_parquet(bytes: Bytes) -> Result<TableFile, TableError> {
     let reader = SerializedFileReader::new(bytes)?;
     let file = reader.metadata().file_metadata();
     let rows = usize::try_from(file.num_rows()).map_err(|_| invalid("negative row count"))?;
@@ -424,7 +467,7 @@ fn read_values<T: DataType, V>(
     rows: usize,
     out: &mut Vec<V>,
     convert: impl Fn(T::T) -> V,
-) -> Result<usize, RecordingError> {
+) -> Result<usize, TableError> {
     let mut levels = Vec::with_capacity(rows);
     let mut values = Vec::with_capacity(rows);
     let mut read = 0;
@@ -439,7 +482,7 @@ fn read_values<T: DataType, V>(
     Ok(levels.iter().filter(|&&level| level == 0).count())
 }
 
-fn read_csv(text: &str) -> Result<RecordingFile, RecordingError> {
+fn read_csv(text: &str) -> Result<TableFile, TableError> {
     let mut lines = text.lines();
     let header = lines.next().ok_or_else(|| invalid("the CSV is empty"))?;
     let columns: Vec<&str> = header.split(',').collect();
@@ -483,7 +526,7 @@ mod tests {
     use super::super::row::{COLUMN_COUNT, Cells, MeasurementRow};
     use super::*;
 
-    fn encode(format: RecordingFormat, rows: &[Cells]) -> Bytes {
+    fn encode(format: TableFormat, rows: &[Cells]) -> Bytes {
         let mut writer = TableWriter::new(
             Vec::new(),
             format,
@@ -517,8 +560,8 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     fn both_formats_read_back_what_was_written() {
-        for format in RecordingFormat::ALL {
-            let file = read_recording_bytes(encode(format, &rows(ROW_GROUP_ROWS as u64 + 1)), format).unwrap();
+        for format in TableFormat::ALL {
+            let file = read_table_bytes(encode(format, &rows(ROW_GROUP_ROWS as u64 + 1)), format).unwrap();
             let columns = &file.columns;
             assert_eq!(columns.len(), ROW_GROUP_ROWS + 1, "{format:?}");
             assert_eq!(columns.elapsed_us[2], 2_000);
@@ -527,7 +570,7 @@ mod tests {
             assert_eq!(columns.device_time_ms.as_ref().unwrap()[0], u32::MAX);
             assert_eq!(columns.interpolated.as_ref().unwrap()[..2], [false, true]);
             assert_eq!(file.unix_time_ms, None);
-            let metadata = if format == RecordingFormat::Parquet {
+            let metadata = if format == TableFormat::Parquet {
                 vec![("k".to_string(), "v".to_string())]
             } else {
                 Vec::new()
@@ -540,7 +583,7 @@ mod tests {
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
     fn parquet_is_compressed_in_row_groups() {
-        let bytes = encode(RecordingFormat::Parquet, &rows(ROW_GROUP_ROWS as u64 + 1));
+        let bytes = encode(TableFormat::Parquet, &rows(ROW_GROUP_ROWS as u64 + 1));
         let reader = SerializedFileReader::new(bytes).unwrap();
         assert_eq!(reader.num_row_groups(), 2);
         let column = reader.metadata().row_group(0).column(0).compression();
@@ -554,18 +597,40 @@ mod tests {
     // Under wasm too, with the browser's codec.
     #[cfg_attr(not(target_arch = "wasm32"), test)]
     #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
-    fn columns_an_offline_recording_lacks_read_as_none() {
+    fn a_meters_log_reads_back_without_the_columns_it_lacks() {
         let view = crate::offline_view::captured_test_view();
-        let rows: Vec<_> = view
-            .samples
-            .iter()
-            .map(crate::offline_view::OfflineViewSample::cells)
-            .collect();
-        for format in RecordingFormat::ALL {
-            let file = read_recording_bytes(encode(format, &rows), format).unwrap();
+        let metadata = TableMetadata::new("KM003C", "1.9.9", "");
+        for format in TableFormat::ALL {
+            let (bytes, rows) = write_stored(Vec::new(), format, &metadata, &view, 0..3).unwrap();
+            assert_eq!(rows, 3);
+            let file = read_table_bytes(bytes.into(), format).unwrap();
             assert_eq!(file.columns, MeasurementColumns::from_offline(&view), "{format:?}");
             assert_eq!(file.columns.cc1_uv, None);
             assert_eq!(file.columns.vbus_uv[0], 4_999_553);
+        }
+        let last = write_stored(Vec::new(), TableFormat::Csv, &metadata, &view, 2..3).unwrap();
+        assert_eq!(last.1, 1);
+        let none = write_stored(Vec::new(), TableFormat::Csv, &metadata, &view, 3..3);
+        assert!(matches!(none, Err(TableError::NoRows)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_unix_time_column_follows_the_schema() {
+        use crate::table::row::test_sample;
+        let samples = [1_000_000, 1_020_000, 3_500_400].map(|us| test_sample(us, 0, 0));
+        let start = Start {
+            unix_ms: 1_796_837_130_474,
+            elapsed_us: 1_000_000,
+        };
+        for format in TableFormat::ALL {
+            let bytes = write_measurements(Vec::new(), format, Vec::new(), samples.into_iter(), Some(start)).unwrap();
+            let file = read_table_bytes(bytes.into(), format).unwrap();
+            assert_eq!(file.columns.elapsed_us, [1_000_000, 1_020_000, 3_500_400]);
+            assert_eq!(
+                file.unix_time_ms.unwrap(),
+                [1_796_837_130_474, 1_796_837_130_494, 1_796_837_132_974]
+            );
         }
     }
 
@@ -573,8 +638,8 @@ mod tests {
     fn a_column_with_some_cells_empty_is_refused() {
         let mut rows = rows(2);
         rows[1][2] = None;
-        for format in RecordingFormat::ALL {
-            assert!(read_recording_bytes(encode(format, &rows), format).is_err());
+        for format in TableFormat::ALL {
+            assert!(read_table_bytes(encode(format, &rows), format).is_err());
         }
     }
 

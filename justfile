@@ -92,7 +92,7 @@ web-check:
 
 # Requires matching wasm-bindgen-test-runner and a Chrome/Firefox WebDriver.
 web-test:
-    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test -p km003c-lib --target wasm32-unknown-unknown --features browser --test browser_export --locked
+    CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner cargo test -p km003c-lib --target wasm32-unknown-unknown --test browser --locked
 
 # Start a throwaway Postgres 17 container for the km003c-share tests, on
 # 127.0.0.1:54329; `just share-db-stop` removes it.

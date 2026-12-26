@@ -3,7 +3,7 @@
 //! contracts of a capture in turn with the same for each ([`contracts`]).
 //!
 //! [`Timeline::stats`](crate::Timeline::stats) and
-//! [`OfflineRecordingView::stats`](crate::OfflineRecordingView::stats) sum
+//! [`OfflineLogView::stats`](crate::OfflineLogView::stats) sum
 //! up a range of their samples.
 
 #[cfg(all(feature = "usbpd", feature = "capture"))]

@@ -1,4 +1,4 @@
-//! Reading `.km003c` captures: `km003c inspect` and `km003c export`.
+//! Reading `.km003c` recordings: `km003c inspect` and `km003c export`.
 
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -6,14 +6,11 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, ValueEnum};
 use km003c_lib::capture::Capture;
-use km003c_lib::export::{Bundle, CaptureExport, pd_table_path};
+use km003c_lib::export::{Table, TableOptions, write_samples, write_table};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
-use km003c_lib::recording::{
-    RecordingFormat, RecordingMetadata, write_atomically, write_measurement_recording,
-    write_measurement_recording_with_unix_time,
-};
 use km003c_lib::summary::{Contract, ContractEnd, Spread, Stats, contracts};
+use km003c_lib::table::{Start, TableError, TableFormat, write_atomically};
 use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
 
@@ -23,9 +20,28 @@ use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::summary::{contract_json, stats_json};
 use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
 
+/// Which part of a recording, the same for every command that reads one.
+#[derive(Debug, Args)]
+pub struct IntervalArgs {
+    /// How times are shown and given: as seconds since the recording
+    /// started, on the meter's clock, or as the host's wall-clock time when
+    /// it was recorded.
+    #[arg(long, value_enum, default_value = "elapsed")]
+    pub time: TimeBase,
+    /// Only what happened from TIME on. TIME is seconds since the recording
+    /// started (90, or on the meter's clock with --time meter), a time of
+    /// day (20:25:30.5) or a date and time (2026-12-09 20:25:30, or ISO 8601
+    /// with Z or an offset), local unless --time utc.
+    #[arg(long, value_name = "TIME")]
+    pub from: Option<TimeSpec>,
+    /// Only what happened up to TIME, given as for --from.
+    #[arg(long, value_name = "TIME")]
+    pub to: Option<TimeSpec>,
+}
+
 #[derive(Debug, Args)]
 pub struct InfoArgs {
-    /// The capture to read.
+    /// The recording to read, a .km003c file.
     pub file: PathBuf,
     /// Print every PD message, decoded, with what it answers.
     #[arg(long)]
@@ -36,26 +52,13 @@ pub struct InfoArgs {
     /// --from and --to everything.
     #[arg(long, conflicts_with = "pd")]
     pub json: bool,
-    /// How to show times: on the meter's clock, as seconds since the
-    /// recording started (`watch` and `export` count from there), or as the
-    /// host's wall-clock time when it was recorded.
-    #[arg(long, value_enum, default_value = "meter")]
-    pub time: TimeBase,
+    #[command(flatten)]
+    pub interval: IntervalArgs,
     /// Only PD messages of these types, as the USB PD specification names
     /// them (Request, Source_Capabilities,Request, PS_RDY, GoodCRC…), or
     /// events: connect, disconnect, hard_reset… Implies --pd.
     #[arg(long = "type", value_name = "TYPE", value_delimiter = ',', value_parser = parse_type)]
     pub types: Vec<String>,
-    /// Only what happened from TIME on: the measurements, the contracts,
-    /// cut to the interval, the windows of --every and the PD messages.
-    /// TIME is seconds in the --time base (since the start for local and
-    /// utc), a time of day (20:25:30.5) or a date and time (2026-12-09
-    /// 20:25:30, or ISO 8601 with Z or an offset), local unless --time utc.
-    #[arg(long, value_name = "TIME")]
-    pub from: Option<TimeSpec>,
-    /// Only what happened up to TIME, given as for --from.
-    #[arg(long, value_name = "TIME")]
-    pub to: Option<TimeSpec>,
     /// Add a table of VBUS, current and power (mean over time, minimum and
     /// maximum), charge and energy for each window of this length: 500ms,
     /// 1s, 5m, 1h. Windows start at --from, or at the first sample.
@@ -77,12 +80,10 @@ impl InfoArgs {
 
 #[derive(Debug, Args)]
 pub struct ExportArgs {
-    /// The capture to read.
+    /// The recording to read, a .km003c file.
     pub file: PathBuf,
-    /// Output file; its extension picks what goes in: .parquet or .csv the
-    /// measurements, with the PD messages in a table beside them
-    /// (NAME.pd.parquet); .txt the PD messages as text; .json as JSON; .zip
-    /// everything in one bundle. An existing file is kept unless --force.
+    /// The table to write; .csv and .parquet tell the format. An existing
+    /// file is kept unless --force.
     #[arg(short, long)]
     pub output: PathBuf,
     /// Replace the output file if it exists. The new file is written beside
@@ -92,58 +93,39 @@ pub struct ExportArgs {
     /// Output format; inferred from --output.
     #[arg(short, long, value_enum)]
     pub format: Option<ExportFormat>,
-    /// Write the measurement table only, without the PD table beside it.
+    /// The PD messages, a row each, instead of the measurements.
     #[arg(long)]
-    pub no_pd: bool,
-    /// Keep GoodCRC acknowledgements in the PD text; tables and JSON always
-    /// have them.
-    #[arg(long)]
-    pub good_crc: bool,
-    /// Add a `unix_time_ms` column after the 22 of the recording schema:
-    /// the host's wall-clock time of each sample, in Unix milliseconds, from
-    /// the capture's start time. A bundle's measurements always have it.
-    #[arg(long)]
-    pub unix_time: bool,
+    pub pd: bool,
+    /// The markers, a row each, instead of the measurements.
+    #[arg(long, conflicts_with = "pd")]
+    pub markers: bool,
+    #[command(flatten)]
+    pub interval: IntervalArgs,
     /// One row per window of this length (500ms, 1s, 5m) instead of one
-    /// per sample: VBUS, IBUS, power and the CC and D± lines are their
-    /// means over time in the window, the cumulative columns their values
-    /// at its end, the gap columns sums over it; windows without samples
-    /// are left out.
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration)]
-    pub resample: Option<std::time::Duration>,
-    /// Also write the capture's markers to this CSV file: elapsed_us,
-    /// device_time_ms, unix_time_ms, kind and text, one row each.
-    #[arg(long, value_name = "FILE")]
-    pub markers: Option<PathBuf>,
+    /// per measurement, as `inspect --every` sums them up: VBUS, IBUS,
+    /// power and the CC and D± lines are their means over time in the
+    /// window, the cumulative columns their values at its end, the gap
+    /// columns sums over it; windows without samples are left out.
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with_all = ["pd", "markers"])]
+    pub every: Option<std::time::Duration>,
+    /// Add a `unix_time_ms` column to the measurements: the host's
+    /// wall-clock time of each, in Unix milliseconds, from the recording's
+    /// start time.
+    #[arg(long, conflicts_with_all = ["pd", "markers"])]
+    pub unix_time: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum ExportFormat {
     Parquet,
     Csv,
-    /// The PD messages as text.
-    Txt,
-    /// The PD messages as JSON.
-    Json,
-    /// Everything in one zip.
-    Zip,
 }
 
-impl ExportFormat {
-    fn from_path(path: &Path) -> Option<Self> {
-        let extension = path.extension()?.to_str()?.to_ascii_lowercase();
-        Self::value_variants().iter().copied().find(|format| {
-            format
-                .to_possible_value()
-                .is_some_and(|value| value.get_name() == extension)
-        })
-    }
-
-    const fn table(self) -> Option<RecordingFormat> {
-        match self {
-            Self::Parquet => Some(RecordingFormat::Parquet),
-            Self::Csv => Some(RecordingFormat::Csv),
-            Self::Txt | Self::Json | Self::Zip => None,
+impl From<ExportFormat> for TableFormat {
+    fn from(format: ExportFormat) -> Self {
+        match format {
+            ExportFormat::Parquet => Self::Parquet,
+            ExportFormat::Csv => Self::Csv,
         }
     }
 }
@@ -156,8 +138,8 @@ fn read(path: &Path) -> Result<Capture> {
 pub fn inspect(args: &InfoArgs) -> Result {
     let capture = read(&args.file)?;
     let timeline = Timeline::from_capture(&capture)?;
-    let clock = Clock::of(args.time, capture.metadata.started_unix_ms, &timeline);
-    let window = Window::new(args, &clock, &timeline)?;
+    let clock = Clock::of(args.interval.time, capture.metadata.started_unix_ms, &timeline);
+    let window = Window::new(&args.interval, &args.types, &clock, &timeline)?;
     let samples = window.samples(&timeline);
     let contracts: Vec<_> = contracts(&capture, &timeline)?
         .into_iter()
@@ -199,7 +181,7 @@ pub fn inspect(args: &InfoArgs) -> Result {
     println!(
         "Started:      Unix time {:.3} s ({})",
         metadata.started_unix_ms as f64 / 1000.0,
-        if args.time == TimeBase::Utc {
+        if args.interval.time == TimeBase::Utc {
             wall_clock(TimeBase::Utc, started)
         } else {
             local_date_time(started)
@@ -372,16 +354,16 @@ struct Window {
 }
 
 impl Window {
-    fn new(args: &InfoArgs, clock: &Clock, timeline: &Timeline) -> Result<Self> {
+    fn new(args: &IntervalArgs, types: &[String], clock: &Clock, timeline: &Timeline) -> Result<Self> {
         let place = |spec: Option<TimeSpec>, flag: &str| -> Result<Option<i64>> {
             spec.map(|spec| {
                 spec.resolve(clock, timeline)
-                    .ok_or_else(|| format!("cannot place {flag} on this capture's time axis").into())
+                    .ok_or_else(|| format!("cannot place {flag} in this recording's time").into())
             })
             .transpose()
         };
         Ok(Self {
-            types: args.types.clone(),
+            types: types.to_vec(),
             from_ms: place(args.from, "--from")?,
             to_ms: place(args.to, "--to")?,
         })
@@ -398,6 +380,20 @@ impl Window {
             samples.partition_point(|sample| (sample.time_ms as i64) < to)
         });
         start..end.max(start)
+    }
+
+    /// The interval for a table of `export`, with the same rows as
+    /// [`Self::samples`] and [`Self::contains`] select.
+    fn range(&self, table: Table) -> Option<std::ops::RangeInclusive<u64>> {
+        if self.from_ms.is_none() && self.to_ms.is_none() {
+            return None;
+        }
+        let from = self.from_ms.unwrap_or(0).max(0) as u64;
+        // Measurements end before `--to`, so that intervals add up.
+        let to = self.to_ms.map_or(u64::MAX, |to| {
+            to.saturating_sub(i64::from(table == Table::Measurements)).max(0) as u64
+        });
+        Some(from..=to)
     }
 
     fn keeps(&self, timed: &Timed<PdLogEntry>) -> bool {
@@ -457,18 +453,13 @@ fn windows(
     slices
 }
 
-/// A capture's measurements as one row per window of `every` that has
-/// samples, in the recording schema: means over time, the cumulative
-/// columns at the window's end (its last interval closed by the next
-/// window's first sample) and the gap columns summed over the window.
-fn resampled(timeline: &Timeline, every: std::time::Duration) -> Vec<MeasurementSample> {
+/// The measurements in `window` as one row per `every` that has samples:
+/// means over time, the cumulative columns at the window's end (its last
+/// interval closed by the next window's first sample) and the gap columns
+/// summed over the window.
+fn resampled(timeline: &Timeline, window: &Window, every: std::time::Duration) -> Vec<MeasurementSample> {
     let samples = timeline.samples();
-    let all = Window {
-        types: Vec::new(),
-        from_ms: None,
-        to_ms: None,
-    };
-    let rows = windows(timeline, 0..samples.len(), &all, every);
+    let rows = windows(timeline, window.samples(timeline), window, every);
     rows.iter()
         .filter_map(|slice| Some((slice, slice.stats.as_ref()?)))
         .enumerate()
@@ -650,98 +641,68 @@ fn print_pd(args: &InfoArgs, timeline: &Timeline, clock: &Clock, window: &Window
 }
 
 pub fn export(args: &ExportArgs) -> Result {
-    let format = match (args.format, ExportFormat::from_path(&args.output)) {
+    let format = match (args.format.map(TableFormat::from), TableFormat::from_path(&args.output)) {
         // CSV in a file named .parquet would mislead whatever opens it.
         (Some(explicit), Some(extension)) if explicit != extension => {
             return Err("--format does not match the output filename extension".into());
         }
         (Some(format), _) | (None, Some(format)) => format,
         (None, None) => {
-            return Err(
-                "cannot tell the format from --output; use .parquet, .csv, .txt, .json or .zip, or --format".into(),
-            );
+            return Err("cannot tell the format from --output; use .csv or .parquet, or --format".into());
         }
     };
-    let table = format.table();
-    if table.is_none() && args.no_pd {
-        return Err("--no-pd applies to measurement tables, .parquet and .csv".into());
-    }
-    if !matches!(format, ExportFormat::Parquet | ExportFormat::Csv | ExportFormat::Zip)
-        && (args.unix_time || args.resample.is_some())
-    {
-        return Err("--unix-time and --resample apply to measurements: .parquet, .csv or .zip".into());
-    }
+    let (table, rows_are) = match (args.pd, args.markers) {
+        (true, _) => (Table::Pd, "PD messages"),
+        (_, true) => (Table::Markers, "markers"),
+        _ => (Table::Measurements, "measurements"),
+    };
+    writable(&args.output, &args.file, args.force)?;
     let capture = read(&args.file)?;
-    let export = CaptureExport::new(&capture)?;
-    let pd_table = (table.is_some() && !args.no_pd && export.has_pd()).then(|| pd_table_path(&args.output));
-    // Every output is checked before any is written.
-    let outputs: Vec<&PathBuf> = std::iter::once(&args.output)
-        .chain(pd_table.as_ref())
-        .chain(args.markers.as_ref())
-        .collect();
-    for (index, path) in outputs.iter().enumerate() {
-        if outputs[..index].iter().any(|other| same_target(other, path)) {
-            return Err(format!("two outputs would go to {}", path.display()).into());
+    let timeline = Timeline::from_capture(&capture)?;
+    let metadata = &capture.metadata;
+    let clock = Clock::of(args.interval.time, metadata.started_unix_ms, &timeline);
+    let window = Window::new(&args.interval, &[], &clock, &timeline)?;
+    let mut count = 0;
+    let written = write_atomically(&args.output, |partial| {
+        let file = std::fs::File::create(partial)?;
+        count = if let Some(every) = args.every {
+            let rows = resampled(&timeline, &window, every);
+            let start = timeline
+                .samples()
+                .front()
+                .filter(|_| args.unix_time)
+                .map(|first| Start {
+                    unix_ms: metadata.started_unix_ms,
+                    elapsed_us: first.value.elapsed_us,
+                });
+            let source = format!("capture, mean per {} ms", every.as_millis());
+            write_samples(file, format, metadata, &source, rows.into_iter(), start)?.1
+        } else {
+            let options = TableOptions {
+                range: window.range(table),
+                unix_time: args.unix_time,
+                ..TableOptions::new(table, format)
+            };
+            write_table(file, &timeline, metadata, &options)?.1
+        };
+        Ok(())
+    });
+    match written {
+        Err(TableError::NoRows) if window.range(table).is_some() => {
+            return Err(format!("no {rows_are} between --from and --to").into());
         }
-        writable(path, &args.file, args.force)?;
+        Err(TableError::NoRows) => return Err(format!("the recording has no {rows_are}").into()),
+        written => written?,
     }
-
-    let mut stdout = std::io::stdout().lock();
-    match format {
-        ExportFormat::Parquet | ExportFormat::Csv => {
-            let format = table.expect("a table format");
-            let rows = export_measurements(&args.file, &args.output, format, args.unix_time, args.resample)?;
-            writeln!(stdout, "Wrote {rows} measurements to {}", args.output.display())?;
-            if let Some(path) = &pd_table {
-                write_atomically(path, |partial| {
-                    export.write_pd_table(std::fs::File::create(partial)?, format)?;
-                    Ok(())
-                })?;
-                writeln!(
-                    stdout,
-                    "Wrote {} PD entries to {}",
-                    export.timeline().pd_entries().len(),
-                    path.display()
-                )?;
-            }
-        }
-        ExportFormat::Txt => {
-            let text = export.pd_text(args.good_crc);
-            save(&args.output, text.as_bytes())?;
-            writeln!(stdout, "Wrote the PD messages to {}", args.output.display())?;
-        }
-        ExportFormat::Json => {
-            let mut document = serde_json::to_vec_pretty(&export.pd_json())?;
-            document.push(b'\n');
-            save(&args.output, &document)?;
-            writeln!(stdout, "Wrote the PD messages to {}", args.output.display())?;
-        }
-        ExportFormat::Zip => {
-            let (samples, source) = measurements(&capture, args.resample)?;
-            let bytes = std::fs::read(&args.file)?;
-            write_atomically(&args.output, |partial| {
-                export.write_bundle(
-                    std::fs::File::create(partial)?,
-                    Bundle {
-                        capture_file: Some(&bytes),
-                        samples: &samples,
-                        source: &source,
-                        tables: RecordingFormat::Csv,
-                    },
-                )?;
-                Ok(())
-            })?;
-            writeln!(stdout, "Wrote everything to {}", args.output.display())?;
-        }
-    }
-    if let Some(path) = &args.markers {
-        let count = write_markers(path, export.timeline())?;
-        writeln!(stdout, "Wrote {count} markers to {}", path.display())?;
-    }
+    writeln!(
+        std::io::stdout(),
+        "Wrote {count} {rows_are} to {}",
+        args.output.display()
+    )?;
     Ok(())
 }
 
-/// Refuse to write over `path` unless `force`, and never over the capture.
+/// Refuse to write over `path` unless `force`, and never over the recording.
 fn writable(path: &Path, capture: &Path, force: bool) -> Result {
     if !path.exists() {
         return Ok(());
@@ -749,94 +710,10 @@ fn writable(path: &Path, capture: &Path, force: bool) -> Result {
     if !force {
         return Err(format!("{} exists; not overwriting it (--force replaces it)", path.display()).into());
     }
-    if same_file(path, capture) {
-        return Err(format!("{} is the capture being exported", path.display()).into());
+    if matches!((path.canonicalize(), capture.canonicalize()), (Ok(a), Ok(b)) if a == b) {
+        return Err(format!("{} is the recording itself", path.display()).into());
     }
     Ok(())
-}
-
-/// Write `bytes` to `path` through a temporary file beside it.
-fn save(path: &Path, bytes: &[u8]) -> Result {
-    write_atomically(path, |partial| Ok(std::fs::write(partial, bytes)?))?;
-    Ok(())
-}
-
-/// The measurements to export: every sample, or one per window.
-fn measurements(capture: &Capture, resample: Option<std::time::Duration>) -> Result<(Vec<MeasurementSample>, String)> {
-    Ok(match resample {
-        None => (capture.measurements(), "capture".to_owned()),
-        Some(every) => (
-            resampled(&Timeline::from_capture(capture)?, every),
-            format!("capture, mean per {} ms", every.as_millis()),
-        ),
-    })
-}
-
-/// Write the PD table of the capture at `path` beside the measurement table
-/// `output`, if the capture has PD; returns where and how many entries.
-pub fn export_pd_table(path: &Path, output: &Path, format: RecordingFormat) -> Result<Option<(PathBuf, usize)>> {
-    let capture = read(path)?;
-    let export = CaptureExport::new(&capture)?;
-    if !export.has_pd() {
-        return Ok(None);
-    }
-    let table = pd_table_path(output);
-    write_atomically(&table, |partial| {
-        export.write_pd_table(std::fs::File::create(partial)?, format)?;
-        Ok(())
-    })?;
-    Ok(Some((table, export.timeline().pd_entries().len())))
-}
-
-/// Whether two paths name the same existing file.
-fn same_file(a: &Path, b: &Path) -> bool {
-    match (a.canonicalize(), b.canonicalize()) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
-    }
-}
-
-/// Whether two output paths, which may not exist yet, lead to one file.
-fn same_target(a: &Path, b: &Path) -> bool {
-    let place = |path: &Path| {
-        let parent = match path.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        Some((parent.canonicalize().ok()?, path.file_name()?.to_owned()))
-    };
-    a == b || same_file(a, b) || place(a).is_some_and(|a| place(b) == Some(a))
-}
-
-/// Write the measurements of the capture at `path` to `output`, with a
-/// `unix_time_ms` column if asked; returns how many.
-pub fn export_measurements(
-    path: &Path,
-    output: &Path,
-    format: RecordingFormat,
-    unix_time: bool,
-    resample: Option<std::time::Duration>,
-) -> Result<usize> {
-    let capture = read(path)?;
-    let (samples, source) = measurements(&capture, resample)?;
-    let metadata = RecordingMetadata::new(
-        &capture.metadata.model,
-        &capture.metadata.firmware,
-        capture.metadata.serial.as_deref().unwrap_or_default(),
-    );
-    if unix_time {
-        write_measurement_recording_with_unix_time(
-            output,
-            format,
-            &metadata,
-            &source,
-            &samples,
-            capture.metadata.started_unix_ms,
-        )?;
-    } else {
-        write_measurement_recording(output, format, &metadata, &source, &samples)?;
-    }
-    Ok(samples.len())
 }
 
 /// A marker as JSON: where it lies on the capture's time axis, the host's
@@ -849,28 +726,6 @@ fn marker_json(timeline: &Timeline, marker: &Timed<Marker>) -> Value {
         "kind": marker.value.kind.name(),
         "text": marker.value.text,
     })
-}
-
-/// Write a capture's markers as CSV: `elapsed_us`, `device_time_ms`,
-/// `unix_time_ms` (the host's time when each was added), `kind` and `text`.
-fn write_markers(path: &Path, timeline: &Timeline) -> Result<usize> {
-    let mut text = String::from("elapsed_us,device_time_ms,unix_time_ms,kind,text\n");
-    for marker in timeline.markers() {
-        let json = marker_json(timeline, marker);
-        let field = |value: &Value| match value {
-            Value::Null => String::new(),
-            Value::String(text) => format!("\"{}\"", text.replace('"', "\"\"")),
-            other => other.to_string(),
-        };
-        let row: Vec<_> = ["elapsed_us", "device_time_ms", "unix_time_ms", "kind", "text"]
-            .iter()
-            .map(|key| field(&json[*key]))
-            .collect();
-        text.push_str(&row.join(","));
-        text.push('\n');
-    }
-    save(path, text.as_bytes())?;
-    Ok(timeline.markers().len())
 }
 
 /// A serialized record with `unix_time_ms` added.
@@ -1041,36 +896,34 @@ pub(crate) mod tests {
         assert_eq!(marker.time_ms, 11_900);
         assert_eq!(marker.value, note);
         let csv = scratch.0.join("markers.csv");
-        assert_eq!(write_markers(&csv, &timeline).unwrap(), 1);
+        export(&ExportArgs {
+            markers: true,
+            ..export_args(&path, &csv)
+        })
+        .unwrap();
         assert_eq!(
             std::fs::read_to_string(&csv).unwrap(),
-            "elapsed_us,device_time_ms,unix_time_ms,kind,text\n1900000,11900,1797000000000,\"note\",\"phone \"\"A\"\", plugged\"\n"
+            "elapsed_us,device_time_ms,unix_time_ms,kind,text\n1900000,11900,1797000000000,note,\"phone \"\"A\"\", plugged\"\n"
         );
+    }
 
-        // An existing file is kept without --force, and with it no output
-        // replaces another of the same export.
-        let args = |output: &str, markers: &str, force| ExportArgs {
-            file: path.clone(),
-            output: scratch.0.join(output),
+    /// `km003c export FILE -o OUTPUT`.
+    fn export_args(file: &Path, output: &Path) -> ExportArgs {
+        ExportArgs {
+            file: file.to_path_buf(),
+            output: output.to_path_buf(),
+            force: false,
             format: None,
-            force,
-            no_pd: false,
-            good_crc: false,
+            pd: false,
+            markers: false,
+            interval: IntervalArgs {
+                time: TimeBase::Elapsed,
+                from: None,
+                to: None,
+            },
+            every: None,
             unix_time: false,
-            resample: None,
-            markers: Some(scratch.0.join(markers)),
-        };
-        assert!(export(&args("run.csv", "markers.csv", false)).is_err());
-        assert!(!scratch.0.join("run.csv").exists());
-        export(&args("run.csv", "markers.csv", true)).unwrap();
-        for (markers, force) in [("run.csv", true), ("./run.csv", true), ("new.csv", false)] {
-            let output = if force { "run.csv" } else { "new.csv" };
-            let refused = export(&args(output, markers, force)).unwrap_err().to_string();
-            assert!(refused.contains("two outputs"), "{refused}");
         }
-        assert!(!scratch.0.join("new.csv").exists());
-        let kept = std::fs::read_to_string(scratch.0.join("run.csv")).unwrap();
-        assert!(kept.starts_with("elapsed_us,sample_index,"), "{kept}");
     }
 
     #[test]
@@ -1134,17 +987,20 @@ pub(crate) mod tests {
         let capture = scratch.0.join("run.km003c");
         write_capture(&capture, 10);
         let output = scratch.0.join("run.csv");
-        let rows = export_measurements(
-            &capture,
-            &output,
-            RecordingFormat::Csv,
-            true,
-            Some(std::time::Duration::from_millis(2_500)),
-        )
+        let every = std::time::Duration::from_millis(2_500);
+        export(&ExportArgs {
+            every: Some(every),
+            unix_time: true,
+            ..export_args(&capture, &output)
+        })
         .unwrap();
-        assert_eq!(rows, 4);
         let timeline = Timeline::from_capture(&read(&capture).unwrap()).unwrap();
-        let rows = resampled(&timeline, std::time::Duration::from_millis(2_500));
+        let all = Window {
+            types: Vec::new(),
+            from_ms: None,
+            to_ms: None,
+        };
+        let rows = resampled(&timeline, &all, every);
         assert_eq!(
             rows.iter().map(|row| row.elapsed_us).collect::<Vec<_>>(),
             [0, 2_500_000, 5_000_000, 7_500_000]
@@ -1175,70 +1031,62 @@ pub(crate) mod tests {
         write_capture(&capture, 2);
         let output = scratch.0.join("run.csv");
         std::fs::write(&output, "old").unwrap();
-        let args = |output: &Path, force| ExportArgs {
-            file: capture.clone(),
-            output: output.to_path_buf(),
-            format: Some(ExportFormat::Csv),
-            force,
-            no_pd: false,
-            good_crc: false,
-            unix_time: false,
-            resample: None,
-            markers: None,
-        };
-        let refused = export(&args(&output, false)).unwrap_err().to_string();
+        let refused = export(&export_args(&capture, &output)).unwrap_err().to_string();
         assert!(refused.contains("--force"), "{refused}");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
-        export(&args(&output, true)).unwrap();
+        let forced = |output: &Path| ExportArgs {
+            force: true,
+            format: Some(ExportFormat::Csv),
+            ..export_args(&capture, output)
+        };
+        // An export that fails leaves it too.
+        let none = export(&ExportArgs {
+            pd: true,
+            ..forced(&output)
+        });
+        assert_eq!(none.unwrap_err().to_string(), "the recording has no PD messages");
+        assert_eq!(std::fs::read_to_string(&output).unwrap(), "old");
+        export(&forced(&output)).unwrap();
         let written = std::fs::read_to_string(&output).unwrap();
         assert!(written.starts_with("elapsed_us,"), "{written}");
         assert_eq!(written.lines().count(), 21);
         // Not even --force writes a table over the capture it reads.
-        assert!(export(&args(&capture, true)).is_err());
+        assert!(export(&forced(&capture)).is_err());
         assert!(Capture::read(&std::fs::read(&capture).unwrap()).is_ok());
     }
 
     #[test]
-    fn export_writes_the_pd_messages_beside_as_text_as_json_and_in_a_bundle() {
-        let scratch = Scratch::new("pd");
+    fn export_writes_one_table_of_the_interval_inspect_shows() {
+        let scratch = Scratch::new("tables");
         let capture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../km003c-slint/tests/fixtures/negotiation.km003c");
-        let args = |output: &str, no_pd| ExportArgs {
-            file: capture.clone(),
-            output: scratch.0.join(output),
-            format: None,
-            force: false,
-            no_pd,
-            good_crc: false,
-            unix_time: false,
-            resample: None,
-            markers: None,
+        let table = |name: &str, pd, from: &str, to: &str| {
+            let output = scratch.0.join(name);
+            let mut args = export_args(&capture, &output);
+            args.pd = pd;
+            args.interval.from = Some(from.parse().unwrap());
+            args.interval.to = Some(to.parse().unwrap());
+            export(&args).map(|()| std::fs::read_to_string(output).unwrap())
         };
-        export(&args("run.csv", false)).unwrap();
-        let pd = std::fs::read_to_string(scratch.0.join("run.pd.csv")).unwrap();
-        assert!(pd.starts_with("index,elapsed_us,device_time_ms,kind,"), "{pd}");
-        assert!(pd.contains("Source_Capabilities"));
-        // A second export refuses to write over the PD table too.
-        assert!(export(&args("other.csv", false)).is_ok());
-        std::fs::remove_file(scratch.0.join("other.csv")).unwrap();
-        assert!(
-            export(&args("other.csv", false))
-                .unwrap_err()
-                .to_string()
-                .contains("other.pd.csv")
-        );
+        let measurements = table("run.csv", false, "9", "11").unwrap();
+        // From 9 s to the last sample before 11 s, with the recording's times.
+        assert_eq!(measurements.lines().count(), 2_001);
+        assert!(measurements.lines().nth(1).unwrap().starts_with("9000000,"));
+        let timeline = Timeline::from_capture(&read(&capture).unwrap()).unwrap();
+        let clock = Clock::of(TimeBase::Elapsed, 0, &timeline);
+        let interval = IntervalArgs {
+            time: TimeBase::Elapsed,
+            from: Some("9".parse().unwrap()),
+            to: Some("11".parse().unwrap()),
+        };
+        let window = Window::new(&interval, &[], &clock, &timeline).unwrap();
+        assert_eq!(window.samples(&timeline).len(), 2_000, "as inspect counts them");
 
-        export(&args("only.parquet", true)).unwrap();
-        assert!(!scratch.0.join("only.pd.parquet").exists());
-
-        export(&args("run.txt", false)).unwrap();
-        let text = std::fs::read_to_string(scratch.0.join("run.txt")).unwrap();
-        assert!(text.contains("Source_Capabilities") && text.contains(" ms after "));
-        export(&args("run.json", false)).unwrap();
-        let json: Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("run.json")).unwrap()).unwrap();
-        assert_eq!(json["format"], "km003c-pd/1");
-        export(&args("run.zip", false)).unwrap();
-        let zip = std::fs::read(scratch.0.join("run.zip")).unwrap();
-        assert_eq!(&zip[..2], b"PK");
-        assert!(export(&args("run.txt", true)).is_err(), "--no-pd is for tables");
+        let pd = table("pd.csv", true, "9", "11").unwrap();
+        assert!(pd.starts_with("index,elapsed_us,") && pd.contains(",Request,"));
+        assert!(!pd.contains(",Reject,"), "that comes at 20 s");
+        assert_eq!(std::fs::read_dir(&scratch.0).unwrap().count(), 2, "one file each");
+        let refused = table("none.csv", true, "1", "2").unwrap_err().to_string();
+        assert_eq!(refused, "no PD messages between --from and --to");
+        assert!(!scratch.0.join("none.csv").exists());
     }
 }

@@ -102,6 +102,7 @@ export component App inherits MaterialWindow {
         if FirmwareTab.confirm { FirmwareTab.confirm = false; return true; }
         if Chart.share-step > 0 { Chart.share-close(); return true; }
         if Chart.link-dialog { Chart.link-dialog = false; return true; }
+        if Chart.save-open { Chart.save-open = false; return true; }
         if root.tab != 0 {
             if navigate { root.tab = 0; }
             return navigate;

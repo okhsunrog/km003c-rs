@@ -15,7 +15,6 @@ use km003c_lib::capture::{CAPTURE_EXTENSION, CaptureMetadata, CaptureWriter};
 use km003c_lib::error::KMError;
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks, direction};
-use km003c_lib::recording::RecordingFormat;
 use km003c_lib::stream::{LiveStream, StreamPlan};
 use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::electric_potential::millivolt;
@@ -57,7 +56,7 @@ pub struct StreamArgs {
     #[arg(long)]
     pub trace: bool,
     /// Stop after this many seconds. Without it the stream runs until
-    /// Ctrl+C, SIGTERM or SIGHUP, which stop it as cleanly, a capture
+    /// Ctrl+C, SIGTERM or SIGHUP, which stop it as cleanly, a recording
     /// included.
     #[arg(short, long, value_parser = clap::value_parser!(u64).range(1..))]
     pub duration: Option<u64>,
@@ -90,8 +89,8 @@ pub struct ShowArgs {
     pub every: Option<u64>,
     /// Print JSON Lines: a `header`, then `sample`, `pd`, `status` and
     /// `trace` records, and a `summary` at the end. Samples have the
-    /// columns of Parquet and CSV recordings, PD messages those of the PD
-    /// table.
+    /// columns of the table of measurements `export` makes, PD messages
+    /// those of the PD table.
     #[arg(long)]
     pub json: bool,
     /// Show GoodCRC acknowledgements in text; JSON always has them.
@@ -132,10 +131,8 @@ pub struct WatchArgs {
 
 #[derive(Debug, Args)]
 pub struct RecordArgs {
-    /// Where to record: a .km003c capture, or a .parquet or .csv table,
-    /// which records NAME.km003c beside it and exports its measurements
-    /// when the recording stops. Defaults to `km003c-<unix time>.km003c`.
-    /// Nothing is overwritten.
+    /// The .km003c file to record to, `km003c-<unix time>.km003c` by
+    /// default; `km003c export` makes tables of it. Nothing is overwritten.
     pub file: Option<PathBuf>,
     #[command(flatten)]
     pub stream: StreamArgs,
@@ -144,10 +141,10 @@ pub struct RecordArgs {
     /// Show nothing while recording.
     #[arg(short, long, conflicts_with = "json")]
     pub quiet: bool,
-    /// A title for the capture.
+    /// A title for the recording.
     #[arg(long)]
     pub title: Option<String>,
-    /// A note for the capture.
+    /// A note for the recording.
     #[arg(long)]
     pub note: Option<String>,
     /// Store the meter's serial number and UUID in the file.
@@ -161,9 +158,9 @@ pub struct RecordArgs {
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "30s")]
     pub connect_timeout: Duration,
     /// How long to wait for the meter when it goes away or stops answering
-    /// while recording. The capture is kept, marked where the meter went
+    /// while recording. The recording is kept, marked where the meter went
     /// and came back, and goes on when it is back; past this the command
-    /// ends with an error, the capture finished.
+    /// ends with an error, the file complete up to there.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "5m")]
     pub reconnect_timeout: Duration,
     /// Take each line typed on stdin as a marker, also when it is a
@@ -173,59 +170,32 @@ pub struct RecordArgs {
     pub stdin_marks: bool,
 }
 
-/// The files a recording writes.
-struct Targets {
-    capture: PathBuf,
-    table: Option<(PathBuf, RecordingFormat)>,
-}
-
 impl RecordArgs {
     /// Checks that need no meter, made before touching USB.
     pub fn check(&self) -> Result {
         self.stream.check()?;
         if self.file.is_some() {
-            self.targets(0)?;
+            self.capture_path(0)?;
         }
         Ok(())
     }
 
-    fn targets(&self, started_unix_s: u64) -> Result<Targets> {
-        let targets = match &self.file {
-            None => Targets {
-                capture: PathBuf::from(format!("km003c-{started_unix_s}.{CAPTURE_EXTENSION}")),
-                table: None,
-            },
-            Some(path) if path.extension().is_some_and(|extension| extension == CAPTURE_EXTENSION) => Targets {
-                capture: path.clone(),
-                table: None,
-            },
-            Some(path) => match RecordingFormat::from_path(path) {
-                Some(format) => Targets {
-                    capture: path.with_extension(CAPTURE_EXTENSION),
-                    table: Some((path.clone(), format)),
-                },
-                None => {
-                    return Err(format!(
-                        "cannot tell what to record from {}: use .{CAPTURE_EXTENSION}, .parquet or .csv",
-                        path.display()
-                    )
-                    .into());
-                }
-            },
-        };
-        let pd_table = targets
-            .table
-            .as_ref()
-            .map(|(path, _)| km003c_lib::export::pd_table_path(path));
-        for path in std::iter::once(&targets.capture)
-            .chain(targets.table.as_ref().map(|(path, _)| path))
-            .chain(pd_table.as_ref())
-        {
-            if path.exists() {
-                return Err(format!("{} exists; not overwriting it", path.display()).into());
-            }
+    fn capture_path(&self, started_unix_s: u64) -> Result<PathBuf> {
+        let path = self
+            .file
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(format!("km003c-{started_unix_s}.{CAPTURE_EXTENSION}")));
+        if path.extension().is_none_or(|extension| extension != CAPTURE_EXTENSION) {
+            return Err(format!(
+                "a recording is a .{CAPTURE_EXTENSION} file, not {}; `km003c export` makes a table of it",
+                path.display()
+            )
+            .into());
         }
-        Ok(targets)
+        if path.exists() {
+            return Err(format!("{} exists; not overwriting it", path.display()).into());
+        }
+        Ok(path)
     }
 }
 
@@ -279,7 +249,7 @@ pub async fn record(
     if let Some(note) = &args.note {
         metadata = metadata.with_note(note);
     }
-    let targets = args.targets(metadata.started_unix_ms / 1000)?;
+    let path = args.capture_path(metadata.started_unix_ms / 1000)?;
     let mode = if args.quiet {
         Mode::Quiet
     } else if args.show.json {
@@ -290,7 +260,7 @@ pub async fn record(
     let every = args.show.every.or_else(|| (mode == Mode::Json).then_some(1));
     let mut printer = Printer::new(mode, every, &args.show, plan, metadata.started_unix_ms);
     let capture = Recording {
-        path: &targets.capture,
+        path: &path,
         raw: args.raw,
         marks: &mut marks,
     };
@@ -309,16 +279,9 @@ pub async fn record(
         }),
     )
     .await?;
-    let size = std::fs::metadata(&targets.capture).map_or(0, |metadata| metadata.len());
-    note!("Saved {} ({:.1} KiB)", targets.capture.display(), size as f64 / 1024.0);
-    if let Some((table, format)) = &targets.table {
-        let rows = crate::capture::export_measurements(&targets.capture, table, *format, false, None)?;
-        note!("Exported {rows} measurements to {}", table.display());
-        if let Some((path, entries)) = crate::capture::export_pd_table(&targets.capture, table, *format)? {
-            note!("Exported {entries} PD entries to {}", path.display());
-        }
-    }
-    printer.finish(&ended, Some(&targets.capture))
+    let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
+    note!("Saved {} ({:.1} KiB)", path.display(), size as f64 / 1024.0);
+    printer.finish(&ended, Some(&path))
 }
 
 /// Text shows about ten samples a second.
@@ -591,7 +554,7 @@ impl Session<'_> {
                         return Err(error.into());
                     }
                 }
-                Err(error) => note!("A response did not decode ({error}); the capture keeps it whole."),
+                Err(error) => note!("A response did not decode ({error}); the recording keeps it whole."),
             }
             if let Some(away) = self.back_after.take() {
                 let restarted = if self.timeline.epoch() > epoch {
@@ -662,7 +625,7 @@ impl Session<'_> {
         let since = self.last_response.unwrap_or(lost);
         self.printer.totals.lost += 1;
         note!(
-            "Lost the meter: {error}. The capture is kept; waiting up to {} for the meter to come back \
+            "Lost the meter: {error}. The recording is kept; waiting up to {} for the meter to come back \
              (--reconnect-timeout, Ctrl+C stops).",
             seconds(reconnect.timeout)
         );
@@ -737,7 +700,7 @@ impl Session<'_> {
             note!("Recording failed: {error}");
         }
         if let Some(finished) = finished {
-            finished.map_err(|error| format!("could not finish the capture: {error}"))?;
+            finished.map_err(|error| format!("could not finish the recording: {error}"))?;
         }
         outcome
     }
@@ -1294,9 +1257,9 @@ mod tests {
     }
 
     #[test]
-    fn a_table_records_a_capture_beside_it() {
+    fn a_recording_is_a_capture() {
         let args = RecordArgs {
-            file: Some(PathBuf::from("/nonexistent/run.parquet")),
+            file: Some(PathBuf::from("/nonexistent/run.km003c")),
             stream: StreamArgs {
                 rate: RateArg::Sps1000,
                 no_adc: false,
@@ -1323,14 +1286,13 @@ mod tests {
             reconnect_timeout: Duration::from_secs(300),
             stdin_marks: false,
         };
-        let targets = args.targets(0).unwrap();
-        assert_eq!(targets.capture, PathBuf::from("/nonexistent/run.km003c"));
-        assert_eq!(targets.table.unwrap().1, RecordingFormat::Parquet);
-
-        let unknown = RecordArgs {
-            file: Some(PathBuf::from("run.txt")),
-            ..args
+        assert_eq!(args.capture_path(0).unwrap(), PathBuf::from("/nonexistent/run.km003c"));
+        let unnamed = RecordArgs { file: None, ..args };
+        assert_eq!(unnamed.capture_path(12).unwrap(), PathBuf::from("km003c-12.km003c"));
+        let table = RecordArgs {
+            file: Some(PathBuf::from("run.csv")),
+            ..unnamed
         };
-        assert!(unknown.targets(0).is_err());
+        assert!(table.capture_path(0).unwrap_err().to_string().contains("km003c export"));
     }
 }

@@ -11,6 +11,7 @@ import {
     MaterialPalette,
     MaterialText,
     MaterialTypography,
+    SegmentedButton,
     TextButton,
 } from "@material";
 
@@ -77,11 +78,35 @@ export component Dialogs inherits Rectangle {
             }
         }
     }
+    if Chart.save-open: Dialog {
+        keyboard-top: root.keyboard-top;
+        title: "Save as";
+        if Chart.save-part != "": DialogText { text: "Only the part from " + Chart.save-part + "."; }
+        if !Chart.save-measurements-only: SegmentedButton {
+            items: [{ text: "Recording" }, { text: "Measurements" }, { text: "PD messages" }];
+            current_index <=> Chart.save-what;
+        }
+        DialogText {
+            text: Chart.save-measurements-only || Chart.save-what == 1 ? "A table with a row for every measurement, for a spreadsheet or Python."
+                : Chart.save-what == 2 ? "A table with a row for every USB PD message, for a spreadsheet or Python."
+                : "Everything the meter sent, in a .km003c file to open here again or to send to someone.";
+        }
+        if Chart.save-measurements-only || Chart.save-what != 0: SegmentedButton {
+            items: [{ text: "CSV" }, { text: "Parquet" }];
+            current_index <=> Chart.save-format;
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            TextButton { text: "Cancel"; clicked => { Chart.save-open = false; } }
+            FilledButton { text: "Save"; clicked => { Chart.save-confirm(); } }
+        }
+    }
     if Chart.link-dialog: Dialog {
         keyboard-top: root.keyboard-top;
-        title: "Open a shared capture";
+        title: "Open a shared recording";
         Text {
-            text: "Paste a link to a shared capture, such as https://pd.okhsunrog.dev/c/…";
+            text: "Paste a link to a shared recording, such as https://pd.okhsunrog.dev/c/…";
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }

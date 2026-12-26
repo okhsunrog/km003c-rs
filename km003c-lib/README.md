@@ -8,7 +8,7 @@ streaming at 2/10/50/1000 SPS, USB Power Delivery event capture, device
 information, and recorded-packet parsing. Physical measurements use
 [`uom`](https://docs.rs/uom) quantities throughout the Rust API.
 
-Offline recordings are exposed as a catalog of typed `LogMetadata` entries.
+The logs stored on the meter are a catalog of typed `LogMetadata` entries.
 `KM003C::download_offline_log()` selects the correct flash offset, accepts a
 final charge and energy within one sample interval of the last sample, and
 returns typed `uom` samples.
@@ -34,18 +34,18 @@ Firmware Type-C and protocol-engine traces are available separately as a typed
 Unknown codes remain available losslessly for firmware variants that have not
 yet been reverse engineered.
 
-The optional `tables` feature writes captures and downloaded offline logs as
+The optional `tables` feature writes captures and downloaded logs as
 Parquet or CSV. It has one encoder on every platform, the `parquet` crate, with zstd on the
-desktop and Android and Snappy in the browser. `read_recording` reads a file
+desktop and Android and Snappy in the browser. `read_table` reads a file
 back, ours or one polars wrote before 0.5, as `MeasurementColumns`: a vector
-per column, with the columns a stored recording lacks as `None`. They need
+per column, with the columns a meter's log lacks as `None`. They need
 no data frame library, and turn into one in a few lines:
 
 ```rust,ignore
-use km003c_lib::{ColumnValues, read_recording};
+use km003c_lib::{ColumnValues, read_table};
 use polars::prelude::*;
 
-let columns = read_recording("run.parquet".as_ref())?.columns;
+let columns = read_table("run.parquet".as_ref())?.columns;
 let frame = DataFrame::new_infer_height(
     columns
         .into_named()

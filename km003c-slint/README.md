@@ -6,13 +6,13 @@ Windows, macOS), on Android phones with the meter plugged into the phone, and
 in the browser over WebUSB.
 
 <p align="center">
-  <img alt="The app with a capture open, dark theme" src="../assets/km003c-slint-dark.png" width="49%">
-  <img alt="The app with a capture open, light theme" src="../assets/km003c-slint-light.png" width="49%">
+  <img alt="The app with a recording open, dark theme" src="../assets/km003c-slint-dark.png" width="49%">
+  <img alt="The app with a recording open, light theme" src="../assets/km003c-slint-light.png" width="49%">
 </p>
 
 Four tabs: **Chart**, **Files**, **Settings** and **Firmware**. The header
 shows the connection, the meter and the controls that work from any tab:
-open a capture, **View**, pause and resume, record and reconnect.
+open a recording, **View**, pause and resume, record and reconnect.
 
 The layout follows the window, so a phone gets the same app as a desktop:
 
@@ -25,20 +25,20 @@ The layout follows the window, so a phone gets the same app as a desktop:
 - On its side (lower than 520 px), the readings shrink to one line, so the
   chart keeps the height.
 - Android's back gesture closes a dialog, then clears the selection, closes
-  the packet list or an opened capture, then returns to the Chart tab, and
+  the packet list or an opened recording, then returns to the Chart tab, and
   only then leaves the app; during a firmware installation it never does.
   Escape does the same on the desktop, short of changing tabs.
 - Dialogs cover the whole window and move above an on-screen keyboard.
 
 <p align="center">
-  <img alt="The app at phone size, held upright, with a capture open and the cursor" src="../assets/km003c-slint-phone.png" width="30%">
+  <img alt="The app at phone size, held upright, with a recording open and the cursor" src="../assets/km003c-slint-phone.png" width="30%">
   <img alt="The app at phone size, on its side, with the navigation rail" src="../assets/km003c-slint-landscape.png" width="64%">
 </p>
 
 ## Chart
 
 One chart shows the meter's data with the USB PD packets drawn over it, the
-same screen as an opened capture. Chips switch its series on and off: VBUS,
+same screen as an opened recording. Chips switch its series on and off: VBUS,
 |IBUS|, power, CC1, CC2, D+ and D−. Series of one unit share a Y axis, the
 first unit on the left and the others on the right. Current and power are
 shown whichever way they flow. Time counts from the session's first sample;
@@ -85,14 +85,14 @@ Shift-drag on the chart, or turn on **Select** and drag on a touch screen, to
 select a range. A line above the chart sums it up, as `km003c inspect --from
 --to` does: VBUS, current and power as means over time with their extremes,
 and the charge and energy that flowed, for the meter's data, an opened
-capture and a recording stored on the meter alike. **Zoom** fits it, **Save…** writes it as a capture of its own,
-from the meter's data as much as from an opened capture. The app keeps the
-meter's responses for this as long as their samples are shown, so a moment
-can be saved after it happened, without a recording running. The desktop asks
-where to save; Android saves to the recordings folder and the browser
-downloads the file.
+recording and a log from the meter alike. **Zoom** fits it, **Save as…**
+writes it, as a recording of its own or as a table, from the meter's data as
+much as from an opened recording. The app keeps the meter's responses for this as long as their
+samples are shown, so a moment can be saved after it happened, without a
+recording running. The desktop asks where to save; Android saves to the
+recordings folder and the browser downloads the file.
 
-**Share…**, on a selected range or an opened capture, uploads it to
+**Share…**, on a selected range or an opened recording, uploads it to
 [`km003c-share`](../km003c-share) at `pd.okhsunrog.dev` after showing what
 goes out and the service's terms, and gives a link that opens the web app on
 it, with a code to delete it again. **Open a shared link…** in View, a link
@@ -101,47 +101,44 @@ as the command-line argument, or the web app's `?share=<id>` (with
 points the desktop and Android apps at another service; the web app takes
 `?server=`.
 
-On desktop, **Open capture** (the folder in the header) or a `.km003c` file
+On desktop, **Open recording** (the folder in the header) or a `.km003c` file
 on the command line opens a recording in the same chart, which then shows
-the whole capture; **Back to the meter** returns to the live data. Opening a
+all of it; **Back to the meter** returns to the live data. Opening a
 file at launch skips device discovery.
 
 ## Without a meter
 
-`km003c-slint --replay capture.km003c` plays a capture as if its meter were
-connected, with the capture's timing: the chart, the PD markers and the
+`km003c-slint --replay run.km003c` plays a recording as if its meter were
+connected, with its own timing: the chart, the PD markers and the
 packet list follow it, and recording saves it again. `--speed 4` plays it
 four times as fast and `--once` stops at its end instead of starting over.
-The web app does the same with `?demo`, playing the capture of a phone
+The web app does the same with `?demo`, playing the recording of a phone
 charging that is served beside it, or `?demo=name.km003c`; browsers without
 WebUSB start with it.
 
 ## Files
 
-The record button in the header records from any tab, by default a `.km003c`
-capture of every response, PD included, which the chart opens again; Parquet
-or CSV tables are the alternatives on the Files tab. A table is recorded as
-a capture too and exported beside it when the recording stops: the
-measurements in `NAME.parquet`, the PD messages in `NAME.pd.parquet`, and
-`NAME.km003c` kept. When the meter is unplugged the recording waits up to
-five minutes for it and goes on in the same file, with markers where it left
-and came back. Closing the app ends a recording as stopping it does. After a
-crash the capture holds all but its last ten seconds or so and exports with
-`km003c export`. The sample rate is locked while a
-recording runs. Files go to `~/Documents/KM003C` on the desktop
-and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
-`adb pull` and `adb push` reach them. The Files tab lists the captures there,
-newest first, to open. **Load** lists the recordings stored on the meter:
+The record button in the header records from any tab, everything the meter
+sends, into a `.km003c` file. When it stops, the recording opens on the
+chart, and **Save as…** keeps it as something else: a table of its
+measurements or of its PD messages, as CSV or Parquet. The same dialog saves
+a file opened, a log from the meter, or a range selected on the chart; `km003c export` writes the same tables. When the meter is unplugged
+the recording waits up to five minutes for it and goes on in the same file,
+with markers where it left and came back. Closing the app ends a recording as
+stopping it does. After a crash the file holds all but its last ten seconds
+or so. The sample rate is locked while a recording runs. Files go to
+`~/Documents/KM003C` on the desktop and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where
+`adb pull` and `adb push` reach them. The Files tab lists the recordings
+there, newest first, to open. **Load** lists the logs the meter stored itself:
 **Open** downloads one into the chart, on its own time axis from zero (the
-meter stores no CC or D+/D− lines), and **Export** writes it as Parquet or
-CSV.
+meter stores no CC or D+/D− lines).
 
 ## Settings
 
 The app's theme (system, light or dark, which recolours the GPU lines too),
 the interface size (80 to 150 % of the system's, also Ctrl+=, Ctrl+− and
 Ctrl+0 on the desktop; the browser zooms with its own Ctrl +/−),
-the PD list's GoodCRC filter and firmware trace, and whether captures include
+the PD list's GoodCRC filter and firmware trace, and whether recordings include
 the meter's serial number and UUID (off by default). Below them, what the
 meter tells about itself, and its own settings: language, brightness, when
 the screen dims and when the screen saver starts, theme and the saved
@@ -168,8 +165,6 @@ While the tab uses the meter, the session does not connect to it. See
 
 ## To do
 
-- Selecting and exporting a part of the data, with formats shared with the
-  CLI (to be designed).
 - On Android: the share sheet and the system file picker.
 - Low priority: charge and energy on the chart.
 
@@ -208,7 +203,8 @@ UI, callbacks, settings, and MCP screenshots; custom GPU chart textures require
 the windowed backend. The chart labels this limitation. Use a windowed
 MCP session to validate GPU chart rendering.
 
-`KM003C_AUTO_CONNECT=0` disables discovery and capture at startup; Reconnect
+`KM003C_SAVE_DIR=DIR` saves files to `DIR` without asking where, for tests.
+`KM003C_AUTO_CONNECT=0` disables discovery and streaming at startup; Reconnect
 still connects explicitly. This keeps UI tests from resetting an attached
 meter. It does not change the normal startup behaviour.
 
@@ -273,17 +269,14 @@ The same app runs in the browser, published from `main` to
 other browsers with WebUSB it streams from the meter like the desktop app:
 **Connect…** picks the KM003C in the browser's dialog once, after which the
 page connects to it on its own, also after the meter is plugged in again.
-Recordings are kept in memory and download when they stop: a capture as
-it is, a Parquet or CSV recording as one zip holding the measurement and PD
-tables, the PD messages as text and JSON, and the capture, as browsers block
-several downloads at once. The meter's own recordings export as tables too,
-or open on the chart. Settings are kept in the browser's localStorage, as the
+Recordings stay in memory, listed on the Files tab, until **Save as…**
+downloads them. Settings are kept in the browser's localStorage, as the
 same JSON the desktop writes to a file.
 
-It opens captures (**Open capture…**, Ctrl/Cmd+O or a file dropped on the
+It opens recordings (**Open recording…**, Ctrl/Cmd+O or a file dropped on the
 page) and shared links (`?share=<id>`). Browsers without WebUSB, such as
-Firefox and Safari, run it in a limited mode that says so: captures and links
-only, with a capture recorded from a meter to start with.
+Firefox and Safari, run it in a limited mode that says so: recordings and
+links only, with one made with a meter to start with.
 
 To build and serve it from the repository root, with the WebAssembly Rust
 target and the wasm-bindgen CLI version in this workspace's lockfile:
@@ -302,8 +295,8 @@ other browsers, and Chromium without one, use WebGL 2. Firefox's WebGPU presents
 half-drawn frames unless `dom.webgpu.allow-present-without-readback` is off,
 and with it off every frame is read back and drawing is slow. Add
 `?renderer=webgpu` or `?renderer=webgl` to override the choice, and
-`?capture=name.km003c` to open another capture served next to the page, for
-example [a capture in WebGL 2](http://127.0.0.1:8080/?capture=negotiation.km003c&renderer=webgl).
+`?capture=name.km003c` to open another recording served next to the page, for
+example [one in WebGL 2](http://127.0.0.1:8080/?capture=negotiation.km003c&renderer=webgl).
 
 GitHub Pages serves only the static app: USB, decoding, drawing and
 recording run in the page, on the computer the meter is plugged into. The
@@ -316,8 +309,8 @@ In the browser:
   meters the browser allowed. WebUSB cannot detach kernel drivers, so the
   vendor interface must be free (see below), and on Windows interface 0 must
   use WinUSB.
-- Recordings stay in memory until they stop and download, so the browser asks
-  before the tab closes while one runs; closing it then loses the recording.
+- Recordings stay in memory until they are saved, so the browser asks before
+  the tab closes while one runs or is not saved; closing it then loses it.
 - Keep the tab in the foreground while measuring: background throttling can
   make the meter's queue overflow, especially at 1000 SPS.
 

@@ -114,6 +114,17 @@ class Mcp:
                     raise
                 time.sleep(0.1)
 
+    def wait_gone(self, root, label, role="Text", timeout=15):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.first(root, label, role)
+            except AssertionError:
+                return
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"{role} {label!r} is still shown")
+            time.sleep(0.2)
+
     def click(self, root, label, role="Button"):
         handle = self.find(root, label, role)
         self.call("click_element", elementHandle=handle)
@@ -259,6 +270,8 @@ def exercise(binary, output, backend="headless-software"):
                 # What became of it shows on the chart too.
                 client.call("click_element", elementHandle=record)
                 client.wait_for(root, "Connect the KM003C before recording")
+                # And goes away by itself.
+                client.wait_gone(root, "Connect the KM003C before recording")
                 client.find(root, "Waveforms require the windowed GPU renderer.", "Text")
                 client.click(root, "Settings", "Tab")
                 client.find(root, "Connect the KM003C to see what it is and how it is set up.", "Text")
@@ -277,7 +290,7 @@ def exercise(binary, output, backend="headless-software"):
                 client.click(root, "Power")
                 assert client.data("get_element_properties", elementHandle=power).get("accessibleChecked", False)
                 client.click(root, "Files", "Tab")
-                client.find(root, "Recorded and saved captures appear here.", "Text")
+                client.find(root, "Recordings appear here, to open and save as something else.", "Text")
                 client.screenshot(window, output / "files-dark.png")
 
                 preference_file = home / "config/km003c/preferences.json"
@@ -307,7 +320,7 @@ def exercise(binary, output, backend="headless-software"):
                     process.wait()
 
 
-def start(binary, arguments, home, log, backend):
+def start(binary, arguments, home, log, backend, **variables):
     """Start the app with `arguments` under `home`; the MCP client and the
     root element and window, once it shows one."""
     env = os.environ.copy()
@@ -323,6 +336,7 @@ def start(binary, arguments, home, log, backend):
         "SLINT_MCP_HOST": "127.0.0.1",
         "SLINT_SCALE_FACTOR": "1",
         "KM003C_AUTO_CONNECT": "0",
+        **variables,
     })
     with socket.socket() as listener:
         listener.bind(("127.0.0.1", 0))
@@ -359,52 +373,69 @@ def stop(process):
 
 
 def record_replay(binary, output, backend="headless-software"):
-    """Replay a capture as a meter, record it as CSV from the Files tab, and
-    check the capture and the two tables the recording leaves."""
+    """Replay a capture as a meter and record it; the recording opens when it
+    stops, and saves as each of its tables and as itself."""
     with tempfile.TemporaryDirectory(prefix="km003c-slint-replay-") as directory:
         home = Path(directory)
+        saved = home / "saved"
+        saved.mkdir()
         fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/negotiation.km003c"
         with (output / "replay.log").open("w") as log:
             process, client, window, root = start(
-                binary, ["--replay", str(fixture), "--speed", "4"], home, log, backend
+                binary, ["--replay", str(fixture), "--speed", "4"], home, log, backend, KM003C_SAVE_DIR=str(saved)
             )
             try:
-                client.click(root, "Files", "Tab")
-                client.call("click_element", elementHandle=client.find_labelled(root, "CSV"))
-                client.wait_for(root, "Start recording", "Button")
+                record = client.wait_for(root, "Start recording", "Button")
                 # The replay streams once its first samples arrive.
                 time.sleep(1)
-                client.call("click_element", elementHandle=client.first(root, "Start recording", "Button"))
+                client.call("click_element", elementHandle=record)
                 # At four times the speed, 4 s are 16 s of the capture, which
                 # has a PD exchange every 10 s.
                 time.sleep(4)
                 client.call("click_element", elementHandle=client.wait_for(root, "Stop recording", "Button"))
-                deadline = time.monotonic() + 15
-                while True:
-                    tables = sorted(home.rglob("km003c-live-*.pd.csv"))
-                    if tables:
-                        break
-                    if time.monotonic() >= deadline:
-                        found = sorted(str(path) for path in home.rglob("km003c-live-*"))
-                        raise TimeoutError(f"No PD table after recording; found {found}")
-                    time.sleep(0.1)
-                pd_table = tables[0]
-                stem = pd_table.name.removesuffix(".pd.csv")
-                capture = pd_table.with_name(stem + ".km003c")
-                measurements = pd_table.with_name(stem + ".csv")
-                assert capture.stat().st_size > 0, capture
+
+                def save(kind, suffix, kind_format=None):
+                    client.call("click_element", elementHandle=client.wait_for(root, "Save as…", "Button"))
+                    client.wait_for(root, "Save", "Button")
+                    client.call("click_element", elementHandle=client.find_labelled(root, kind))
+                    if kind_format:
+                        client.call("click_element", elementHandle=client.find_labelled(root, kind_format))
+                    client.click(root, "Save")
+                    deadline = time.monotonic() + 15
+                    while True:
+                        files = sorted(saved.glob("km003c-live-*" + suffix))
+                        if files:
+                            return files[0]
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"No {suffix} saved; found {sorted(saved.iterdir())}")
+                        time.sleep(0.1)
+
+                measurements = save("Measurements", "[0-9].csv", "CSV")
+                client.screenshot(window, output / "replay-recorded.png")
                 rows = measurements.read_text().splitlines()
                 assert rows[0].startswith("elapsed_us,sample_index,"), rows[0]
                 # About 4 s at 1000 SPS.
                 assert len(rows) > 2000, len(rows)
-                pd_rows = pd_table.read_text()
+                pd_rows = save("PD messages", "-pd.csv").read_text()
                 messages = [line for line in pd_rows.splitlines()[1:] if ",message,SOP," in line]
                 assert any(",Request," in line for line in messages), pd_rows[:500]
-                client.screenshot(window, output / "replay-recorded.png")
+                assert save("PD messages", "-pd.parquet", "Parquet").read_bytes()[:4] == b"PAR1"
+                # The recording itself, as the app kept it.
+                kept = next(home.rglob("KM003C/km003c-live-*.km003c"))
+                assert save("Recording", ".km003c").read_bytes() == kept.read_bytes()
+
                 # The capture's 1000 SPS is not the user's choice of rate.
-                preferences = json.loads((home / "config/km003c/preferences.json").read_text())
-                assert preferences["recording_format"] == "Csv" and preferences["sample_rate"] == "Sps50", preferences
-                return [f"replayed and recorded {len(rows) - 1} samples and the PD negotiation"]
+                deadline = time.monotonic() + 5
+                while True:
+                    path = home / "config/km003c/preferences.json"
+                    preferences = json.loads(path.read_text()) if path.exists() else {}
+                    if preferences.get("table_format") == "Parquet":
+                        break
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError(f"The table format was not kept: {preferences}")
+                    time.sleep(0.1)
+                assert preferences["sample_rate"] == "Sps50", preferences
+                return [f"replayed, recorded and saved {len(rows) - 1} samples and the PD negotiation"]
             finally:
                 stop(process)
 

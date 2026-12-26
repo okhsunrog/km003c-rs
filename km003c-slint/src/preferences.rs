@@ -10,8 +10,7 @@ use km003c_lib::{AppearanceTheme, Preferences, SampleRate};
 use slint::ComponentHandle;
 
 use crate::live::rate_index;
-use crate::recordings::RecordAs;
-use crate::{App, AppSettings, Chart, FilesTab, Meter, chart};
+use crate::{App, AppSettings, Chart, Meter, chart};
 
 /// How often changed settings are stored: a pinch zoom must not write on
 /// every frame.
@@ -34,17 +33,9 @@ pub fn apply(app: &App, preferences: &Preferences) {
     if let Some(seconds) = preferences.time_window_seconds {
         app.global::<Chart>().set_time_window(seconds as f32);
     }
-    app.global::<FilesTab>()
-        .set_recording_format_index(record_index(preferences));
-}
-
-fn record_index(preferences: &Preferences) -> i32 {
-    let record_as = if preferences.record_captures {
-        RecordAs::Capture
-    } else {
-        RecordAs::Table(preferences.recording_format)
-    };
-    RecordAs::ALL.iter().position(|&r| r == record_as).unwrap_or(0) as i32
+    let formats = chart::TABLE_FORMATS;
+    let format = formats.iter().position(|&format| format == preferences.table_format);
+    app.global::<Chart>().set_save_format(format.unwrap_or(0) as i32);
 }
 
 /// The UI's settings as preferences, keeping the fields it has no control
@@ -67,12 +58,9 @@ pub fn current(app: &App, chart: &chart::Shared, saved: &Preferences) -> Prefere
     preferences.time_window_seconds = Some(f64::from(app.global::<Chart>().get_time_window()));
     preferences.chart_series = chart.borrow().shown_series();
     (preferences.y_scale, preferences.y_ranges) = chart.borrow().y_scale();
-    match RecordAs::at(app.global::<FilesTab>().get_recording_format_index()) {
-        RecordAs::Capture => preferences.record_captures = true,
-        RecordAs::Table(format) => {
-            preferences.record_captures = false;
-            preferences.recording_format = format;
-        }
+    let format = app.global::<Chart>().get_save_format().max(0) as usize;
+    if let Some(&format) = chart::TABLE_FORMATS.get(format) {
+        preferences.table_format = format;
     }
     preferences.pd_hide_good_crc = settings.get_pd_hide_good_crc();
     preferences.pd_trace_enabled = settings.get_pd_trace_enabled();

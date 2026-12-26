@@ -326,7 +326,7 @@ pub(super) async fn stream(
                 });
             }
             Ok(SessionCommand::RequestOfflineCatalog) => {
-                info!("Loading offline recording catalog");
+                info!("Loading the list of the meter's logs");
                 if acquiring && let Err(error) = device.stop_graph_mode().await {
                     let _ = tx.send(SessionEvent::OfflineOperationFailed(format!(
                         "Could not pause streaming for offline catalog access: {error}"
@@ -359,7 +359,7 @@ pub(super) async fn stream(
                 info!(
                     filename = %metadata.filename_lossy(),
                     samples = metadata.sample_count,
-                    "Downloading offline recording"
+                    "Downloading a log of the meter"
                 );
                 if acquiring && let Err(error) = device.stop_graph_mode().await {
                     let _ = tx.send(SessionEvent::OfflineOperationFailed(format!(
@@ -376,7 +376,7 @@ pub(super) async fn stream(
                     }
                     Err(error) => {
                         let _ = tx.send(SessionEvent::OfflineOperationFailed(format!(
-                            "Failed to download offline recording: {error}"
+                            "Failed to download the meter's log: {error}"
                         )));
                     }
                 }

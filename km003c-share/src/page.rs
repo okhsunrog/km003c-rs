@@ -38,7 +38,7 @@ impl LinkPage<'_> {
 <title>{title}</title>
 <meta name="description" content="{description}">
 <meta property="og:type" content="website">
-<meta property="og:site_name" content="KM003C capture">
+<meta property="og:site_name" content="KM003C recording">
 <meta property="og:title" content="{title}">
 <meta property="og:description" content="{description}">
 <meta property="og:url" content="{page_url}">
@@ -51,7 +51,7 @@ impl LinkPage<'_> {
 <body>
 <h1>{title}</h1>
 <p>{description}</p>
-<p><a href="{web_app}">Open the capture in the web app</a></p>
+<p><a href="{web_app}">Open the recording in the web app</a></p>
 </body>
 </html>
 "#
@@ -63,7 +63,7 @@ impl LinkPage<'_> {
 pub fn not_found() -> String {
     "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><meta name=\"robots\" content=\"noindex\">\
      <title>Capture not found</title></head>\n<body><h1>Capture not found</h1>\
-     <p>This capture does not exist or was deleted.</p></body>\n</html>\n"
+     <p>This recording does not exist or was deleted.</p></body>\n</html>\n"
         .to_string()
 }
 

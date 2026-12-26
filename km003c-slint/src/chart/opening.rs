@@ -1,13 +1,14 @@
 //! Opening and saving capture files on the desktop.
 
+use super::saving::SaveFile;
 use super::*;
 
 /// Opens a capture file, or asks for one when given none.
 pub type Opener = Rc<dyn Fn(Option<std::path::PathBuf>)>;
 
-/// Open captures from files and save selected parts to files, on the desktop
-/// and Android. Android has no file dialogs: parts go to `recordings`, and
-/// captures open from the list of that folder.
+/// Open captures from files and save to files, on the desktop and Android.
+/// Android has no file dialogs: files go to `recordings`, and captures open
+/// from the list of that folder.
 pub fn install_files(
     app: &App,
     state: &Shared,
@@ -38,7 +39,7 @@ pub fn install_files(
                 #[cfg(not(target_os = "android"))]
                 let path = path.or_else(|| {
                     rfd::FileDialog::new()
-                        .add_filter("KM003C capture", &["km003c"])
+                        .add_filter("KM003C recording", &["km003c"])
                         .pick_file()
                 });
                 let path = path?;
@@ -76,44 +77,59 @@ pub fn install_files(
     open
 }
 
-pub(super) fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio::runtime::Handle) {
-    set_saver(state, move |app, part| {
-        #[cfg(not(target_os = "android"))]
-        let name = crate::files::capture_file_name("km003c-part");
-        let recordings = recordings.clone();
+/// Save files where the user chooses; on Android, which has no such dialog,
+/// and in tests, which set `KM003C_SAVE_DIR`, in a folder.
+fn install_saver(state: &Shared, recordings: std::path::PathBuf, runtime: tokio::runtime::Handle) {
+    let folder = if cfg!(target_os = "android") {
+        Some(recordings.clone())
+    } else {
+        std::env::var_os("KM003C_SAVE_DIR").map(std::path::PathBuf::from)
+    };
+    set_saver(state, move |app, file| {
+        let (recordings, folder) = (recordings.clone(), folder.clone());
         let task = runtime.spawn_blocking(move || {
-            #[cfg(not(target_os = "android"))]
-            let path = rfd::FileDialog::new()
-                .add_filter("KM003C capture", &[km003c_lib::capture::CAPTURE_EXTENSION])
-                .set_directory(&recordings)
-                .set_file_name(&name)
-                .save_file()?;
-            // Android has no save dialog: a new file in the recordings
-            // folder, never one already there.
-            #[cfg(target_os = "android")]
-            let result = crate::files::create_capture_file(&recordings, "km003c-part")
-                .and_then(|(path, file)| crate::files::write_capture_file(file, &part).map(|()| path));
-            #[cfg(not(target_os = "android"))]
-            let result = crate::files::write_capture(&path, &part).map(|()| path);
-            let result = result.map(|path| {
-                format!(
-                    "Saved {} samples and {} PD packets to {}",
-                    part.adc_sample_count(),
-                    part.pd_packets.len(),
-                    path.file_name().unwrap_or_default().to_string_lossy()
-                )
+            let path = match folder {
+                Some(folder) => crate::files::unused_path(&folder, &file.name),
+                None => ask_where(&recordings, &file)?,
+            };
+            let mut written = String::new();
+            let saved = km003c_lib::write_atomically(&path, |partial| {
+                let mut out = std::io::BufWriter::new(std::fs::File::create(partial)?);
+                written = (file.write)(&mut out).map_err(std::io::Error::other)?;
+                std::io::Write::flush(&mut out)?;
+                Ok(())
             });
-            Some(result)
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Some(match saved {
+                Ok(()) => format!("Saved {written} to {name}"),
+                Err(error) => format!("Could not save {name}: {error}"),
+            })
         });
         let weak = app.as_weak();
         slint::spawn_local(async move {
-            let (Ok(Some(result)), Some(app)) = (task.await, weak.upgrade()) else {
+            let (Ok(Some(status)), Some(app)) = (task.await, weak.upgrade()) else {
                 return;
             };
-            app.global::<Chart>()
-                .set_status(result.unwrap_or_else(|error| format!("Could not save: {error}")).into());
+            app.global::<Chart>().set_status(status.into());
             app.global::<crate::FilesTab>().invoke_captures_refresh();
         })
         .expect("called on the Slint event loop");
     });
+}
+
+/// Where to save `file`, asked with the system's dialog.
+#[cfg(not(target_os = "android"))]
+fn ask_where(recordings: &std::path::Path, file: &SaveFile) -> Option<std::path::PathBuf> {
+    let _ = std::fs::create_dir_all(recordings);
+    let extension = std::path::Path::new(&file.name).extension()?.to_string_lossy();
+    rfd::FileDialog::new()
+        .add_filter(format!(".{extension}"), &[&extension])
+        .set_directory(recordings)
+        .set_file_name(&file.name)
+        .save_file()
+}
+
+#[cfg(target_os = "android")]
+fn ask_where(_: &std::path::Path, _: &SaveFile) -> Option<std::path::PathBuf> {
+    None
 }

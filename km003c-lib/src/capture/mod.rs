@@ -72,15 +72,15 @@ const TOPIC_MARKER: &str = "/marker";
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum CaptureError {
-    #[error("not a km003c capture: {0}")]
+    #[error("not a .km003c recording: {0}")]
     NotACapture(String),
-    #[error("capture format {0} is newer than this program reads")]
+    #[error("the recording's format {0} is newer than this program reads")]
     UnsupportedFormat(String),
     #[error("corrupt {what}: {detail}")]
     Corrupt { what: &'static str, detail: String },
     /// The file declares more rows than the reader allows: a capture longer
     /// than the limit, or a small file built to expand into a huge one.
-    #[error("the capture holds more than {limit} rows")]
+    #[error("the recording holds more than {limit} rows")]
     TooLarge { limit: usize },
     #[error(transparent)]
     Mcap(#[from] mcap::McapError),

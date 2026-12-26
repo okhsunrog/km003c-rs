@@ -14,7 +14,7 @@ use tracing::warn;
 
 use crate::adcqueue::SampleRate;
 use crate::measurement::Metric;
-use crate::recording::RecordingFormat;
+use crate::table::TableFormat;
 
 /// How the chart's value axes follow the data.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,16 +53,14 @@ pub struct Preferences {
     /// Width of the time window the chart follows the meter with, `None` for
     /// all data.
     pub time_window_seconds: Option<f64>,
-    pub recording_format: RecordingFormat,
+    /// The format tables were last saved in.
+    pub table_format: TableFormat,
     /// Also read the firmware's Type-C and protocol-engine trace.
     pub pd_trace_enabled: bool,
     /// Leave GoodCRC acknowledgements out of the PD log.
     pub pd_hide_good_crc: bool,
     /// The series the chart shows.
     pub chart_series: Vec<Metric>,
-    /// Record `.km003c` captures rather than tables in
-    /// [`Self::recording_format`].
-    pub record_captures: bool,
     /// Captures include the meter's serial number and UUID.
     pub identify_in_captures: bool,
     /// How the chart's value axes follow the data.
@@ -79,11 +77,10 @@ impl Default for Preferences {
             ui_scale: 1.0,
             sample_rate: SampleRate::Sps50,
             time_window_seconds: Some(30.0),
-            recording_format: RecordingFormat::Parquet,
+            table_format: TableFormat::Csv,
             pd_trace_enabled: false,
             pd_hide_good_crc: true,
             chart_series: vec![Metric::Voltage, Metric::Current],
-            record_captures: true,
             identify_in_captures: false,
             y_scale: PlotScaleMode::Stable,
             y_ranges: std::collections::BTreeMap::new(),
@@ -211,7 +208,7 @@ mod tests {
         let preferences = Preferences {
             sample_rate: SampleRate::Sps1000,
             time_window_seconds: None,
-            recording_format: RecordingFormat::Csv,
+            table_format: TableFormat::Parquet,
             pd_trace_enabled: true,
             pd_hide_good_crc: false,
             chart_series: vec![Metric::Power, Metric::Cc1],

@@ -1,21 +1,21 @@
-//! The recording schema: one table of columns, and the row and column types
-//! it declares.
+//! The measurement table's schema: one list of columns, and the row and
+//! column types it declares.
 
 // Without a table writer only the row type is used, as by `watch --json`.
 #![cfg_attr(not(feature = "tables"), allow(dead_code))]
 
 use crate::measurement::MeasurementSample;
-use crate::offline_view::{OfflineRecordingView, OfflineViewSample};
+use crate::offline_view::{OfflineLogView, OfflineViewSample};
 
-/// Declares the recording schema: each line is a column, in file order, with
+/// Declares the measurement table: each line is a column, in file order, with
 /// its Rust type, and `[offline]` for the columns an offline log stores.
 ///
 /// From the one list come [`MeasurementRow`], [`MeasurementColumns`],
 /// [`COLUMNS`], and the cells a row or an offline sample fills in.
-macro_rules! recording_schema {
+macro_rules! measurement_schema {
     ($($field:ident: $ty:ty $([$offline:ident])?),* $(,)?) => {
-        /// One measurement as a row of the recording schema: the columns of
-        /// Parquet and CSV recordings, by the same names, and with `serde`
+        /// One measurement as a row of the measurement table: the columns of
+        /// Parquet and CSV files, by the same names, and with `serde`
         /// the `sample` records of `km003c watch --json`. The units are in
         /// the names: µV, µA, µW, µAh and µWh.
         #[derive(Debug, Default, Clone, Copy, PartialEq)]
@@ -25,7 +25,7 @@ macro_rules! recording_schema {
             $(pub $field: $ty,)*
         }
 
-        /// The columns of the recording schema, in file order.
+        /// The columns of the measurement table, in file order.
         pub(crate) const COLUMNS: [Column; COLUMN_COUNT] = [$(Column {
             name: stringify!($field),
             kind: <$ty as ColumnValue>::KIND,
@@ -43,21 +43,21 @@ macro_rules! recording_schema {
             /// The sample's cells; the columns an offline log does not
             /// store are empty.
             pub(crate) fn cells(&self) -> Cells {
-                [$(recording_schema!(@cell self, $field $(, $offline)?)),*]
+                [$(measurement_schema!(@cell self, $field $(, $offline)?)),*]
             }
         }
 
         /// Measurements by column, named and typed as the columns of Parquet
-        /// and CSV recordings. The columns a recording stored on the meter
+        /// and CSV tables. The columns a log stored on the meter
         /// lacks (its device time, sample quality, CC and D+/D−) are
         /// `Option`s: whole for measurements from a stream or a capture,
-        /// `None` for such a recording.
+        /// `None` for such a log.
         ///
         /// Plain vectors, for computing on directly or handing to a data
         /// frame library, as with polars:
         ///
         /// ```ignore
-        /// use km003c_lib::recording::{ColumnValues, MeasurementColumns};
+        /// use km003c_lib::table::{ColumnValues, MeasurementColumns};
         /// use polars::prelude::*;
         ///
         /// fn to_dataframe(columns: MeasurementColumns) -> PolarsResult<DataFrame> {
@@ -77,14 +77,14 @@ macro_rules! recording_schema {
         #[derive(Debug, Clone, PartialEq)]
         #[allow(missing_docs)]
         pub struct MeasurementColumns {
-            $(pub $field: recording_schema!(@column $ty $(, $offline)?),)*
+            $(pub $field: measurement_schema!(@column $ty $(, $offline)?),)*
         }
 
         impl Default for MeasurementColumns {
             /// No rows, with every column present.
             fn default() -> Self {
                 Self {
-                    $($field: recording_schema!(@empty $($offline)?),)*
+                    $($field: measurement_schema!(@empty $($offline)?),)*
                 }
             }
         }
@@ -94,16 +94,16 @@ macro_rules! recording_schema {
             pub fn from_rows(rows: impl IntoIterator<Item = MeasurementRow>) -> Self {
                 let mut columns = Self::default();
                 for row in rows {
-                    $(recording_schema!(@push columns.$field, row.$field $(, $offline)?);)*
+                    $(measurement_schema!(@push columns.$field, row.$field $(, $offline)?);)*
                 }
                 columns
             }
 
-            /// A recording stored on the meter, by column; the columns it
+            /// A log stored on the meter, by column; the columns it
             /// does not store are `None`.
-            pub fn from_offline(view: &OfflineRecordingView) -> Self {
+            pub fn from_offline(view: &OfflineLogView) -> Self {
                 Self {
-                    $($field: recording_schema!(@offline_column view, $field $(, $offline)?),)*
+                    $($field: measurement_schema!(@offline_column view, $field $(, $offline)?),)*
                 }
             }
 
@@ -112,7 +112,7 @@ macro_rules! recording_schema {
             pub fn into_named(self) -> impl Iterator<Item = (&'static str, ColumnValues)> {
                 let mut named = Vec::with_capacity(COLUMN_COUNT);
                 $(
-                    if let Some(values) = recording_schema!(@present self.$field $(, $offline)?) {
+                    if let Some(values) = measurement_schema!(@present self.$field $(, $offline)?) {
                         named.push((stringify!($field), ColumnValue::into_values(values)));
                     }
                 )*
@@ -125,11 +125,11 @@ macro_rules! recording_schema {
                 mut take: impl FnMut(&'static str) -> Option<ColumnValues>,
             ) -> Result<Self, String> {
                 let columns = Self {
-                    $($field: recording_schema!(@take take, $field, $ty $(, $offline)?),)*
+                    $($field: measurement_schema!(@take take, $field, $ty $(, $offline)?),)*
                 };
                 let rows = columns.len();
                 let mut lengths = Vec::new();
-                $(lengths.push((stringify!($field), recording_schema!(@length columns.$field $(, $offline)?)));)*
+                $(lengths.push((stringify!($field), measurement_schema!(@length columns.$field $(, $offline)?)));)*
                 match lengths.into_iter().find(|(_, length)| length.is_some_and(|length| length != rows)) {
                     Some((name, _)) => Err(format!("column {name} is not as long as elapsed_us")),
                     None => Ok(columns),
@@ -175,7 +175,7 @@ macro_rules! recording_schema {
     (@cell $sample:ident, $field:ident) => { None };
 }
 
-recording_schema! {
+measurement_schema! {
     elapsed_us: u64 [offline],
     sample_index: u64 [offline],
     device_time_ms: u32,
@@ -200,7 +200,7 @@ recording_schema! {
     dm_uv: i64,
 }
 
-/// A column of a table: of the recording schema, or of the PD table.
+/// A column of a table: of the measurement table, or of the PD table.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Column {
     pub(crate) name: &'static str,
@@ -248,7 +248,7 @@ impl std::fmt::Display for Cell<'_> {
 /// A row as cells in column order; `None` where a value is unavailable.
 pub(crate) type Cells = [Option<Cell<'static>>; COLUMN_COUNT];
 
-/// The values of one column, typed as the recording schema types it.
+/// The values of one column, typed as the measurement table types it.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColumnValues {
     U32(Vec<u32>),

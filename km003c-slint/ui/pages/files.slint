@@ -14,8 +14,7 @@ import {
     TextButton,
 } from "@material";
 
-// Recording, the captures in the recordings folder and the recordings stored
-// on the meter.
+// Recording, the recordings in their folder and the logs stored on the meter.
 export component FilesPage inherits ScrollView {
     horizontal_scrollbar_policy: ScrollBarPolicy.always_off;
     content-width: self.visible-width;
@@ -39,14 +38,6 @@ export component FilesPage inherits ScrollView {
                 MaterialText {
                     text: "Live recording";
                     style: MaterialTypography.title_medium;
-                }
-
-                Disableable {
-                    enabled: !FilesTab.recording;
-                    SegmentedButton {
-                        items: [{ text: "KM003C capture" }, { text: "Parquet" }, { text: "CSV" }];
-                        current_index <=> FilesTab.recording-format-index;
-                    }
                 }
 
                 HorizontalLayout {
@@ -75,7 +66,7 @@ export component FilesPage inherits ScrollView {
                     wrap: word-wrap;
                 }
                 MaterialText {
-                    text: Chart.browser ? "Recordings download when they stop." : "Saved to " + FilesTab.recordings-dir;
+                    text: Chart.browser ? "A recording stays on this page until you save it." : "Recorded to " + FilesTab.recordings-dir;
                     style: MaterialTypography.label_small;
                     color: MaterialPalette.on_surface_variant;
                     wrap: word-wrap;
@@ -83,12 +74,12 @@ export component FilesPage inherits ScrollView {
             }
         }
 
-        if !Chart.browser: MaterialText {
-            text: "Captures";
+        MaterialText {
+            text: "Recordings";
             style: MaterialTypography.title_medium;
         }
-        if !Chart.browser && FilesTab.capture-rows.length == 0: MaterialText {
-            text: "Recorded and saved captures appear here.";
+        if FilesTab.capture-rows.length == 0: MaterialText {
+            text: "Recordings appear here, to open and save as something else.";
             style: MaterialTypography.body_small;
             color: MaterialPalette.on_surface_variant;
         }
@@ -105,7 +96,7 @@ export component FilesPage inherits ScrollView {
                 alignment: center;
                 horizontal-stretch: 1;
                 MaterialText {
-                    text: "Stored on the meter";
+                    text: "Logs on the meter";
                     style: MaterialTypography.title_medium;
                 }
 
@@ -128,15 +119,13 @@ export component FilesPage inherits ScrollView {
             }
         }
 
-        // Rows in the page's own scrolling, as the captures above: a list
+        // Rows in the page's own scrolling, as the recordings above: a list
         // scrolling inside it would fight it for the finger.
         for row[index] in FilesTab.offline-rows: OfflineRowView {
                 entry: row;
                 enabled: !FilesTab.offline-busy && !FilesTab.recording;
                 action: "Open";
-                other-action: "Export";
                 act => { FilesTab.offline-open(index); }
-                other => { FilesTab.offline-export(index); }
         }
     }
 }

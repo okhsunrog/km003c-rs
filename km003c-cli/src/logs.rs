@@ -3,23 +3,23 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
-use km003c_lib::recording::{RecordingFormat, RecordingMetadata, write_offline_recording};
+use km003c_lib::table::{TableFormat, TableMetadata, write_atomically, write_stored};
 use km003c_lib::uom::si::power::watt;
 use km003c_lib::uom::si::time::{millisecond, second};
-use km003c_lib::{KM003C, LogMetadata, OfflineLog, OfflineRecordingView};
+use km003c_lib::{KM003C, LogMetadata, OfflineLog, OfflineLogView};
 use serde_json::json;
 
 use crate::Result;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
-    /// List the recordings stored on the meter.
+    /// List the logs stored on the meter.
     List {
         /// Print machine-readable metadata.
         #[arg(long)]
         json: bool,
     },
-    /// Download a recording as CSV, Parquet, or JSON.
+    /// Download a log as a CSV or Parquet table, or as JSON.
     Download(DownloadArgs),
 }
 
@@ -38,10 +38,10 @@ pub struct DownloadArgs {
 #[derive(Debug, Args)]
 #[group(required = true, multiple = false)]
 pub struct Selection {
-    /// Zero-based index printed by `recordings list`.
+    /// Zero-based index printed by `logs list`.
     #[arg(short, long)]
     pub index: Option<usize>,
-    /// Select the highest numbered `A<number>.d` recording; no timestamps are available.
+    /// Select the highest numbered `A<number>.d`; the meter keeps no dates.
     #[arg(long)]
     pub latest: bool,
 }
@@ -101,7 +101,7 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
     match command {
         Command::List { json } => {
             if !json && catalog.is_empty() {
-                println!("No offline logs are stored on the device.");
+                println!("The meter has no logs.");
             } else {
                 print_metadata_list(&catalog, json)?;
             }
@@ -117,7 +117,7 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
             }
             let log = device.download_offline_log(metadata).await?;
             let count = log.samples.len();
-            let metadata = RecordingMetadata::from(device.state().ok_or("device information is unavailable")?);
+            let metadata = TableMetadata::from(device.state().ok_or("device information is unavailable")?);
             write_log(&path, format, &metadata, log)?;
             println!("Wrote {count} samples to {}", path.display());
         }
@@ -125,7 +125,7 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
     Ok(())
 }
 
-fn write_log(path: &Path, format: OutputFormat, metadata: &RecordingMetadata, log: OfflineLog) -> Result {
+fn write_log(path: &Path, format: OutputFormat, metadata: &TableMetadata, log: OfflineLog) -> Result {
     match format {
         OutputFormat::Json => {
             let mut writer = BufWriter::new(File::options().write(true).create_new(true).open(path)?);
@@ -134,10 +134,14 @@ fn write_log(path: &Path, format: OutputFormat, metadata: &RecordingMetadata, lo
         }
         OutputFormat::Csv | OutputFormat::Parquet => {
             let format = match format {
-                OutputFormat::Csv => RecordingFormat::Csv,
-                _ => RecordingFormat::Parquet,
+                OutputFormat::Csv => TableFormat::Csv,
+                _ => TableFormat::Parquet,
             };
-            write_offline_recording(path, format, metadata, &OfflineRecordingView::new(log))?;
+            let view = OfflineLogView::new(log);
+            write_atomically(path, |partial| {
+                write_stored(File::create(partial)?, format, metadata, &view, 0..view.samples.len())?;
+                Ok(())
+            })?;
         }
     }
     Ok(())
@@ -145,16 +149,12 @@ fn write_log(path: &Path, format: OutputFormat, metadata: &RecordingMetadata, lo
 
 fn select_log<'a>(catalog: &'a [LogMetadata], selection: &Selection) -> Result<&'a LogMetadata> {
     if catalog.is_empty() {
-        return Err("no offline logs are stored on the device".into());
+        return Err("the meter has no logs".into());
     }
     if let Some(index) = selection.index {
-        return catalog.get(index).ok_or_else(|| {
-            format!(
-                "offline log index {index} is out of range; device reported {} logs",
-                catalog.len()
-            )
-            .into()
-        });
+        return catalog
+            .get(index)
+            .ok_or_else(|| format!("there is no log {index}; the meter has {}", catalog.len()).into());
     }
     let mut numbered = Vec::with_capacity(catalog.len());
     for metadata in catalog {
@@ -163,14 +163,14 @@ fn select_log<'a>(catalog: &'a [LogMetadata], selection: &Selection) -> Result<&
             .strip_prefix('A')
             .and_then(|name| name.strip_suffix(".d"))
             .and_then(|number| number.parse::<u32>().ok())
-            .ok_or_else(|| format!("cannot determine latest recording from filename {filename:?}; use --index"))?;
+            .ok_or_else(|| format!("cannot tell the latest log by the name {filename:?}; use --index"))?;
         numbered.push((number, metadata));
     }
     numbered
         .into_iter()
         .max_by_key(|(number, _)| *number)
         .map(|(_, metadata)| metadata)
-        .ok_or_else(|| "no offline logs are stored on the device".into())
+        .ok_or_else(|| "the meter has no logs".into())
 }
 
 fn metadata_json(metadata: &LogMetadata) -> serde_json::Value {
@@ -243,7 +243,7 @@ fn print_metadata_list(metadata: &[LogMetadata], as_json: bool) -> Result {
             if index > 0 {
                 println!();
             }
-            println!("Offline log #{index}");
+            println!("Log #{index}");
             print_metadata(entry)?;
         }
     }
@@ -286,7 +286,7 @@ fn write_json(mut writer: impl Write, log: &OfflineLog) -> Result {
 
 #[cfg(test)]
 mod tests {
-    use km003c_lib::recording::read_recording;
+    use km003c_lib::table::read_table;
     use km003c_lib::uom::si::electric_charge::microampere_hour;
     use km003c_lib::uom::si::energy::microwatt_hour;
     use km003c_lib::uom::si::f64::{ElectricCharge, Energy, Time};
@@ -375,10 +375,10 @@ mod tests {
     #[test]
     fn format_is_inferred_from_the_output_path_and_explicit_conflicts_fail() {
         for (filename, expected) in [
-            ("recording.csv", OutputFormat::Csv),
-            ("recording.PARQUET", OutputFormat::Parquet),
-            ("recording.json", OutputFormat::Json),
-            ("recording", OutputFormat::Csv),
+            ("log.csv", OutputFormat::Csv),
+            ("log.PARQUET", OutputFormat::Parquet),
+            ("log.json", OutputFormat::Json),
+            ("log", OutputFormat::Csv),
         ] {
             let mut args = DownloadArgs {
                 selection: Selection {
@@ -397,7 +397,7 @@ mod tests {
     }
 
     #[test]
-    fn default_path_names_the_recording_and_drops_device_directories() {
+    fn default_path_names_the_log_and_drops_device_directories() {
         assert_eq!(
             default_output_path(&metadata(b"A01.d"), OutputFormat::Csv),
             PathBuf::from("km003c-A01.csv")
@@ -420,13 +420,13 @@ mod tests {
     }
 
     #[test]
-    fn csv_and_parquet_use_the_shared_recording_schema_and_preserve_values() {
-        let device = RecordingMetadata::new("KM003C", "test", "123");
+    fn csv_and_parquet_use_the_shared_measurement_schema_and_preserve_values() {
+        let device = TableMetadata::new("KM003C", "test", "123");
         for format in [OutputFormat::Csv, OutputFormat::Parquet] {
             let path =
                 std::env::temp_dir().join(format!("km003c-export-{}.{}", std::process::id(), format.extension()));
             write_log(&path, format, &device, captured_log()).unwrap();
-            let columns = read_recording(&path).unwrap().columns;
+            let columns = read_table(&path).unwrap().columns;
             assert_eq!(columns.len(), 1);
             assert_eq!(columns.vbus_uv, [4_999_553]);
             assert_eq!(columns.ibus_ua, [-1_904_607]);

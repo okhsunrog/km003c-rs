@@ -46,7 +46,7 @@ export component MeterHeader inherits HorizontalLayout {
     }
 
     if Chart.desktop: IconButton {
-        icon: AppIcons.folder; tooltip: "Open capture…";
+        icon: AppIcons.folder; tooltip: "Open recording…";
         clicked => { Chart.open(); }
     }
     if !Layout.compact: TextButton {

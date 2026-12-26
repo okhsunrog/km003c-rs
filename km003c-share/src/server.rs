@@ -102,7 +102,7 @@ impl ApiError {
     }
 
     fn not_found() -> Self {
-        Self::new(StatusCode::NOT_FOUND, "not_found", "no such capture")
+        Self::new(StatusCode::NOT_FOUND, "not_found", "no such recording")
     }
 }
 
@@ -293,7 +293,7 @@ async fn upload(
                 ApiError::new(
                     StatusCode::BAD_REQUEST,
                     "invalid_capture",
-                    "the file could not be read as a capture",
+                    "the file could not be read as a recording",
                 )
             })?
             .map_err(|error| {
@@ -311,7 +311,7 @@ async fn upload(
             StatusCode::BAD_REQUEST,
             "capture_too_long",
             format!(
-                "the capture runs {}; the limit is {}",
+                "the recording runs {}; the limit is {}",
                 format_duration(summary.duration_ms),
                 format_duration(max_ms)
             ),
@@ -536,11 +536,11 @@ async fn link_page(State(state): State<AppState>, Path(id): Path<String>) -> Res
     };
     let summary = record.summary();
     let title = summary.as_ref().map_or_else(
-        || record.name.clone().unwrap_or_else(|| "KM003C capture".to_string()),
+        || record.name.clone().unwrap_or_else(|| "KM003C recording".to_string()),
         |summary| summary.headline(record.name.as_deref()),
     );
     let description = summary.as_ref().map_or_else(
-        || "A USB PD capture from a KM003C meter".to_string(),
+        || "A USB PD recording from a KM003C meter".to_string(),
         CaptureSummary::description,
     );
     let config = &state.config;

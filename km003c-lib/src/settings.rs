@@ -564,7 +564,7 @@ impl Settings {
         let mut lines = vec![
             ("Sample rate at start", self.saved_sample_rate().to_string()),
             (
-                "Recording on the meter",
+                "The meter's own log",
                 format!(
                     "every {:.0} s, from {:.0} mA to {:.0} mA, up to {} samples",
                     self.record_interval().get::<second>(),
@@ -573,7 +573,7 @@ impl Settings {
                     self.record_max_samples()
                 ),
             ),
-            ("Next recording file", format!("{}…", self.record_file_letter())),
+            ("Next log file", format!("{}…", self.record_file_letter())),
         ];
         if let Some(name) = self.device_name() {
             lines.push(("Device name", name.to_string()));

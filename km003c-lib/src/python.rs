@@ -305,7 +305,7 @@ pub fn parse_streaming_auth_response<'py>(py: Python<'py>, response: &[u8]) -> O
     Some(dict.into_any())
 }
 
-/// Parse one 48-byte offline recording catalog entry.
+/// Parse one 48-byte catalog entry of a log stored on the meter.
 ///
 /// Args:
 ///     data: Exactly 48 bytes of `LogMetadata` payload
@@ -320,7 +320,7 @@ pub fn parse_log_metadata(data: &[u8]) -> PyResult<LogMetadata> {
     LogMetadata::from_bytes(data).map_err(|error| pyo3::exceptions::PyValueError::new_err(error.to_string()))
 }
 
-/// Parse a downloaded offline recording into its samples.
+/// Parse a log downloaded from the meter into its samples.
 ///
 /// Args:
 ///     data: Raw sample bytes, a multiple of 16

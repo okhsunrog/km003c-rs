@@ -39,9 +39,6 @@ usb-ids = { version = "1.2026.6", optional = true }
 futures-util = { version = "0.3.34", default-features = false }
 serde_json = { version = "1.0.151", optional = true }
 parquet = { version = "58", default-features = false, optional = true }
-zip = { version = "9.9", default-features = false, features = ["deflate-flate2"], optional = true }
-# Deflate in pure Rust, for the browser too.
-flate2 = { version = "1.1", default-features = false, features = ["rust_backend"], optional = true }
 hmac = { version = "0.13.0", optional = true }
 sha1 = { version = "0.11.0", optional = true }
 base64 = { version = "0.23.1", optional = true }
@@ -56,8 +53,6 @@ percent-encoding = { version = "2.3.2", optional = true }
 
 [features]
 default = []
-# Browser recording and download backend, without native file threads.
-browser = ["tables"]
 python = ["dep:pyo3"]
 serde = ["dep:serde", "uom/serde"]
 usbpd = ["dep:usbpd"]
@@ -66,9 +61,8 @@ usb-ids = ["dep:usb-ids"]
 # Parquet and CSV tables: exports of captures and offline logs, and reading
 # the files back.
 tables = ["dep:parquet", "dep:tempfile"]
-# Exports of a capture: the PD table, the PD log as text and JSON, and a zip
-# bundle of everything.
-export = ["tables", "capture", "usbpd", "serde", "dep:serde_json", "dep:zip", "dep:flate2"]
+# Tables of a capture: its measurements, PD messages and markers.
+export = ["tables", "capture", "usbpd"]
 # `.km003c` captures: MCAP files of raw responses, AdcQueue columns in pco.
 capture = ["dep:mcap", "dep:pco", "dep:prost"]
 # Front-end preferences saved as JSON.
@@ -100,7 +94,6 @@ web-time = "1"
 getrandom = { version = "0.4", features = ["wasm_js"] }
 js-sys = "0.3"
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Window", "Document", "HtmlAnchorElement", "Blob", "Url"] }
 
 [dev-dependencies]
 serde_json = "1.0.151"

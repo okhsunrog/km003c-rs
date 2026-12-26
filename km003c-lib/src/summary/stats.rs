@@ -49,7 +49,7 @@ pub struct Stats {
     pub charge_throughput_uah: f64,
     pub energy_throughput_uwh: f64,
     /// Means over time of CC1, CC2, D+ and D−, in µV; `None` for a
-    /// recording stored on the meter, which lacks them.
+    /// log stored on the meter, which lacks them.
     pub lines_uv: Option<[f64; 4]>,
 }
 
@@ -166,7 +166,7 @@ impl Stats {
         })
     }
 
-    /// Samples of a recording stored on the meter. What flowed is what the
+    /// Samples of a log stored on the meter. What flowed is what the
     /// meter counted, between samples too, not what they integrate to.
     pub(crate) fn of_stored(samples: &[OfflineViewSample], count: usize) -> Option<Self> {
         let sums = sum_up(

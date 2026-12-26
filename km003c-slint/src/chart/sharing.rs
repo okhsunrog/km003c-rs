@@ -2,11 +2,11 @@
 
 use super::*;
 
-/// Saves a part of the shown data.
-pub(super) type Saver = Rc<dyn Fn(&App, Capture)>;
-
 /// Called back on the UI thread with a request's outcome.
 pub type Done<T> = Box<dyn FnOnce(&App, Result<T, String>)>;
+
+/// Makes the bytes of a file to upload.
+pub type Prepare = Box<dyn FnOnce() -> Result<Vec<u8>, String> + Send>;
 
 /// The requests to the sharing service, made the platform's way. Each
 /// answers on the UI thread.
@@ -23,11 +23,11 @@ pub trait Sharer {
         done: Done<crate::share::Shared>,
     );
     fn download(&self, app: &App, id: String, done: Done<Vec<u8>>);
-    /// The bytes of `capture` as a file. Compressing a long capture takes a
-    /// while, so a platform with threads does it off the UI thread; this
-    /// default does it here.
-    fn prepare(&self, app: &App, capture: Capture, done: Done<Vec<u8>>) {
-        done(app, encode(&capture));
+    /// Do `work`, which makes the file to upload. Compressing a long part
+    /// takes a while, so a platform with threads does it off the UI thread;
+    /// this default does it here.
+    fn prepare(&self, app: &App, work: Prepare, done: Done<Vec<u8>>) {
+        done(app, work());
     }
 }
 
@@ -48,16 +48,12 @@ pub(super) fn show_share_step(app: &App, step: ShareStep, text: impl Into<Shared
     ui.set_share_text(text.into());
 }
 
-/// A capture's bytes, as a file.
-pub fn encode(capture: &Capture) -> Result<Vec<u8>, String> {
-    let sink = std::io::Cursor::new(Vec::new());
+/// Write a capture as a file.
+pub(super) fn encode_to(out: &mut dyn saving::Sink, capture: &Capture) -> Result<(), String> {
     let mut writer =
-        km003c_lib::capture::CaptureWriter::new(sink, &capture.metadata, false).map_err(|error| error.to_string())?;
+        km003c_lib::capture::CaptureWriter::new(out, &capture.metadata, false).map_err(|error| error.to_string())?;
     writer.write_capture(capture).map_err(|error| error.to_string())?;
-    writer
-        .finish()
-        .map(std::io::Cursor::into_inner)
-        .map_err(|error| error.to_string())
+    writer.finish().map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// Set how the app talks to the sharing service.
@@ -76,36 +72,54 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
         show_share_step(
             app,
             ShareStep::Failed,
-            "A recording stored on the meter holds measurements only: export it from Files to send it.",
+            "A log from the meter holds measurements only: save it as a table to send it.",
         );
         return;
     }
-    let capture = match (selected, s.selection) {
-        (true, Some(range)) => doc.part(range),
-        (true, None) => return,
-        (false, _) => doc.capture.clone(),
+    let whole = &doc.capture;
+    let (samples, packets, prepare): (_, _, Prepare) = match (selected, s.selection, &doc.file) {
+        (true, Some(range), _) => match doc.part(range) {
+            Ok(part) => (
+                part.adc_sample_count(),
+                part.pd_packets.len(),
+                Box::new(move || {
+                    let mut out = std::io::Cursor::new(Vec::new());
+                    encode_to(&mut out, &part)?;
+                    Ok(out.into_inner())
+                }),
+            ),
+            Err(error) => return show_share_step(app, ShareStep::Failed, error),
+        },
+        // As it was recorded or opened, byte for byte.
+        (false, _, Some(bytes)) => {
+            let bytes = bytes.clone();
+            (
+                whole.adc_sample_count(),
+                whole.pd_packets.len(),
+                Box::new(move || Ok(bytes.to_vec())),
+            )
+        }
+        _ => return,
     };
+    let identified = whole.metadata.serial.is_some();
     let ui = app.global::<Chart>();
     let name = match ui.get_name().as_str() {
         "" => "KM003C live".to_string(),
         name => name.trim_end_matches(".km003c").to_string(),
     };
-    let samples = capture.adc_sample_count();
-    let packets = capture.pd_packets.len();
-    let identified = capture.metadata.serial.is_some();
     s.pending_share = None;
     s.share_terms = None;
     s.share_ticket += 1;
     let ticket = s.share_ticket;
     let server = sharer.server();
-    show_share_step(app, ShareStep::Asking, "Preparing the capture…");
+    show_share_step(app, ShareStep::Asking, "Preparing the recording…");
     drop(doc);
     drop(s);
     let state = state.clone();
     let preparer = sharer.clone();
     preparer.prepare(
         app,
-        capture,
+        prepare,
         Box::new(move |app, bytes| {
             // Closed, or replaced by another share, while it was prepared.
             if state.borrow().share_ticket != ticket {
@@ -117,7 +131,7 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
                     return show_share_step(
                         app,
                         ShareStep::Failed,
-                        format!("Could not prepare the capture: {error}"),
+                        format!("Could not prepare the recording: {error}"),
                     );
                 }
             };
@@ -150,7 +164,7 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
                             app,
                             ShareStep::Failed,
                             format!(
-                                "The capture takes {:.1} MB; {server} takes up to {:.1} MB. Select a shorter range.",
+                                "The recording takes {:.1} MB; {server} takes up to {:.1} MB. Select a shorter range.",
                                 size as f64 / 1e6,
                                 info.max_upload_bytes as f64 / 1e6
                             ),
@@ -199,7 +213,7 @@ pub(super) fn upload_pending(app: &App, state: &Shared) {
                 show_share_step(
                     app,
                     ShareStep::Done,
-                    "Anyone with this link can open the capture. The code deletes it: keep it if you may want to, \
+                    "Anyone with this link can open the recording. The code deletes it: keep it if you may want to, \
                      as it is shown only now.",
                 );
             }
@@ -212,13 +226,13 @@ pub(super) fn upload_pending(app: &App, state: &Shared) {
 pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
     let ui = app.global::<Chart>();
     let Some(id) = crate::share::link_id(link) else {
-        ui.set_status(format!("Not a link to a shared capture: {link}").into());
+        ui.set_status(format!("Not a link to a shared recording: {link}").into());
         return;
     };
     let Some(sharer) = state.borrow().sharer.clone() else {
         return;
     };
-    ui.set_status("Downloading the shared capture…".into());
+    ui.set_status("Downloading the shared recording…".into());
     let state = state.clone();
     sharer.download(
         app,
@@ -227,14 +241,14 @@ pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
             let opened = bytes.and_then(|bytes| Document::decode(&bytes, State::entry_filter(app)));
             match opened {
                 Ok((doc, truncated)) => {
-                    open_capture(app, &state, &format!("Shared capture {id}"), doc, truncated);
+                    open_capture(app, &state, &format!("Shared recording {id}"), doc, truncated);
                     if let Some(time) = time {
                         show_time(app, &state, time);
                     }
                 }
                 Err(error) => app
                     .global::<Chart>()
-                    .set_status(format!("Could not open the shared capture: {error}").into()),
+                    .set_status(format!("Could not open the shared recording: {error}").into()),
             }
         }),
     );

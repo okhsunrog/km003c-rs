@@ -160,11 +160,8 @@ export struct OfflineRow {
 export component OfflineRowView inherits Rectangle {
     in property <OfflineRow> entry;
     in property <bool> enabled;
-    in property <string> action: "Export";
-    // A second, lesser action, when not empty.
-    in property <string> other-action;
+    in property <string> action;
     callback act();
-    callback other();
 
     height: layout.preferred-height;
 
@@ -192,11 +189,6 @@ export component OfflineRowView inherits Rectangle {
             }
         }
 
-        if root.other-action != "": TextButton {
-            text: root.other-action;
-            enabled: root.enabled;
-            clicked => { root.other(); }
-        }
         TonalButton {
             text: root.action;
             enabled: root.enabled;
@@ -218,19 +210,15 @@ export component Toast inherits Rectangle {
     in property <string> text;
     in property <string> action;
     callback act();
-    private property <bool> shown;
-    public function show() {
-        self.shown = true;
-        timer.restart();
-    }
-    public function hide() { self.shown = false; }
-    timer := Timer {
-        interval: 6s;
-        running: false;
-        triggered => {
-            self.stop();
-            root.shown = false;
-        }
+    // Seconds it still shows.
+    private property <int> left;
+    private property <bool> shown: self.left > 0;
+    public function show() { self.left = 6; }
+    public function hide() { self.left = 0; }
+    Timer {
+        interval: 1s;
+        running: root.shown;
+        triggered => { root.left -= 1; }
     }
     if root.shown: Rectangle {
         width: min(root.width - 24px, 560px);

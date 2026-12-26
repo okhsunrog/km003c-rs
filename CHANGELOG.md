@@ -17,24 +17,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     sent each, its decoded fields and what it answers. A selected range is
     summed up (means, extremes, charge and energy), and can be saved or
     shared.
-  - Records `.km003c` captures, or Parquet and CSV with the PD messages in a
-    second table, and goes on when the meter was unplugged for a while. Opens
-    or exports the recordings stored on the meter.
+  - Records everything the meter sends, and goes on when it was unplugged
+    for a while. A recording, a selected range or a log the meter stored
+    itself saves as a file of its own, or as a CSV or Parquet table of its
+    measurements or its PD messages.
   - Shows and changes the meter's settings, and installs its firmware.
-  - Shares a capture by link through `km003c-share`, a service you can also
+  - Shares a recording by link through `km003c-share`, a service you can also
     host yourself.
-  - `--replay FILE` plays a capture as if its meter were connected.
-- **Captures.** A `.km003c` file keeps what the meter sent, samples and PD
+  - `--replay FILE` plays a recording as if its meter were connected.
+- **Recordings.** A `.km003c` file keeps what the meter sent, samples and PD
   messages on one time axis, about 3 KB/s at 1000 SPS, so decoding improves
   with the software that opens it. One cut short by a crash opens up to its
   last seconds.
 - **CLI.** One `km003c` command, in the release archives too:
-  - `record` writes captures, rides out a meter that goes away and comes
+  - `record` writes recordings, rides out a meter that goes away and comes
     back, and takes markers while it runs; `watch` shows the same stream as
     text or JSON Lines.
-  - `inspect` sums a capture up: statistics over all of it, an interval or
-    windows, the PD contracts in turn and the PD messages. `export` writes
-    it as Parquet, CSV, text, JSON or a zip of everything.
+  - `inspect` sums a recording up: statistics over all of it, an interval or
+    windows, the PD contracts in turn and the PD messages, as text or JSON.
+    `export` makes a CSV or Parquet table of its measurements, its PD
+    messages or its markers.
   - `settings` shows and changes the meter's settings, `firmware` lists,
     downloads and installs firmware, and `cable` reads a cable's e-marker.
 - **Firmware 2.x.** Replies are decoded by the meter's firmware version.
@@ -57,8 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     display; `KM003C::write_settings` changes it. `firmware` has the
     installer.
   - Features: `capture`, `tables` (Parquet and CSV), `export`,
-    `preferences`, `firmware-catalog`, `usb-ids` (vendor names) and
-    `browser`, for WebAssembly.
+    `preferences`, `firmware-catalog` and `usb-ids` (vendor names). It also
+    builds for WebAssembly.
 - **Python.** One wheel per platform for every CPython from 3.8 up, and a
   source distribution. `parse_packet`, `parse_packet_with_graph_rate` and
   `parse_raw_adc_data` take the meter's `firmware` version.
@@ -67,13 +69,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **Breaking:** the CLI's six programs are one: `adc_simple` is `km003c
   measure`, `adc_queue_simple` and `test_usbpd` are `km003c watch` and
-  `record`, `offline-log` is `km003c recordings`, `pd_trace` is `km003c
+  `record`, `offline-log` is `km003c logs`, `pd_trace` is `km003c
   debug trace` and `memory_scan` is `km003c debug memory`.
-- **Breaking:** Parquet and CSV recordings have 22 columns:
+- **Breaking:** Parquet and CSV tables of measurements have 22 columns:
   `device_time_ms`, the meter's own clock, replaces `sequence` and `marker`,
   and `discarded_repeats` and `cumulative_discarded_repeats` replace the
-  `discarded_sequence_samples` pair. The CLI writes stored recordings in the
-  same columns.
+  `discarded_sequence_samples` pair. The CLI writes the meter's logs in the same
+  columns.
 - **Breaking:** one `SampleRate` replaces `GraphSampleRate` and
   `adc::SampleRate`; in Python its `hz` is a float. The 10 kSPS rate and
   `Attribute::AdcQueue10k`, which the firmware does not have, are gone.
@@ -122,9 +124,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   into the CC2 average.
 - PD connection events were shown hours early once the meter had run for
   4.66 hours.
-- `LogMetadata::interval` read a recording's sample limit, which gave the
+- `LogMetadata::interval` read a log's sample limit, which gave the
   interval only for the usual 10 000 samples at 10 s.
-- Stored recordings failed to download when the meter's total was a little
+- The meter's logs failed to download when the meter's total was a little
   ahead of the last sample, as firmware 2.0.6 writes it. Long reads of the
   meter's memory, those downloads included, follow each reply's encryption
   flag and are split where firmware 2.0.5 mixes plain and encrypted data.

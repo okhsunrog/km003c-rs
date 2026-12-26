@@ -35,7 +35,7 @@
     const demo = params.has('demo') || (!navigator.usb && capture === null && !params.has('share'));
     if (demo) {
       const name = params.get('demo') || 'phone-live.km003c';
-      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
+      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a recording\'s name: ' + name);
       const replay = await fetch('./' + name);
       if (!replay.ok) throw new Error('Could not load ' + name);
       window.km003cReplay = { name, bytes: new Uint8Array(await replay.arrayBuffer()) };
@@ -62,7 +62,7 @@
     } else if (capture !== null) {
       // `?capture=name.km003c` opens a capture served next to the page.
       const name = capture;
-      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a capture name: ' + name);
+      if (!/^[\w.-]+\.km003c$/.test(name)) throw new Error('Not a recording\'s name: ' + name);
       const example = await fetch('./' + name);
       if (!example.ok) throw new Error('Could not load ' + name);
       load_capture(name, new Uint8Array(await example.arrayBuffer()));
