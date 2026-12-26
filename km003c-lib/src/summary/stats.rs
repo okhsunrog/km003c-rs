@@ -4,10 +4,6 @@
 use crate::measurement::{MICROSECONDS_PER_HOUR, MeasurementSample};
 use crate::offline_view::OfflineViewSample;
 
-/// The longest interval integrated, as `MeasurementAccumulator` does: past
-/// it the samples on either side say too little about what flowed between.
-const MAX_INTEGRATED_GAP_US: u64 = 32_767_000;
-
 /// The lowest, mean and highest value of a quantity, in µ-units.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Spread {
@@ -60,6 +56,8 @@ pub struct Stats {
 /// What is summed up of a sample.
 struct Point<const N: usize> {
     elapsed_us: u64,
+    /// The time since the point before is integrated.
+    continuous: bool,
     /// VBUS, IBUS, power and what else has a mean, in µ-units.
     values: [i64; N],
     charge_throughput_uah: f64,
@@ -102,7 +100,7 @@ fn sum_up<const N: usize>(points: impl Iterator<Item = Point<N>>, count: usize) 
         }
         if let Some(previous) = &previous {
             let dt = point.elapsed_us.saturating_sub(previous.elapsed_us);
-            if dt > 0 && dt <= MAX_INTEGRATED_GAP_US {
+            if point.continuous && dt > 0 {
                 integrated_us += dt;
                 for (integral, (left, right)) in integrals.iter_mut().zip(previous.values.into_iter().zip(point.values))
                 {
@@ -137,6 +135,9 @@ impl Stats {
         let sums = sum_up(
             samples.map(|sample| Point {
                 elapsed_us: sample.elapsed_us,
+                // As the accumulator does, leaving out the gaps it does: the
+                // long ones, and the meter's absence.
+                continuous: sample.missing_samples == 0 || sample.interpolated,
                 values: [
                     sample.vbus_uv,
                     sample.ibus_ua,
@@ -171,6 +172,7 @@ impl Stats {
         let sums = sum_up(
             samples.iter().map(|sample| Point {
                 elapsed_us: sample.elapsed_us,
+                continuous: true,
                 values: [sample.vbus_uv, sample.ibus_ua, sample.power_uw],
                 charge_throughput_uah: sample.charge_throughput_uah,
                 energy_throughput_uwh: sample.energy_throughput_uwh,
@@ -264,6 +266,32 @@ mod tests {
         assert_eq!(first.duration_us + second.duration_us, stats.duration_us);
         assert_eq!(first.samples + second.samples, stats.samples);
         assert!(timeline.stats(5..5).is_none());
+    }
+
+    #[test]
+    fn time_the_accumulator_left_out_is_not_integrated() {
+        // A second at 1 A, the meter away for ten and its clock started
+        // over, a second more; then a gap too long to bridge, and a second.
+        let second = |start: u32| {
+            (0..=10)
+                .map(move |n| sample(start + n * 100, 5.0, 1.0))
+                .collect::<Vec<_>>()
+        };
+        let mut timeline = timeline_of(&second(100_000));
+        timeline.restart_clock(10_000);
+        timeline.push_samples(&second(0), SampleRate::Sps10);
+        timeline.push_samples(&second(60_000), SampleRate::Sps10);
+        let stats = timeline.stats(0..timeline.samples().len()).unwrap();
+        let last = timeline.samples().back().unwrap().value;
+        assert!(
+            (stats.charge_uah - 1e6 * 3.0 / 3600.0).abs() < 1e-6,
+            "{}",
+            stats.charge_uah
+        );
+        assert!((stats.charge_uah - last.charge_uah).abs() < 1e-6);
+        assert!((stats.energy_uwh - last.energy_uwh).abs() < 1e-6);
+        assert!(!stats.both_ways(), "the throughput is what flowed one way");
+        assert!((stats.ibus_ua.mean - 1e6).abs() < 1e-6);
     }
 
     #[test]

@@ -689,6 +689,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `inspect` counted charge and energy for up to 33 s while the meter was
+  away and its clock started over, as if the current had gone on, and then
+  showed them as flowing both ways; it now leaves out the time the
+  cumulative columns leave out.
 - Closing the Slint app while it recorded lost what was recorded since the
   capture's last block, up to ten seconds or all of a short recording, left
   a file that looked complete and wrote no table. The app now finishes the
