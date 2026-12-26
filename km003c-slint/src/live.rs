@@ -614,6 +614,7 @@ impl<H: Host> Pump<H> {
                     },
                 );
                 show_meter_info(&self.app, &state);
+                apply_files(&self.app, self.recordings.connected(&state));
                 self.device = Some(state);
             }
             SessionEvent::WaitingForDevice => update_ui(&self.app, status("Waiting for the KM003C...".to_string())),

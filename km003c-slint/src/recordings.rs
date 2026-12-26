@@ -7,16 +7,17 @@ use std::io::{Seek, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::Duration;
 
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
-use km003c_lib::runtime::{Instant, SystemTime};
+use km003c_lib::runtime::{Instant, SystemTime, UnloadGuard};
 use km003c_lib::uom::si::electric_charge::milliampere_hour;
 use km003c_lib::uom::si::energy::milliwatt_hour;
 use km003c_lib::uom::si::time::second;
 use km003c_lib::{
-    DeviceState, LogMetadata, OfflineExport, OfflineExportEvent, OfflineLog, OfflineRecordingView, RecordingFormat,
-    RecordingMetadata, SampleRate, Session,
+    DeviceState, HardwareId, LogMetadata, Marker, MarkerKind, OfflineExport, OfflineExportEvent, OfflineLog,
+    OfflineRecordingView, RecordingFormat, RecordingMetadata, SampleRate, Session,
 };
 
 use crate::OfflineRow;
@@ -130,6 +131,10 @@ pub trait Host {
     fn reconnect(&mut self, session: &Session, rate: SampleRate);
 }
 
+/// How long a recording waits for a meter that went away, as `km003c
+/// record` does.
+const PATIENCE: Duration = Duration::from_secs(5 * 60);
+
 /// A capture being recorded from the session's responses.
 struct Recording<W: Write + Seek> {
     writer: CaptureWriter<W>,
@@ -137,6 +142,34 @@ struct Recording<W: Write + Seek> {
     responses: u64,
     started: Instant,
     table: Option<RecordingFormat>,
+    /// The meter it records; another one is another recording.
+    meter: (HardwareId, String),
+    link: Link,
+    last_response: Instant,
+    /// The browser keeps the recording in memory, so it asks before the
+    /// page closes.
+    unload: UnloadGuard,
+}
+
+/// What tells one meter from another: its chip's number and its serial.
+fn identity(device: &DeviceState) -> (HardwareId, String) {
+    (device.hardware_id.clone(), device.info.serial_id.clone())
+}
+
+/// Whether the meter being recorded is there.
+#[derive(Clone, Copy)]
+enum Link {
+    Up,
+    /// Gone since its last response.
+    Away(Instant),
+    /// Back after so long; its first response is still to come.
+    Back(Duration),
+}
+
+/// A capture saved whose tables are being written.
+struct Saving {
+    rest: Receiver<String>,
+    _unload: UnloadGuard,
 }
 
 /// What the Files tab does with the recordings stored on the meter.
@@ -164,9 +197,10 @@ pub struct Recordings<H: Host> {
     current: Option<Recording<H::Sink>>,
     /// What captures saved are still doing. A recording may start and stop
     /// again before the tables of the last one are written.
-    saving: Vec<Receiver<String>>,
+    saving: Vec<Saving>,
     catalog: Vec<LogMetadata>,
     stored: Stored,
+    patience: Duration,
 }
 
 impl<H: Host> Recordings<H> {
@@ -177,6 +211,7 @@ impl<H: Host> Recordings<H> {
             saving: Vec::new(),
             catalog: Vec::new(),
             stored: Stored::Idle,
+            patience: PATIENCE,
         }
     }
 
@@ -209,6 +244,10 @@ impl<H: Host> Recordings<H> {
             responses: 0,
             started: Instant::now(),
             table,
+            meter: identity(device),
+            link: Link::Up,
+            last_response: Instant::now(),
+            unload: UnloadGuard::new(),
         });
         FilesUpdate {
             recording: Some(true),
@@ -226,16 +265,28 @@ impl<H: Host> Recordings<H> {
         let Some(recording) = &mut self.current else {
             return FilesUpdate::default();
         };
-        match recording.writer.record(frame, rate) {
-            Ok(()) => {
-                recording.responses += 1;
-                FilesUpdate::default()
+        let written = recording.writer.record(frame, rate).and_then(|()| {
+            recording.responses += 1;
+            recording.last_response = Instant::now();
+            // After the response, whose time tells whether the meter's clock
+            // started over.
+            if let Link::Back(away) = recording.link {
+                recording.link = Link::Up;
+                let text = format!("back after {:.1} s", away.as_secs_f64());
+                recording.writer.mark(&Marker::now(MarkerKind::Reconnected, text))?;
             }
-            Err(error) => {
-                let saved = self.finish().unwrap_or_default();
-                FilesUpdate::stopped(format!("Recording stopped: {error}. {saved}"))
-            }
+            Ok(())
+        });
+        match written {
+            Ok(()) => FilesUpdate::default(),
+            Err(error) => self.give_up(&error.to_string()),
         }
+    }
+
+    /// End a recording that cannot go on, and say why.
+    fn give_up(&mut self, reason: &str) -> FilesUpdate {
+        let saved = self.finish().unwrap_or_default();
+        FilesUpdate::stopped(format!("Recording stopped: {reason}. {saved}"))
     }
 
     /// End the capture being recorded and save it; what to say.
@@ -245,6 +296,7 @@ impl<H: Host> Recordings<H> {
             name,
             responses,
             table,
+            unload,
             ..
         } = self.current.take()?;
         let sink = match writer.finish() {
@@ -257,7 +309,8 @@ impl<H: Host> Recordings<H> {
             responses,
             table,
         });
-        self.saving.extend(saved.rest);
+        self.saving
+            .extend(saved.rest.map(|rest| Saving { rest, _unload: unload }));
         Some(saved.status)
     }
 
@@ -360,10 +413,10 @@ impl<H: Host> Recordings<H> {
         FilesUpdate::offline_status(error, !matches!(self.stored, Stored::Idle))
     }
 
-    /// The meter went away: stop recording and forget its list. A file being
-    /// written goes on.
+    /// The meter went away: forget its list, and let the recording wait for
+    /// it. A file being written goes on.
     pub fn disconnected(&mut self) -> FilesUpdate {
-        let mut update = self.stop();
+        let mut update = self.wait_for_meter();
         if self.stored.needs_meter() {
             self.stored = Stored::Idle;
             update.offline_busy = Some(false);
@@ -374,9 +427,64 @@ impl<H: Host> Recordings<H> {
         update
     }
 
+    /// Mark in the capture where the meter went away.
+    fn wait_for_meter(&mut self) -> FilesUpdate {
+        let Some(recording) = &mut self.current else {
+            return FilesUpdate::default();
+        };
+        if matches!(recording.link, Link::Away(_)) {
+            return FilesUpdate::default();
+        }
+        recording.link = Link::Away(recording.last_response);
+        // Nothing to place a marker at before the first response.
+        if recording.responses > 0
+            && let Err(error) = recording
+                .writer
+                .mark(&Marker::now(MarkerKind::Disconnected, "connection lost"))
+        {
+            return self.give_up(&error.to_string());
+        }
+        FilesUpdate::status(format!(
+            "The meter went away; the recording waits {} minutes for it",
+            self.patience.as_secs() / 60
+        ))
+    }
+
+    /// A meter connected: the recording that waited for it goes on.
+    pub fn connected(&mut self, device: &DeviceState) -> FilesUpdate {
+        let Some(recording) = &mut self.current else {
+            return FilesUpdate::default();
+        };
+        let Link::Away(since) = recording.link else {
+            return FilesUpdate::default();
+        };
+        if recording.meter != identity(device) {
+            return self.give_up("another meter connected");
+        }
+        if recording.responses == 0 {
+            recording.link = Link::Up;
+            return FilesUpdate::status(self.host.describe(&recording.name, recording.table));
+        }
+        let away = since.elapsed();
+        recording.link = Link::Back(away);
+        if let Err(error) = recording.writer.reconnected(away) {
+            return self.give_up(&error.to_string());
+        }
+        FilesUpdate::status(format!(
+            "The meter is back after {:.0} s; the recording goes on",
+            away.as_secs_f64()
+        ))
+    }
+
     /// Progress and finished files, now and then.
     pub fn poll(&mut self) -> FilesUpdate {
-        let mut update = FilesUpdate::default();
+        let mut update = match &self.current {
+            Some(Recording {
+                link: Link::Away(since),
+                ..
+            }) if since.elapsed() >= self.patience => self.give_up("the meter did not come back"),
+            _ => FilesUpdate::default(),
+        };
         if let Some(recording) = &self.current {
             let elapsed = recording.started.elapsed();
             update.elapsed_seconds = Some(elapsed.as_secs().min(i32::MAX as u64) as i32);
@@ -386,7 +494,7 @@ impl<H: Host> Recordings<H> {
                 elapsed.as_secs_f64()
             ));
         }
-        self.saving.retain(|rest| match rest.try_recv() {
+        self.saving.retain(|saving| match saving.rest.try_recv() {
             Ok(status) => {
                 update.status = Some(status);
                 false
@@ -434,8 +542,8 @@ impl<H: Host> Drop for Recordings<H> {
         if let Some(status) = self.finish() {
             tracing::info!("{status}");
         }
-        for rest in self.saving.drain(..) {
-            match rest.recv() {
+        for saving in self.saving.drain(..) {
+            match saving.rest.recv() {
                 Ok(status) => tracing::info!("{status}"),
                 Err(_) => tracing::warn!("{NO_TABLE}"),
             }
@@ -564,7 +672,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recording_is_saved_when_it_stops_or_the_meter_goes() {
+    async fn a_recording_is_saved_when_it_stops() {
         let (device, frames) = meter(20).await;
         let host = MemoryHost::default();
         let saved = host.saved.clone();
@@ -589,9 +697,88 @@ mod tests {
         assert_eq!(recordings.stop().recording, None, "stopped already");
         let capture = Capture::read(&saved.borrow()[0].0).unwrap();
         assert!(!capture.truncated && capture.adc_sample_count() > 0);
+    }
 
+    #[tokio::test]
+    async fn a_recording_goes_on_when_the_meter_is_back() {
+        let (device, frames) = meter(30).await;
+        let host = MemoryHost::default();
+        let saved = host.saved.clone();
+        let mut recordings = Recordings::new(host);
         recordings.start(RecordAs::Capture, false, Some(&device));
-        assert_eq!(recordings.disconnected().status.as_deref(), Some("kept 0 responses"));
+        let record = |recordings: &mut Recordings<MemoryHost>, frames: &[(Bytes, SampleRate)]| {
+            for (frame, rate) in frames {
+                assert_eq!(recordings.record(frame, *rate).recording, None);
+            }
+        };
+        record(&mut recordings, &frames[..20]);
+
+        let update = recordings.disconnected();
+        assert_eq!(update.recording, None, "it goes on");
+        assert!(update.status.unwrap().contains("waits 5 minutes"));
+        // Reconnect disconnects again; that is no second absence.
+        assert_eq!(recordings.disconnected().status, None);
+        assert!(recordings.connected(&device).status.unwrap().contains("goes on"));
+        assert_eq!(recordings.connected(&device).status, None);
+        record(&mut recordings, &frames[20..]);
+
+        // Unplugged from its power: its clock starts over.
+        recordings.disconnected();
+        recordings.connected(&device);
+        record(&mut recordings, &frames[..10]);
+        assert_eq!(recordings.stop().status.as_deref(), Some("kept 40 responses"));
+
+        let capture = Capture::read(&saved.borrow()[0].0).unwrap();
+        let kinds: Vec<_> = capture.markers.iter().map(|marker| marker.marker.kind).collect();
+        assert_eq!(
+            kinds,
+            [
+                MarkerKind::Disconnected,
+                MarkerKind::Reconnected,
+                MarkerKind::Disconnected,
+                MarkerKind::Reconnected
+            ]
+        );
+        assert_eq!(capture.clock_restarts.len(), 1, "only the second time");
+        let times: Vec<_> = capture.measurements().iter().map(|sample| sample.elapsed_us).collect();
+        assert!(times.is_sorted());
+    }
+
+    #[tokio::test]
+    async fn a_recording_ends_with_another_meter_or_none() {
+        let (device, frames) = meter(5).await;
+        let host = MemoryHost::default();
+        let saved = host.saved.clone();
+        let mut recordings = Recordings::new(host);
+        recordings.start(RecordAs::Capture, false, Some(&device));
+        // Before its first response there is nothing to mark.
+        recordings.disconnected();
+        assert_eq!(
+            recordings.connected(&device).status.as_deref(),
+            Some("to run.km003c, table None")
+        );
+        for (frame, rate) in &frames {
+            recordings.record(frame, *rate);
+        }
+        recordings.disconnected();
+        let mut other = (*device).clone();
+        other.hardware_id = HardwareId::from_bytes([7; km003c_lib::auth::HARDWARE_ID_SIZE]);
+        let update = recordings.connected(&other);
+        assert_eq!(update.recording, Some(false));
+        assert_eq!(
+            update.status.as_deref(),
+            Some("Recording stopped: another meter connected. kept 5 responses")
+        );
+
+        recordings.start(RecordAs::Capture, false, Some(&other));
+        assert!(recordings.poll().recording.is_none());
+        recordings.disconnected();
+        assert!(recordings.poll().recording.is_none(), "still waiting");
+        recordings.patience = Duration::ZERO;
+        let update = recordings.poll();
+        assert_eq!(update.recording, Some(false));
+        assert_eq!(update.elapsed_seconds, None);
+        assert!(update.status.unwrap().contains("did not come back"));
         assert_eq!(saved.borrow().len(), 2);
     }
 
@@ -670,7 +857,7 @@ mod tests {
             if update.offline_busy.is_some() {
                 break update;
             }
-            std::thread::sleep(std::time::Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(5));
         };
         assert_eq!(update.offline_busy, Some(false));
         assert!(update.offline_status.unwrap().starts_with("1 samples in km003c-A01-"));

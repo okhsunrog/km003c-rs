@@ -18,7 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     summed up (means, extremes, charge and energy), and can be saved or
     shared.
   - Records `.km003c` captures, or Parquet and CSV with the PD messages in a
-    second table, and opens or exports the recordings stored on the meter.
+    second table, and goes on when the meter was unplugged for a while. Opens
+    or exports the recordings stored on the meter.
   - Shows and changes the meter's settings, and installs its firmware.
   - Shares a capture by link through `km003c-share`, a service you can also
     host yourself.

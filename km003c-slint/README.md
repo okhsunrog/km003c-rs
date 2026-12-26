@@ -123,7 +123,9 @@ capture of every response, PD included, which the chart opens again; Parquet
 or CSV tables are the alternatives on the Files tab. A table is recorded as
 a capture too and exported beside it when the recording stops: the
 measurements in `NAME.parquet`, the PD messages in `NAME.pd.parquet`, and
-`NAME.km003c` kept. Closing the app ends a recording the same way. After a
+`NAME.km003c` kept. When the meter is unplugged the recording waits up to
+five minutes for it and goes on in the same file, with markers where it left
+and came back. Closing the app ends a recording as stopping it does. After a
 crash the capture holds all but its last ten seconds or so and exports with
 `km003c export`. The sample rate is locked while a
 recording runs. Files go to `~/Documents/KM003C` on the desktop
@@ -314,8 +316,8 @@ In the browser:
   meters the browser allowed. WebUSB cannot detach kernel drivers, so the
   vendor interface must be free (see below), and on Windows interface 0 must
   use WinUSB.
-- Recordings stay in memory until they stop and download; closing the tab
-  loses an unfinished one.
+- Recordings stay in memory until they stop and download, so the browser asks
+  before the tab closes while one runs; closing it then loses the recording.
 - Keep the tab in the foreground while measuring: background throttling can
   make the meter's queue overflow, especially at 1000 SPS.
 
