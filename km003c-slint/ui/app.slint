@@ -1,7 +1,7 @@
 import { Chart, ChartPage, DataColors } from "chart.slint";
 export { Chart, CursorValue, RangeStat, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { Palette } from "std-widgets.slint";
-import { AppIcons, Disableable, Layout } from "widgets.slint";
+import { AppIcons, Disableable, Layout, Toast } from "widgets.slint";
 import { Dialogs } from "dialogs.slint";
 import { AppSettings, FilesTab, FirmwareTab, Meter, MeterSettings } from "state.slint";
 import { MeterHeader, MeterReadouts } from "header.slint";
@@ -55,6 +55,10 @@ export component App inherits MaterialWindow {
     }
     private property <bool> recording: FilesTab.recording;
     changed recording => { if root.recording { FilesTab.recording-seconds = 0; } }
+    // What became of a recording, wherever it was started; the Files tab
+    // shows it itself.
+    private property <int> messages: FilesTab.messages;
+    changed messages => { if root.tab != 1 && FilesTab.recording-status != "" { toast.show(); } }
     private property <bool> hide-good-crc: AppSettings.pd-hide-good-crc;
     changed hide-good-crc => { AppSettings.pd-filter-changed(root.hide-good-crc); }
     private property <bool> pd-trace: AppSettings.pd-trace-enabled;
@@ -64,7 +68,7 @@ export component App inherits MaterialWindow {
     changed tab => {
         // A page that held the focus is gone.
         if root.tab != 0 { back-scope.focus(); }
-        if root.tab == 1 { FilesTab.captures-refresh(); }
+        if root.tab == 1 { FilesTab.captures-refresh(); toast.hide(); }
         if root.tab == 2 { MeterSettings.refresh(); }
         if root.tab == 3 && FirmwareTab.releases.length == 0 && !FirmwareTab.busy { FirmwareTab.load-catalog(); }
     }
@@ -173,6 +177,14 @@ export component App inherits MaterialWindow {
                 if root.tab == 1: FilesPage { width: parent.width; height: parent.height; }
                 if root.tab == 2: SettingsPage { width: parent.width; height: parent.height; }
                 if root.tab == 3: FirmwarePage { width: parent.width; height: parent.height; }
+
+                toast := Toast {
+                    width: parent.width;
+                    height: parent.height;
+                    text: FilesTab.recording-status;
+                    action: "Files";
+                    act => { root.tab = 1; }
+                }
             }
 
             if !root.rail && root.tall: NavigationBar {

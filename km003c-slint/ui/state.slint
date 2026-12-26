@@ -39,6 +39,8 @@ export global FilesTab {
     in-out property <int> recording-format-index;
     in property <string> recording-progress;
     in property <string> recording-status;
+    // Counts the times recording-status was set, also to the same text.
+    in-out property <int> messages;
     in property <string> recordings-dir;
     // Newest first.
     in property <[OfflineRow]> capture-rows;

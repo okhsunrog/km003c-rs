@@ -213,6 +213,56 @@ export component OfflineRowView inherits Rectangle {
     }
 }
 
+// A message over the bottom of a page, for a few seconds.
+export component Toast inherits Rectangle {
+    in property <string> text;
+    in property <string> action;
+    callback act();
+    private property <bool> shown;
+    public function show() {
+        self.shown = true;
+        timer.restart();
+    }
+    public function hide() { self.shown = false; }
+    timer := Timer {
+        interval: 6s;
+        running: false;
+        triggered => {
+            self.stop();
+            root.shown = false;
+        }
+    }
+    if root.shown: Rectangle {
+        width: min(root.width - 24px, 560px);
+        height: message.preferred-height;
+        y: root.height - self.height - 12px;
+        background: MaterialPalette.inverse_surface;
+        border-radius: 8px;
+        // Clicks do not reach the chart below it.
+        TouchArea { }
+        message := HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 8px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            MaterialText {
+                text: root.text;
+                style: MaterialTypography.body_medium;
+                color: MaterialPalette.inverse_on_surface;
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                wrap: word-wrap;
+            }
+            TextButton {
+                text: root.action;
+                inverse: true;
+                clicked => { root.hide(); root.act(); }
+            }
+        }
+    }
+}
+
 // A dialog over the window: a scrim and a card, kept above an on-screen
 // keyboard.
 export component Dialog inherits Rectangle {

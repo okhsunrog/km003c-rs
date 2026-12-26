@@ -293,7 +293,9 @@ pub fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
             app.global::<FilesTab>().set_recording_seconds(seconds);
         }
         if let Some(status) = status {
-            app.global::<FilesTab>().set_recording_status(status.into());
+            let files = app.global::<FilesTab>();
+            files.set_recording_status(status.into());
+            files.set_messages(files.get_messages().wrapping_add(1));
         }
         if let Some(busy) = offline_busy {
             app.global::<FilesTab>().set_offline_busy(busy);

@@ -242,6 +242,9 @@ def exercise(binary, output, backend="headless-software"):
                 record = client.find(root, "Start recording", "Button")
                 assert client.data("get_element_properties", elementHandle=record)["accessibleLabel"] == "Start recording"
                 client.find(root, "Connect the KM003C to start measuring", "Text")
+                # What became of it shows on the chart too.
+                client.call("click_element", elementHandle=record)
+                client.wait_for(root, "Connect the KM003C before recording")
                 client.find(root, "Waveforms require the windowed GPU renderer.", "Text")
                 client.click(root, "Settings", "Tab")
                 client.find(root, "Connect the KM003C to see what it is and how it is set up.", "Text")
@@ -277,7 +280,7 @@ def exercise(binary, output, backend="headless-software"):
                     if time.monotonic() >= deadline:
                         raise TimeoutError("The changed preferences were not saved")
                     time.sleep(0.1)
-                report = {"passed": ["opened capture and selected packet", "share dialog up to the upload", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
+                report = {"passed": ["opened capture and selected packet", "recording message on the chart", "share dialog up to the upload", "display-free startup", "query pipeline", "settings tab", "theme changes", "chart series", "PD filter", "tab navigation", "PNG screenshots", "saved preferences"], "window": properties}
                 (output / "result.json").write_text(json.dumps(report, indent=2) + "\n")
                 print("MCP smoke test passed:", output)
             finally:
