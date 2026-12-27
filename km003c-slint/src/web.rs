@@ -228,9 +228,31 @@ fn install_capture_list(app: &App) {
 fn show_kept(find: impl FnOnce(&[Kept]) -> Option<&Kept>) {
     KEPT.with_borrow(|kept| {
         if let Some(kept) = find(kept) {
-            let _ = load_capture(&kept.name, &kept.bytes);
+            APP.with(|slot| {
+                if let Some((app, state)) = slot.borrow().as_ref() {
+                    let _ = chart::load(app, state, &kept.name, &kept.bytes, Some(keep_in_page(&kept.name)));
+                }
+            });
         }
     });
+}
+
+/// Keep a recording's marks in the one the page keeps, which then needs
+/// saving again.
+fn keep_in_page(name: &str) -> chart::Keep {
+    let name = name.to_string();
+    std::sync::Arc::new(move |app, whole, done| {
+        let result = whole.into_bytes().and_then(|bytes| {
+            KEPT.with_borrow_mut(|kept| {
+                let kept = kept.iter_mut().find(|kept| kept.name == name);
+                let kept = kept.ok_or("the page does not have it any more")?;
+                kept.bytes = bytes.to_vec();
+                kept.unsaved = Some(UnloadGuard::new());
+                Ok(bytes)
+            })
+        });
+        done(app, result);
+    })
 }
 
 /// Recordings in memory, and the meter found again among those the page may
@@ -256,6 +278,16 @@ impl Host for BrowserHost {
         Ok(format!(
             "Recorded {responses} responses; save them before you close the page"
         ))
+    }
+
+    fn mark_again(&mut self, name: &str, marks: &[km003c_lib::capture::CapturedMarker]) -> Result<(), String> {
+        KEPT.with_borrow_mut(|kept| {
+            let Some(kept) = kept.iter_mut().find(|kept| kept.name == name) else {
+                return Err("the page does not have it any more".to_string());
+            };
+            kept.bytes = km003c_lib::capture::replace_markers(&kept.bytes, marks).map_err(|error| error.to_string())?;
+            Ok(())
+        })
     }
 
     fn reconnect(&mut self, session: &Session, rate: SampleRate) {
@@ -544,7 +576,7 @@ pub fn load_capture(name: &str, bytes: &[u8]) -> Result<(), JsValue> {
     APP.with(|slot| {
         let chart = slot.borrow();
         let (app, state) = chart.as_ref().ok_or("Chart is not ready")?;
-        chart::load(app, state, name, bytes).map_err(Into::into)
+        chart::load(app, state, name, bytes, None).map_err(Into::into)
     })
 }
 /// Tell the app whether the browser reaches USB devices (WebUSB); without

@@ -103,9 +103,6 @@ pub struct Timeline {
     /// first time after does not follow on by about that much, and a new
     /// epoch then begins that much after the last.
     away_ms: Option<u64>,
-    /// The next time begins a new epoch this long after the last, as a
-    /// capture records it.
-    forced_restart_ms: Option<u64>,
     /// What the axis adds to the meter's clock in the current epoch, and
     /// how many epochs began: one more at every restart of the clock.
     offset_ms: u64,
@@ -129,7 +126,8 @@ impl Timeline {
         }
     }
 
-    /// Everything in a capture, decoded.
+    /// Everything in a capture, decoded. The axis is the capture's own time,
+    /// so a time on it is one of the file's, as its markers have.
     #[cfg(feature = "capture")]
     pub fn from_capture(capture: &crate::capture::Capture) -> Result<Self, crate::error::KMError> {
         let mut timeline = Self::default();
@@ -157,7 +155,7 @@ impl Timeline {
         };
         for &next in capture.clock_restarts.iter().chain([&end]) {
             if start.statuses > 0 || start.samples > 0 || start.pd_packets > 0 {
-                timeline.restart_clock(start.away_ms);
+                timeline.restart_clock(start.away_ms, start.offset_ms);
             }
             for status in &capture.pd_statuses[start.statuses..next.statuses.max(start.statuses)] {
                 timeline.push_status(*status, now);
@@ -309,40 +307,43 @@ impl Timeline {
         } else {
             RESTART_STEP_BACK_MS
         };
-        let forced = self.forced_restart_ms.take();
         let away = self.away_ms;
-        let restarted = forced.is_some()
-            || self.clock(stream).last_raw.is_some_and(|last| match away {
-                // The first event since the meter connected again tells
-                // whether its clock restarted meanwhile.
-                Some(away_ms) if self.reconnected => crate::device_time::clock_restarted(last, raw, away_ms),
-                // Without how long, a restart within a minute only shows as
-                // a step back.
-                _ => raw < last && (self.reconnected || last - raw > restart_after),
-            });
+        let restarted = self.clock(stream).last_raw.is_some_and(|last| match away {
+            // The first event since the meter connected again tells
+            // whether its clock restarted meanwhile.
+            Some(away_ms) if self.reconnected => crate::device_time::clock_restarted(last, raw, away_ms),
+            // Without how long, a restart within a minute only shows as
+            // a step back.
+            _ => raw < last && (self.reconnected || last - raw > restart_after),
+        });
         if self.clock(stream).last_raw.is_some() {
             self.reconnected = false;
             self.away_ms = None;
         }
         if restarted {
             // A new epoch, after the latest time held by the time away.
-            let gap = forced.or(away).unwrap_or(0);
-            let start = self.latest_ms.map_or(0, |latest| latest + 1 + gap);
-            self.offset_ms = start.saturating_sub(u64::from(raw));
-            self.epoch += 1;
-            self.epoch_start_ms = start;
-            for clock in [
-                &mut self.sample_clock,
-                &mut self.status_clock,
-                &mut self.pd_clock,
-                &mut self.trace_clock,
-                &mut self.marker_clock,
-            ] {
-                clock.last_raw = None;
-            }
+            let start = self.latest_ms.map_or(0, |latest| latest + 1 + away.unwrap_or(0));
+            self.begin_epoch(start, start.saturating_sub(u64::from(raw)));
         }
         self.clock(stream).last_raw = Some(raw);
         self.offset_ms + u64::from(raw)
+    }
+
+    /// The meter's clock counts anew from here on the axis, which adds
+    /// `offset_ms` to it.
+    fn begin_epoch(&mut self, start_ms: u64, offset_ms: u64) {
+        self.offset_ms = offset_ms;
+        self.epoch += 1;
+        self.epoch_start_ms = start_ms;
+        for clock in [
+            &mut self.sample_clock,
+            &mut self.status_clock,
+            &mut self.pd_clock,
+            &mut self.trace_clock,
+            &mut self.marker_clock,
+        ] {
+            clock.last_raw = None;
+        }
     }
 
     /// How many times the meter's clock restarted, as far as the timeline
@@ -445,12 +446,13 @@ impl Timeline {
     }
 
     /// The meter's clock started over after it was away for `away_ms`, as
-    /// a capture records it: whatever comes next begins a new epoch that
-    /// much after the last, and the samples a gap of that length.
-    pub fn restart_clock(&mut self, away_ms: u64) {
+    /// a capture records it: whatever comes next begins a new epoch, in
+    /// which the axis adds `offset_ms` to that clock, and the samples a gap
+    /// of the time away.
+    pub fn restart_clock(&mut self, away_ms: u64, offset_ms: u64) {
         self.monitor.device_connected();
         self.accumulator.resume_after(away_ms.saturating_mul(1000));
-        self.forced_restart_ms = Some(away_ms);
+        self.begin_epoch(self.latest_ms.map_or(0, |latest| latest + 1), offset_ms);
     }
 
     /// The meter went away; the data stays.

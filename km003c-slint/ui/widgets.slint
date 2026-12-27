@@ -25,6 +25,7 @@ export global AppIcons {
     out property <image> play: @image-url("icons/play_arrow.svg");
     out property <image> record: @image-url("icons/fiber_manual_record.svg");
     out property <image> stop: @image-url("icons/stop.svg");
+    out property <image> flag: @image-url("icons/flag.svg");
     out property <image> folder: @image-url("icons/folder.svg");
     out property <image> settings: @image-url("icons/settings.svg");
     out property <image> firmware: @image-url("icons/system_update_alt.svg");
@@ -209,6 +210,8 @@ export component OfflineRowView inherits Rectangle {
 export component Toast inherits Rectangle {
     in property <string> text;
     in property <string> action;
+    // How far above the bottom it stands, clear of what is there.
+    in property <length> lift;
     callback act();
     // Seconds it still shows.
     private property <int> left;
@@ -223,7 +226,7 @@ export component Toast inherits Rectangle {
     if root.shown: Rectangle {
         width: min(root.width - 24px, 560px);
         height: message.preferred-height;
-        y: root.height - self.height - 12px;
+        y: root.height - self.height - 12px - root.lift;
         background: MaterialPalette.inverse_surface;
         border-radius: 8px;
         // Clicks do not reach the chart below it.

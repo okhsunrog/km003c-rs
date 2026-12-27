@@ -746,7 +746,7 @@ fn writable(path: &Path, capture: &Path, force: bool) -> Result {
 }
 
 /// A marker as JSON: where it lies on the capture's time axis, the host's
-/// time when it was added, its kind and text.
+/// time of that moment, its kind and text.
 fn marker_json(timeline: &Timeline, marker: &Timed<Marker>) -> Value {
     json!({
         "elapsed_us": (timeline.seconds(marker.time_ms) * 1e6).round() as i64,

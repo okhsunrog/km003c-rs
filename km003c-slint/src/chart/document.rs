@@ -1,4 +1,7 @@
-//! What the chart shows: a timeline, its reduced series and its PD packets.
+//! What the chart shows: a timeline, its reduced series, its PD packets and
+//! its marks.
+
+use km003c_lib::capture::CapturedMarker;
 
 use super::*;
 
@@ -8,6 +11,8 @@ use super::*;
 pub(super) enum Row {
     Pd(u64),
     Trace(u64),
+    /// A mark, by its number.
+    Mark(u64),
 }
 
 /// How the listed rows changed, for the list's views.
@@ -54,6 +59,19 @@ pub struct Document {
     /// A recording stored on the meter: its samples are here and in the
     /// levels, without a timeline or responses behind them.
     pub(super) stored: Option<(Arc<OfflineLogView>, TableMetadata)>,
+    /// The marks, in time order.
+    pub(super) marks: Vec<Mark>,
+    /// One of a running recording that lies at the data still to come.
+    pub(super) mark_to_come: Option<Mark>,
+    /// Counts the changes to the marks, and up to which the file has them.
+    pub(super) marks_version: u64,
+    pub(super) marks_kept: u64,
+    /// Keeps them where the recording was opened from, and whether it is
+    /// at it.
+    pub(super) keep: Option<Keep>,
+    pub(super) keeping: bool,
+    /// Has the browser ask before the page closes, while only it has them.
+    pub(super) unsaved_marks: Option<km003c_lib::runtime::UnloadGuard>,
 }
 
 impl Document {
@@ -77,6 +95,13 @@ impl Document {
                 NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
             },
             stored: None,
+            marks: Vec::new(),
+            mark_to_come: None,
+            marks_version: 0,
+            marks_kept: 0,
+            keep: None,
+            keeping: false,
+            unsaved_marks: None,
         };
         doc.sync();
         doc
@@ -101,6 +126,7 @@ impl Document {
         let mut doc = Self::new(timeline, filter);
         doc.capture = capture;
         doc.file = Some(bytes.into());
+        doc.take_marks();
         // Here, off the UI thread, rather than on the first frame.
         doc.tracks();
         Ok((doc, truncated))
@@ -176,6 +202,18 @@ impl Document {
                 empty
             }
         };
+        let marked = t.time_ms_at(from)..=t.time_ms_at(to);
+        part.markers = self
+            .marks
+            .iter()
+            .filter(|mark| marked.contains(&mark.time_ms))
+            .filter_map(|mark| {
+                Some(CapturedMarker {
+                    time_ms: t.device_ms(mark.time_ms)?,
+                    marker: mark.marker.clone(),
+                })
+            })
+            .collect();
         part.metadata.note = Some(format!("{from:.3}–{to:.3} s of the original"));
         Ok(part)
     }
@@ -234,6 +272,7 @@ impl Document {
 
     /// Take in what was added to the timeline since the last call.
     pub(super) fn sync(&mut self) -> Vec<Change> {
+        let mut changes: Vec<Change> = self.place_mark_to_come().into_iter().collect();
         let t = &self.timeline;
         let added = t.samples_added() - self.samples_seen;
         if added > 0 {
@@ -251,6 +290,9 @@ impl Document {
             self.samples_seen = t.samples_added();
             if let Some(front) = samples.front() {
                 self.levels.trim_before(t.seconds(front.time_ms));
+                if self.file.is_none() {
+                    self.marks.retain(|mark| mark.time_ms >= front.time_ms);
+                }
             }
             self.generation += 1;
         }
@@ -258,14 +300,14 @@ impl Document {
         let pd_end = t.first_pd_number() + t.pd_entries().len() as u64;
         let trace_end = t.first_trace_number() + t.trace_entries().len() as u64;
         if (pd_end, trace_end) == (self.pd_seen, self.trace_seen) {
-            return Vec::new();
+            return changes;
         }
-        let mut changes = Vec::new();
         let (first_pd, first_trace) = (t.first_pd_number(), t.first_trace_number());
         let before = self.rows.len();
         self.rows.retain(|(_, row)| match *row {
             Row::Pd(n) => n >= first_pd,
             Row::Trace(n) => n >= first_trace,
+            Row::Mark(id) => self.marks.iter().any(|mark| mark.id == id),
         });
         if self.rows.len() != before {
             changes.push(Change::Reset);
@@ -318,6 +360,7 @@ impl Document {
             self.pd_seen = 0;
             self.trace_seen = 0;
             self.sync();
+            self.list_marks();
         }
     }
 
@@ -336,6 +379,7 @@ impl Document {
         Some(match row {
             Row::Pd(n) => t.pd_entries()[t.pd_index(n)?].time_ms,
             Row::Trace(n) => t.trace_entries()[t.trace_index(n)?].time_ms,
+            Row::Mark(id) => self.mark(id)?.time_ms,
         })
     }
 
@@ -388,6 +432,21 @@ impl Document {
                     } else {
                         SharedString::default()
                     },
+                })
+            }
+            Row::Mark(id) => {
+                let mark = self.mark(id)?;
+                Some(Packet {
+                    origin: PacketOrigin::Mark,
+                    time: format!("{:.3} s", t.seconds(mark.time_ms)).into(),
+                    sop: SharedString::default(),
+                    direction: "MARK".into(),
+                    place: 0,
+                    exchange: -1,
+                    note: SharedString::default(),
+                    missing: false,
+                    label: mark.label().into(),
+                    detail: if expanded { mark.text(t) } else { String::new() }.into(),
                 })
             }
             Row::Trace(n) => {

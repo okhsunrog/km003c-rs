@@ -497,7 +497,7 @@ fn a_clock_that_started_over_while_the_meter_was_away_is_told_apart() {
         assert!(samples.windows(2).all(|pair| pair[0] < pair[1]), "{samples:?}");
         assert_eq!(timeline.epoch(), 1);
         let first_after = timeline.samples()[5].time_ms;
-        assert_eq!(first_after - samples[4], 30_001);
+        assert_eq!(first_after - samples[4], 30_000);
         let pd: Vec<_> = timeline.pd_entries().iter().map(|entry| entry.time_ms).collect();
         assert_eq!(pd, [600_000, first_after, first_after + 5]);
         let markers: Vec<_> = timeline.markers().iter().map(|marker| marker.time_ms).collect();
@@ -515,4 +515,140 @@ fn a_clock_that_went_on_needs_no_restart() {
     let resumed = capture.measurements()[5];
     assert_eq!(resumed.gap_duration_us, 30_045_000);
     assert_eq!(resumed.missing_samples, 30_045);
+}
+
+fn marked(time_ms: u64, text: &str) -> CapturedMarker {
+    CapturedMarker {
+        time_ms,
+        marker: Marker {
+            kind: MarkerKind::Note,
+            text: text.into(),
+            unix_ms: 1_797_000_000_000 + time_ms,
+        },
+    }
+}
+
+/// A message as stored: its topic, time, number and bytes.
+type Stored = (String, u64, u32, Vec<u8>);
+
+/// Every message of a file but the markers, and its metadata.
+fn stored(bytes: &[u8]) -> (Vec<Stored>, Vec<mcap::records::Metadata>) {
+    use mcap::records::Record;
+    let mut topics = std::collections::HashMap::new();
+    let (mut messages, mut metadata) = (Vec::new(), Vec::new());
+    for record in mcap::read::ChunkFlattener::new(bytes).unwrap() {
+        match record.unwrap() {
+            Record::Channel(channel) => {
+                topics.insert(channel.id, channel.topic);
+            }
+            Record::Metadata(record) => metadata.push(record),
+            Record::Message { header, data } if topics[&header.channel_id] != TOPIC_MARKER => {
+                messages.push((
+                    topics[&header.channel_id].clone(),
+                    header.log_time,
+                    header.sequence,
+                    data.to_vec(),
+                ));
+            }
+            _ => {}
+        }
+    }
+    (messages, metadata)
+}
+
+/// Recorded before captures had markers.
+const WITHOUT_MARKERS: &[u8] = include_bytes!("../../../km003c-share/tests/fixtures/phone-live.km003c");
+
+#[test]
+fn markers_are_replaced_and_everything_else_stays_as_the_meter_sent_it() {
+    let whole = Capture::read(WITHOUT_MARKERS).unwrap();
+    assert!(whole.markers.is_empty());
+    let (first, _) = whole.time_range_ms().unwrap();
+    let marks = [marked(first + 2_000, "later"), marked(first + 1_000, "sooner")];
+    let added = replace_markers(WITHOUT_MARKERS, &marks).unwrap();
+    assert_eq!(stored(&added), stored(WITHOUT_MARKERS));
+    let read = Capture::read(&added).unwrap();
+    assert_eq!(read.markers, [marks[1].clone(), marks[0].clone()], "in time order");
+    assert_eq!(read.pd_events().unwrap(), whole.pd_events().unwrap());
+
+    // One named anew, one gone.
+    let changed = replace_markers(&added, &[marked(first + 1_000, "named anew")]).unwrap();
+    assert_eq!(stored(&changed), stored(WITHOUT_MARKERS));
+    assert_eq!(
+        Capture::read(&changed).unwrap().markers,
+        [marked(first + 1_000, "named anew")]
+    );
+    let none = replace_markers(&changed, &[]).unwrap();
+    assert_eq!(Capture::read(&none).unwrap(), whole);
+
+    assert!(replace_markers(b"elapsed_us,sample_index", &[]).is_err());
+}
+
+#[test]
+fn a_capture_cut_short_comes_out_complete_with_its_markers() {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    let samples = frame(1, &[(Attribute::AdcQueue, 3, adc_payload(998, 3))]);
+    writer.record(&samples, SampleRate::Sps1000).unwrap();
+    writer.mark(&marked(0, "before").marker).unwrap();
+    let partial = writer.into_partial();
+    let whole = Capture::read(&partial).unwrap();
+    assert!(whole.truncated);
+    let named = replace_markers(&partial, &[marked(1_000, "after")]).unwrap();
+    let named = Capture::read(&named).unwrap();
+    assert!(!named.truncated);
+    assert_eq!(named.markers, [marked(1_000, "after")]);
+    assert_eq!(named.adc_blocks, whole.adc_blocks);
+}
+
+#[test]
+fn a_marker_named_late_is_read_in_its_place() {
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    let at = |ms| frame(1, &[(Attribute::PdPacket, 0, pd_payload(ms))]);
+    writer.record(&at(1_000), SampleRate::Sps50).unwrap();
+    let moment = writer.latest_ms();
+    writer.record(&at(2_000), SampleRate::Sps50).unwrap();
+    writer.mark(&marked(0, "second").marker).unwrap();
+    writer.mark_at(moment, &marked(0, "first").marker).unwrap();
+    let capture = Capture::read(&writer.finish().unwrap().into_inner()).unwrap();
+    let told: Vec<_> = capture
+        .markers
+        .iter()
+        .map(|marker| (marker.time_ms, marker.marker.text.as_str()))
+        .collect();
+    assert_eq!(told, [(1_000, "first"), (2_000, "second")]);
+}
+
+#[test]
+fn metadata_reads_from_the_start_of_a_file() {
+    let whole = Capture::read(WITHOUT_MARKERS).unwrap().metadata;
+    let start = &WITHOUT_MARKERS[..WITHOUT_MARKERS.len().min(8 * 1024)];
+    assert_eq!(CaptureMetadata::read_start(start), Some(whole));
+    let marked = replace_markers(WITHOUT_MARKERS, &[marked(1, "mark")]).unwrap();
+    assert!(CaptureMetadata::read_start(&marked[..8 * 1024]).is_some());
+    assert_eq!(CaptureMetadata::read_start(b"elapsed_us,"), None);
+    assert_eq!(CaptureMetadata::read_start(&start[..100]), None);
+}
+
+/// A time on the timeline is the file's own, also after the meter's clock
+/// started over, whatever comes first then: what is placed at it lands there.
+#[cfg(feature = "usbpd")]
+#[test]
+fn the_timeline_of_a_capture_is_in_its_own_time() {
+    let mut capture = reconnected_recording(600_000, std::time::Duration::from_secs(30), 1_200);
+    // Only a late status block of the second clock: the samples come first.
+    let restart = capture.clock_restarts[0];
+    let late = capture.pd_statuses.pop().unwrap();
+    capture.pd_statuses.truncate(restart.statuses);
+    capture.pd_statuses.push(late);
+    capture.pd_packets.truncate(restart.pd_packets);
+    let timeline = crate::Timeline::from_capture(&capture).unwrap();
+    let axis: Vec<_> = timeline.samples().iter().map(|sample| sample.time_ms).collect();
+    let mut expected: Vec<_> = (600_000..600_005).collect();
+    expected.extend(630_004..630_014);
+    assert_eq!(axis, expected);
+    let markers: Vec<_> = timeline.markers().iter().map(|marker| marker.time_ms).collect();
+    assert_eq!(
+        markers,
+        capture.markers.iter().map(|marker| marker.time_ms).collect::<Vec<_>>()
+    );
 }

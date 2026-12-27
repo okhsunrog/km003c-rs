@@ -131,6 +131,7 @@ impl PacketList {
                     Some(text)
                 }
                 Row::Trace(n) => trace_text(t, t.trace_index(n)?),
+                Row::Mark(id) => Some(doc.mark(id)?.text(t)),
             })
             .collect()
     }

@@ -51,6 +51,37 @@ component CopyField inherits HorizontalLayout {
     }
 }
 
+// One line to type or paste.
+component Field inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    callback accepted();
+    height: 40px;
+    border-radius: 8px;
+    background: MaterialPalette.surface_container_highest;
+    input := TextInput {
+        x: 10px; width: parent.width - 20px;
+        single-line: true;
+        vertical-alignment: center;
+        color: MaterialPalette.on_surface;
+        accessible-label: root.label;
+        init => {
+            self.focus();
+            // Past the end is the end.
+            self.set-selection-offsets(1000000, 1000000);
+        }
+        accepted => { root.accepted(); }
+    }
+    if input.text == "": Text {
+        x: 10px;
+        height: 100%;
+        text: root.placeholder;
+        color: MaterialPalette.on_surface_variant;
+        vertical-alignment: center;
+    }
+}
+
 export component Dialogs inherits Rectangle {
     // Where an on-screen keyboard starts, from the window's top.
     in property <length> keyboard-top: self.height;
@@ -110,18 +141,9 @@ export component Dialogs inherits Rectangle {
             wrap: word-wrap;
             color: MaterialPalette.on_surface_variant;
         }
-        Rectangle {
-            height: 40px;
-            border-radius: 8px;
-            background: MaterialPalette.surface_container_highest;
-            pasted := TextInput {
-                x: 10px; width: parent.width - 20px;
-                single-line: true;
-                vertical-alignment: center;
-                color: MaterialPalette.on_surface;
-                init => { self.focus(); }
-                accepted => { Chart.link-dialog = false; Chart.open-link(self.text); }
-            }
+        pasted := Field {
+            label: "Link";
+            accepted => { Chart.link-dialog = false; Chart.open-link(self.text); }
         }
         HorizontalLayout {
             alignment: end;
@@ -131,6 +153,27 @@ export component Dialogs inherits Rectangle {
                 text: "Open";
                 clicked => { Chart.link-dialog = false; Chart.open-link(pasted.text); }
             }
+        }
+    }
+    if Chart.mark-open: Dialog {
+        keyboard-top: root.keyboard-top;
+        title: Chart.mark-title;
+        if Chart.mark-fixed: DialogText { text: Chart.mark-text; }
+        if !Chart.mark-fixed: Field {
+            label: "Note";
+            placeholder: "What happened here";
+            text <=> Chart.mark-text;
+            accepted => { Chart.mark-save(self.text); }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 8px;
+            if Chart.mark-placed && !Chart.mark-fixed: TextButton { text: "Remove"; clicked => { Chart.mark-remove(); } }
+            if !(Chart.mark-placed && Chart.mark-fresh): TextButton {
+                text: Chart.mark-fixed ? "Close" : "Cancel";
+                clicked => { Chart.mark-open = false; }
+            }
+            if !Chart.mark-fixed: FilledButton { text: "Save"; clicked => { Chart.mark-save(Chart.mark-text); } }
         }
     }
     if FirmwareTab.confirm: Dialog {

@@ -2,9 +2,9 @@ import { Palette, ListView } from "std-widgets.slint";
 import { FilledButton, FilterChip, IconButton, TextButton, MaterialPalette } from "@material";
 
 import { Icons } from "../material/ui/icons/icons.slint";
-import { Layout } from "widgets.slint";
+import { AppIcons, Layout } from "widgets.slint";
 
-export enum PacketOrigin { neutral, source, sink, cable }
+export enum PacketOrigin { neutral, source, sink, cable, mark }
 
 global PacketColors {
     out property <bool> dark: Palette.background.to-hsv().value < 0.5;
@@ -12,6 +12,7 @@ global PacketColors {
         if origin == PacketOrigin.source { return self.dark ? #75b9ef : #2875ab; }
         if origin == PacketOrigin.sink { return self.dark ? #eda766 : #a25a23; }
         if origin == PacketOrigin.cable { return self.dark ? #b6aacf : #77658f; }
+        if origin == PacketOrigin.mark { return MaterialPalette.on_surface; }
         return self.dark ? #a5a8ac : #696c70;
     }
     pure public function fill(origin: PacketOrigin) -> color {
@@ -41,6 +42,9 @@ export struct PacketMark {
     // Part of the selected packet's exchange.
     linked: bool,
 }
+// A mark's flag: its time and its text in short, where it stands and where
+// the next one does, in pixels. The recorder's own cannot be changed.
+export struct Flag { time: string, text: string, x: float, right: float, fixed: bool, selected: bool }
 // A row of the packet list. `place` is where it stands in its exchange, for
 // the bracket joining the exchange's rows: 0 outside any, 1 first, 2 middle,
 // 3 last, 4 alone (its answer never came), 5 another row inside one. `note`
@@ -126,6 +130,20 @@ export global Chart {
     in property <string> share-text;
     in property <string> share-link;
     in property <string> share-delete-code;
+    // The marks' flags, left to right.
+    in property <[Flag]> flags;
+    // The recording shown takes marks; `placing` while the next click on
+    // the chart places one.
+    in property <bool> can-mark;
+    in-out property <bool> placing;
+    // The dialog about a mark: what it says, whether it is the recorder's
+    // own, whether it is placed already, and whether it was just now.
+    in-out property <bool> mark-open;
+    in property <string> mark-title;
+    in-out property <string> mark-text;
+    in property <bool> mark-fixed;
+    in property <bool> mark-placed;
+    in property <bool> mark-fresh;
     // The dialog to paste a link to a shared capture into.
     in-out property <bool> link-dialog;
     callback open();
@@ -163,6 +181,17 @@ export global Chart {
     callback share-confirm();
     callback share-close();
     callback open-link(string);
+    // Place a mark at a fraction of the plot's width, or with an index at
+    // that packet label's time.
+    callback place-mark(float, int);
+    callback pick-flag(int);
+    callback mark-save(string);
+    callback mark-remove();
+    // Close the dialog. A mark of the recording running is placed as the
+    // moment passes, so it stays, with the text so far.
+    public function leave-mark() {
+        if root.mark-placed && root.mark-fresh { root.mark-save(root.mark-text); } else { root.mark-open = false; }
+    }
 }
 
 component PlotInput inherits TouchArea {
@@ -199,7 +228,13 @@ component PlotInput inherits TouchArea {
         }
     }
     clicked => {
-        if !self.dragged && !root.pinching { root.tapped(); }
+        if self.dragged || root.pinching { return; }
+        if Chart.placing {
+            Chart.placing = false;
+            Chart.place-mark((self.mouse-x + root.origin-x) / max(1px, root.plot-width), root.mark);
+        } else {
+            root.tapped();
+        }
     }
     scroll-event(e) => {
         if abs(e.delta-y) >= abs(e.delta-x) {
@@ -408,6 +443,7 @@ export component ChartPage inherits FocusScope {
                     }
                     FilterChip { text: "Select"; checked <=> Chart.selecting; }
                     FilterChip { text: "Guides"; checked <=> Chart.show-packet-guides; }
+                    if Chart.can-mark: FilterChip { text: "Mark"; checked <=> Chart.placing; }
                 }
             }
             FilterChip { text: "PD"; checked <=> Chart.panel-open; }
@@ -437,6 +473,11 @@ export component ChartPage inherits FocusScope {
                 tooltip: "Keep a time guide visible for every packet label on the plot";
                 checked <=> Chart.show-packet-guides;
             }
+            if Chart.can-mark: FilterChip {
+                text: "Mark";
+                tooltip: "Place a mark with a note on the chart; it is kept in the recording";
+                checked <=> Chart.placing;
+            }
             Rectangle { horizontal-stretch: 1; }
             FilterChip { text: "PD packets"; checked <=> Chart.panel-open; }
             if Chart.live && !Chart.following: TextButton {
@@ -444,6 +485,11 @@ export component ChartPage inherits FocusScope {
                 clicked => { Chart.follow(); }
             }
             TextButton { text: "Fit"; clicked => { Chart.fit(); } }
+        }
+        if Chart.placing: Text {
+            text: "Now choose the moment on the chart, or a PD message.";
+            color: MaterialPalette.on_surface_variant;
+            wrap: word-wrap;
         }
         // On a phone the selection's span gets a line of its own.
         if Chart.selection-text != "" && Layout.compact: Text {
@@ -544,6 +590,13 @@ export component ChartPage inherits FocusScope {
                         border-width: 1px;
                         border-color: MaterialPalette.outline_variant;
                     }
+                    // The marks' lines, under the packets' labels.
+                    for flag in Chart.flags: Image {
+                        x: flag.x * 1px; width: 1px; height: parent.height;
+                        source: @image-url("icons/dash.svg");
+                        vertical-tiling: repeat;
+                        colorize: flag.selected ? MaterialPalette.primary : MaterialPalette.on_surface;
+                    }
                     if Chart.selected-x >= 0 && Chart.selected-x <= 1: Rectangle {
                         x: Chart.selected-x * parent.width; width: 1px;
                         background: MaterialPalette.primary;
@@ -567,7 +620,8 @@ export component ChartPage inherits FocusScope {
                         // Beside the line, on the side with room; at the
                         // bottom, away from the packet labels.
                         x: self.line-x + self.width + 16px < parent.width ? self.line-x + 8px : self.line-x - self.width - 8px;
-                        y: parent.height - self.height - 8px;
+                        // Above the flags of the marks.
+                        y: parent.height - self.height - (Chart.flags.length > 0 ? 30px : 8px);
                         width: readout.preferred-width + 16px;
                         height: readout.preferred-height + 12px;
                         background: MaterialPalette.surface_container_high.transparentize(0.08);
@@ -645,7 +699,9 @@ export component ChartPage inherits FocusScope {
                                 background: @linear-gradient(90deg, self.fill.mix(self.accent, 0.72) 0%, self.fill 78%);
                                 accessible-role: button;
                                 accessible-label: m.caption;
-                                accessible-action-default => { Chart.pick(index); }
+                                accessible-action-default => {
+                                    if Chart.placing { Chart.placing = false; Chart.place-mark(0, index); } else { Chart.pick(index); }
+                                }
                                 Rectangle {
                                     x: 0; y: 0; width: min(2px, parent.width); height: parent.height;
                                     background: chip.accent;
@@ -665,6 +721,46 @@ export component ChartPage inherits FocusScope {
                                     changed has-hover => { Chart.hover-mark(index, self.has-hover); }
                                     tapped => { root.focus(); Chart.pick(index); }
                                 }
+                            }
+                        }
+                        // The marks' flags stand at the bottom, away from
+                        // the packets: they are about the moment.
+                        for flag[index] in Chart.flags: pennant := Rectangle {
+                            // Beside its line, on the side with room.
+                            private property <length> room: (flag.right - flag.x) * 1px;
+                            private property <bool> left: self.room < said.preferred-width + 30px && flag.right * 1px >= plot.width - 1px
+                                && flag.x * 1px > plot.width / 2;
+                            width: self.left ? said.preferred-width + 28px : max(20px, min(self.room - 3px, said.preferred-width + 28px));
+                            height: 20px;
+                            x: self.left ? flag.x * 1px - self.width + 1px : flag.x * 1px;
+                            y: plot.height - self.height - 4px;
+                            border-radius: 3px;
+                            clip: true;
+                            background: flag.fixed ? MaterialPalette.surface_container_highest : MaterialPalette.inverse_surface;
+                            border-width: flag.selected || flag-input.has-hover ? 2px : flag.fixed ? 1px : 0px;
+                            border-color: flag.selected || flag-input.has-hover ? MaterialPalette.primary : MaterialPalette.outline;
+                            private property <color> ink: flag.fixed ? MaterialPalette.on_surface : MaterialPalette.inverse_on_surface;
+                            accessible-role: button;
+                            accessible-label: "Mark at " + flag.time + ": " + flag.text;
+                            accessible-action-default => { Chart.pick-flag(index); }
+                            Image {
+                                x: 4px; y: 4px; width: 12px; height: 12px;
+                                source: AppIcons.flag; colorize: pennant.ink;
+                            }
+                            said := Text {
+                                x: 20px;
+                                width: max(0px, parent.width - self.x - 4px);
+                                height: 100%;
+                                text: flag.text;
+                                font-size: 12px;
+                                color: pennant.ink;
+                                overflow: elide;
+                                vertical-alignment: center;
+                            }
+                            flag-input := PlotInput {
+                                origin-x: pennant.x; origin-y: pennant.y;
+                                plot-width: plot.width; pinching: pinch.pinching;
+                                tapped => { root.focus(); Chart.pick-flag(index); }
                             }
                         }
                     }

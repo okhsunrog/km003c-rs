@@ -16,7 +16,7 @@ use slint::{ComponentHandle, VecModel};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
 
-use crate::recordings::{FilesUpdate, Host, Recordings};
+use crate::recordings::{FilesUpdate, Host, MarkEdit, Recordings};
 use crate::{App, AppSettings, FilesTab, InfoRow, Meter, MeterSettings, chart};
 
 const READOUT_INTERVAL: Duration = Duration::from_millis(100);
@@ -29,10 +29,13 @@ const FILES_INTERVAL: Duration = Duration::from_millis(250);
 const READOUT_METRICS: [Metric; 3] = [Metric::Voltage, Metric::Current, Metric::Power];
 
 /// Requests from the UI thread to the pump.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum UiCommand {
     StartRecording,
     StopRecording,
+    /// Mark this moment of the recording.
+    Mark,
+    EditMark(MarkEdit),
     LoadCatalog,
     /// Download a recording from the meter to the chart.
     OpenStored(usize),
@@ -94,6 +97,18 @@ pub fn install_controls(
         let commands = commands.clone();
         app.global::<FilesTab>().on_stop_recording(move || {
             let _ = commands.send(UiCommand::StopRecording);
+        });
+    }
+    {
+        let commands = commands.clone();
+        app.global::<FilesTab>().on_mark(move || {
+            let _ = commands.send(UiCommand::Mark);
+        });
+    }
+    {
+        let commands = commands.clone();
+        chart::set_edit_live(chart, move |edit| {
+            let _ = commands.send(UiCommand::EditMark(edit));
         });
     }
     {
@@ -238,8 +253,14 @@ pub fn apply_files(app: &slint::Weak<App>, update: FilesUpdate) {
         offline_status,
         offline_rows,
         recorded,
+        marks,
         open_stored,
     } = update;
+    for mark in marks {
+        let _ = app.upgrade_in_event_loop(move |app| {
+            with_chart(|chart| chart::live_mark(&app, chart, mark));
+        });
+    }
     if let Some((name, view, meter)) = open_stored {
         let _ = app.upgrade_in_event_loop(move |app| {
             with_chart(|chart| {
@@ -481,6 +502,8 @@ impl<H: Host> Pump<H> {
         let update = match command {
             UiCommand::StartRecording => self.recordings.start(self.identify, self.device.as_deref()),
             UiCommand::StopRecording => self.recordings.stop(),
+            UiCommand::Mark => self.recordings.mark(),
+            UiCommand::EditMark(edit) => self.recordings.edit_mark(edit),
             UiCommand::LoadCatalog => self.recordings.list_stored(&self.session, self.device.is_some()),
             UiCommand::OpenStored(index) => self.recordings.download(index, &self.session, self.device.as_deref()),
             UiCommand::SetIdentify(identify) => {

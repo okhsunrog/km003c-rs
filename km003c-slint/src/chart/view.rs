@@ -12,6 +12,12 @@ pub struct State {
     pub(super) view: TimeView,
     pub(super) size: [f32; 2],
     pub(super) marks: Vec<Group>,
+    /// The numbers of the marks whose flags show, left to right.
+    pub(super) flags: Vec<u64>,
+    /// The mark the dialog is about.
+    pub(super) editing: Option<Editing>,
+    /// Passes changes to a running recording's marks on to it.
+    pub(super) edit_live: Option<EditLive>,
     pub(super) selected: Option<Row>,
     pub(super) group: Option<[f64; 2]>,
     // Pointer position, device time and last input of a continuous wheel gesture.
@@ -58,6 +64,7 @@ pub(super) enum Pointer {
 #[derive(Default)]
 pub(super) struct Models {
     pub(super) marks: Rc<VecModel<PacketMark>>,
+    pub(super) flags: Rc<VecModel<crate::Flag>>,
     pub(super) ticks: Rc<VecModel<Tick>>,
     pub(super) axes: Rc<VecModel<Axis>>,
     pub(super) cursor_values: Rc<VecModel<CursorValue>>,
@@ -136,6 +143,11 @@ impl State {
         self.selection = None;
         self.marks.clear();
         let ui = app.global::<Chart>();
+        if self.editing.take_if(|editing| !editing.live).is_some() {
+            ui.set_mark_open(false);
+        }
+        ui.set_can_mark(doc.as_ref().is_some_and(|doc| doc.borrow().markable()));
+        ui.set_placing(false);
         ui.set_selected_row(-1);
         ui.set_grouped(false);
         ui.set_waveform(Default::default());
@@ -150,6 +162,7 @@ impl State {
         ui.set_following(self.following());
         let Some(doc) = self.current().cloned() else {
             update_rows(&self.models.marks, Vec::new());
+            update_rows(&self.models.flags, Vec::new());
             return;
         };
         let doc = doc.borrow();
@@ -266,6 +279,7 @@ impl State {
             }
         }
         update_rows(&self.models.marks, marks);
+        self.show_flags(&doc, range);
         app.window().request_redraw();
     }
 

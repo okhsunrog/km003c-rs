@@ -278,7 +278,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut timeline = timeline_of(&second(100_000));
-        timeline.restart_clock(10_000);
+        timeline.restart_clock(10_000, 111_000);
         timeline.push_samples(&second(0), SampleRate::Sps10);
         timeline.push_samples(&second(60_000), SampleRate::Sps10);
         let stats = timeline.stats(0..timeline.samples().len()).unwrap();

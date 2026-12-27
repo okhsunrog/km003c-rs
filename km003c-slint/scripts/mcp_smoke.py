@@ -114,6 +114,24 @@ class Mcp:
                     raise
                 time.sleep(0.1)
 
+    def wait_for_part(self, root, part, role="Button", timeout=15):
+        """The first element with `role` whose label contains `part`."""
+        deadline = time.monotonic() + timeout
+        while True:
+            handles = self.data(
+                "query_element_descendants",
+                elementHandle=root,
+                queryStack=[{"matchDescendants": True}, {"matchElementAccessibleRole": role}],
+                findAll=True,
+            ).get("elementHandles", [])
+            for handle in handles:
+                label = self.data("get_element_properties", elementHandle=handle).get("accessibleLabel", "")
+                if part in label:
+                    return handle
+            if time.monotonic() >= deadline:
+                raise AssertionError(f"No {role} with {part!r}")
+            time.sleep(0.1)
+
     def wait_gone(self, root, label, role="Text", timeout=15):
         deadline = time.monotonic() + timeout
         while True:
@@ -391,8 +409,45 @@ def record_replay(binary, output, backend="headless-software"):
                 client.call("click_element", elementHandle=record)
                 # At four times the speed, 4 s are 16 s of the capture, which
                 # has a PD exchange every 10 s.
-                time.sleep(4)
+                time.sleep(2)
+
+                def note(text):
+                    field = client.wait_for(root, "Note", "TextInput")
+                    client.call("set_element_value", elementHandle=field, value=text)
+                    client.click(root, "Save")
+
+                # A moment of the recording marked while it runs.
+                client.call("click_element", elementHandle=client.wait_for(root, "Mark this moment", "Button"))
+                note("phone plugged in")
+                client.wait_for_part(root, ": phone plugged in")
+                time.sleep(2)
                 client.call("click_element", elementHandle=client.wait_for(root, "Stop recording", "Button"))
+
+                # Its marks open with it, change, and more are added, all kept
+                # in the recording's own file.
+                kept = next(home.rglob("KM003C/km003c-live-*.km003c"))
+                assert b"phone plugged in" in kept.read_bytes()
+
+                def wait_kept(condition):
+                    deadline = time.monotonic() + 10
+                    while not condition(kept.read_bytes()):
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError("The marks were not kept in the recording")
+                        time.sleep(0.1)
+
+                client.wait_for(root, "Save as…", "Button")
+                client.call("click_element", elementHandle=client.wait_for_part(root, ": phone plugged in"))
+                note("tablet plugged in")
+                wait_kept(lambda file: b"tablet plugged in" in file and b"phone plugged in" not in file)
+                client.click(root, "Mark")
+                client.call("click_element", elementHandle=client.wait_for_part(root, "Request"))
+                note("asks for more")
+                wait_kept(lambda file: b"asks for more" in file)
+                client.screenshot(window, output / "replay-marks.png")
+                client.call("click_element", elementHandle=client.wait_for_part(root, ": asks for more"))
+                client.wait_for(root, "Note", "TextInput")
+                client.click(root, "Remove")
+                wait_kept(lambda file: b"asks for more" not in file)
 
                 def save(kind, suffix, kind_format=None):
                     client.call("click_element", elementHandle=client.wait_for(root, "Save as…", "Button"))
@@ -421,7 +476,6 @@ def record_replay(binary, output, backend="headless-software"):
                 assert any(",Request," in line for line in messages), pd_rows[:500]
                 assert save("PD messages", "-pd.parquet", "Parquet").read_bytes()[:4] == b"PAR1"
                 # The recording itself, as the app kept it.
-                kept = next(home.rglob("KM003C/km003c-live-*.km003c"))
                 assert save("Recording", ".km003c").read_bytes() == kept.read_bytes()
 
                 # The capture's 1000 SPS is not the user's choice of rate.
@@ -435,7 +489,7 @@ def record_replay(binary, output, backend="headless-software"):
                         raise TimeoutError(f"The table format was not kept: {preferences}")
                     time.sleep(0.1)
                 assert preferences["sample_rate"] == "Sps50", preferences
-                return [f"replayed, recorded and saved {len(rows) - 1} samples and the PD negotiation"]
+                return [f"replayed, recorded, marked and saved {len(rows) - 1} samples and the PD negotiation"]
             finally:
                 stop(process)
 

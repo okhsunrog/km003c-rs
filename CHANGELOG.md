@@ -21,6 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     for a while. A recording, a selected range or a log the meter stored
     itself saves as a file of its own, or as a CSV or Parquet table of its
     measurements or its PD messages.
+  - Marks moments with notes, while it records or later on the chart, and
+    keeps them in the recording.
   - Shows and changes the meter's settings, and installs its firmware.
   - Shares a recording by link through `km003c-share`, a service you can also
     host yourself.

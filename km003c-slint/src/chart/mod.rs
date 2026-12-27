@@ -1,6 +1,6 @@
 //! The chart screen. The meter's data and an opened capture are the same kind
-//! of [`Document`]: a [`Timeline`], its series reduced for zooming out and its
-//! PD packets listed. The view follows the newest data of the meter and shows
+//! of [`Document`]: a [`Timeline`], its series reduced for zooming out, its
+//! PD packets listed and its marks. The view follows the newest data of the meter and shows
 //! a whole capture.
 
 use std::cell::RefCell;
@@ -27,6 +27,7 @@ use crate::{App, AppSettings, Axis, CAPACITY, Chart, CursorValue, DataColors, Pa
 
 mod axes;
 mod document;
+mod flags;
 mod levels;
 #[cfg(not(target_arch = "wasm32"))]
 mod opening;
@@ -39,6 +40,8 @@ mod view;
 
 use axes::*;
 use document::*;
+use flags::*;
+pub use flags::{Keep, live_mark, set_edit_live};
 use levels::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub use opening::*;
@@ -76,8 +79,9 @@ const LIVE_CAPTURE_SLACK_MS: u64 = 10_000;
 
 pub type Shared = Rc<RefCell<State>>;
 
-/// Open a capture's bytes in place of what is shown.
-fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated: bool) {
+/// Show a capture that was opened; `keep` puts marks added to it back where
+/// it came from.
+fn open_capture(app: &App, state: &Shared, name: &str, mut doc: Document, truncated: bool, keep: Option<Keep>) {
     let ui = app.global::<Chart>();
     ui.set_panel_open(false);
     ui.set_status(if truncated {
@@ -86,6 +90,9 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
         "".into()
     });
     ui.set_name(name.into());
+    // One without its end may still be written to, and replacing it would
+    // lose the rest.
+    doc.keep = keep.filter(|_| !truncated);
     let doc = Rc::new(RefCell::new(doc));
     let mut s = state.borrow_mut();
     s.capture = Some(doc.clone());
@@ -94,13 +101,13 @@ fn open_capture(app: &App, state: &Shared, name: &str, doc: Document, truncated:
 
 /// Show a recording stored on the meter.
 pub fn open_stored(app: &App, state: &Shared, name: &str, view: OfflineLogView, meter: TableMetadata) {
-    open_capture(app, state, name, Document::stored(view, meter), false);
+    open_capture(app, state, name, Document::stored(view, meter), false, None);
 }
 
 #[cfg(target_arch = "wasm32")]
-pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn load(app: &App, state: &Shared, name: &str, bytes: &[u8], keep: Option<Keep>) -> Result<(), String> {
     let (doc, truncated) = Document::decode(bytes, State::entry_filter(app))?;
-    open_capture(app, state, name, doc, truncated);
+    open_capture(app, state, name, doc, truncated, keep);
     Ok(())
 }
 
@@ -382,6 +389,7 @@ pub fn install(app: &App, live: Option<Timeline>, preferences: &km003c_lib::Pref
         let doc = s.live.clone();
         s.show(&app, doc);
     });
+    install_flags(app, &state);
     ui.set_size_request(ui.get_size_request().wrapping_add(1));
     state
 }

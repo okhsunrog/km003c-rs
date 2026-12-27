@@ -1,5 +1,5 @@
 import { Chart, ChartPage, DataColors } from "chart.slint";
-export { Chart, CursorValue, RangeStat, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
+export { Chart, CursorValue, RangeStat, Flag, PacketMark, Packet, PacketOrigin, Axis, Tick, DataColors } from "chart.slint";
 import { Palette } from "std-widgets.slint";
 import { AppIcons, Disableable, Layout, Toast } from "widgets.slint";
 import { Dialogs } from "dialogs.slint";
@@ -103,10 +103,12 @@ export component App inherits MaterialWindow {
         if Chart.share-step > 0 { Chart.share-close(); return true; }
         if Chart.link-dialog { Chart.link-dialog = false; return true; }
         if Chart.save-open { Chart.save-open = false; return true; }
+        if Chart.mark-open { Chart.leave-mark(); return true; }
         if root.tab != 0 {
             if navigate { root.tab = 0; }
             return navigate;
         }
+        if Chart.placing { Chart.placing = false; return true; }
         if Chart.selected-row >= 0 { Chart.clear-selection(); return true; }
         if Chart.selection-text != "" { Chart.clear-range(); return true; }
         if Chart.panel-open { Chart.panel-open = false; return true; }
@@ -183,6 +185,8 @@ export component App inherits MaterialWindow {
                     width: parent.width;
                     height: parent.height;
                     text: FilesTab.recording-status;
+                    // Above the time axis and the flags of the marks.
+                    lift: root.tab == 0 && Chart.flags.length > 0 ? 56px : 0px;
                     action: "Files";
                     act => { root.tab = 1; }
                 }

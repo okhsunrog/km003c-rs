@@ -77,7 +77,7 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
         return;
     }
     let whole = &doc.capture;
-    let (samples, packets, prepare): (_, _, Prepare) = match (selected, s.selection, &doc.file) {
+    let (samples, packets, prepare): (_, _, Prepare) = match (selected, s.selection, doc.whole()) {
         (true, Some(range), _) => match doc.part(range) {
             Ok(part) => (
                 part.adc_sample_count(),
@@ -90,15 +90,12 @@ pub(super) fn share_shown(app: &App, state: &Shared, selected: bool) {
             ),
             Err(error) => return show_share_step(app, ShareStep::Failed, error),
         },
-        // As it was recorded or opened, byte for byte.
-        (false, _, Some(bytes)) => {
-            let bytes = bytes.clone();
-            (
-                whole.adc_sample_count(),
-                whole.pd_packets.len(),
-                Box::new(move || Ok(bytes.to_vec())),
-            )
-        }
+        // As it was recorded or opened, with the marks it has now.
+        (false, _, Some(whole_file)) => (
+            whole.adc_sample_count(),
+            whole.pd_packets.len(),
+            Box::new(move || Ok(whole_file.into_bytes()?.to_vec())),
+        ),
         _ => return,
     };
     let identified = whole.metadata.serial.is_some();
@@ -241,7 +238,7 @@ pub fn open_link(app: &App, state: &Shared, link: &str, time: Option<f64>) {
             let opened = bytes.and_then(|bytes| Document::decode(&bytes, State::entry_filter(app)));
             match opened {
                 Ok((doc, truncated)) => {
-                    open_capture(app, &state, &format!("Shared recording {id}"), doc, truncated);
+                    open_capture(app, &state, &format!("Shared recording {id}"), doc, truncated, None);
                     if let Some(time) = time {
                         show_time(app, &state, time);
                     }

@@ -12,7 +12,7 @@
 //! | `/pd_trace` | `PdTrace` | PdTrace payloads, when requested |
 //! | `/adc_snapshot` | `AdcSnapshot` | Adc payloads, when requested |
 //! | `/raw` | `RawResponse` | whole responses, on request or when one does not parse |
-//! | `/marker` | `Marker` | notes on the time axis: the user's, and where the meter went away and came back |
+//! | `/marker` | `Marker` | notes on the time axis: the user's, and where the meter went away and came back; [`replace_markers`] changes them later |
 //!
 //! Messages are Protobuf; the schema is in the file as `.proto` text, and
 //! each channel's `message` metadata names its message type. A
@@ -31,6 +31,7 @@
 //! skips the channels it does not know, so `/marker`, added after
 //! km003c-rs 0.4, is lost to older readers but does not stop them.
 
+mod markers;
 mod reader;
 mod schema;
 mod writer;
@@ -52,6 +53,7 @@ use crate::pd::{PdEvent, PdEventStream, PdStatus, PdStatusRaw};
 use std::ops::RangeInclusive;
 use zerocopy::FromBytes;
 
+pub use markers::replace_markers;
 pub use writer::CaptureWriter;
 
 /// File extension of a capture, without the dot.
@@ -257,8 +259,8 @@ pub struct CapturedRawResponse {
 /// A marker with the capture time it was logged at.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CapturedMarker {
-    /// The meter's latest time when it was added, in milliseconds,
-    /// extended as [`CapturedPayload::time_ms`] is.
+    /// The meter's time of the moment it marks, in milliseconds, extended
+    /// as [`CapturedPayload::time_ms`] is.
     pub time_ms: u64,
     pub marker: Marker,
 }
@@ -276,7 +278,7 @@ pub struct Capture {
     pub pd_traces: Vec<CapturedPayload>,
     pub adc_snapshots: Vec<CapturedPayload>,
     pub raw_responses: Vec<CapturedRawResponse>,
-    /// Markers, in the order they were added.
+    /// Markers, in time order.
     pub markers: Vec<CapturedMarker>,
     /// Where the meter's clock started over while recording, in order.
     pub clock_restarts: Vec<ClockRestart>,

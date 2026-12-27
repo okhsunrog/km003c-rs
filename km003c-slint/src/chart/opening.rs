@@ -35,6 +35,7 @@ pub fn install_files(
             let state = state.clone();
             let Some(app) = weak.upgrade() else { return };
             let filter = State::entry_filter(&app);
+            let runtime = runtime.clone();
             let task = runtime.spawn_blocking(move || {
                 #[cfg(not(target_os = "android"))]
                 let path = path.or_else(|| {
@@ -44,20 +45,22 @@ pub fn install_files(
                 });
                 let path = path?;
                 let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                let result = std::fs::read(path)
+                let result = std::fs::read(&path)
                     .map_err(|e| e.to_string())
                     .and_then(|bytes| Document::decode(&bytes, filter));
-                Some((name, result))
+                Some((path, name, result))
             });
             slint::spawn_local(async move {
-                let (Ok(Some((name, result))), Some(app)) = (task.await, weak.upgrade()) else {
+                let (Ok(Some((path, name, result))), Some(app)) = (task.await, weak.upgrade()) else {
                     return;
                 };
                 if generation.get() != ticket {
                     return;
                 }
                 match result {
-                    Ok((doc, truncated)) => open_capture(&app, &state, &name, doc, truncated),
+                    Ok((doc, truncated)) => {
+                        open_capture(&app, &state, &name, doc, truncated, Some(keep_in(path, runtime)));
+                    }
                     Err(error) => app
                         .global::<Chart>()
                         .set_status(format!("Could not open {name}: {error}").into()),
@@ -75,6 +78,25 @@ pub fn install_files(
         ui.on_open(move || open(None));
     }
     open
+}
+
+/// Keep a recording's marks in the file it was opened from.
+fn keep_in(path: std::path::PathBuf, runtime: tokio::runtime::Handle) -> Keep {
+    Arc::new(move |app, whole, done| {
+        let path = path.clone();
+        let task = runtime.spawn_blocking(move || {
+            let marks = whole.marks.unwrap_or_default();
+            crate::files::replace_marks(&path, Some(&whole.bytes), &marks).map(Arc::from)
+        });
+        let weak = app.as_weak();
+        slint::spawn_local(async move {
+            let result = task.await.unwrap_or_else(|error| Err(error.to_string()));
+            if let Some(app) = weak.upgrade() {
+                done(&app, result);
+            }
+        })
+        .expect("called on the Slint event loop");
+    })
 }
 
 /// Save files where the user chooses; on Android, which has no such dialog,

@@ -78,6 +78,8 @@ impl Capture {
             }
         }
 
+        // One added late may stand after later ones in the file.
+        capture.markers.sort_by_key(|marker| marker.time_ms);
         // Markers and trace reads carry only the capture's time, which keeps
         // increasing across a restart.
         for (restart, start_ms) in capture.clock_restarts.iter_mut().zip(&epochs.starts_ms) {

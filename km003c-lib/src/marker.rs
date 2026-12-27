@@ -1,5 +1,5 @@
-//! Markers: notes placed on a recording's time axis while it runs, by the
-//! user or by the recorder itself, such as where the meter went away and
+//! Markers: notes on a recording's time axis, by the user, while it runs or
+//! later, or by the recorder itself, such as where the meter went away and
 //! came back.
 
 use std::fmt;
@@ -43,13 +43,14 @@ impl fmt::Display for MarkerKind {
     }
 }
 
-/// A marker: what, and when on the host's clock.
+/// A marker: what, and when on the host's clock. Where it lies in a
+/// recording is told apart from it, in the meter's time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Marker {
     pub kind: MarkerKind,
     pub text: String,
-    /// The host's time when it was added, in Unix milliseconds.
+    /// The host's time of the moment it marks, in Unix milliseconds.
     pub unix_ms: u64,
 }
 

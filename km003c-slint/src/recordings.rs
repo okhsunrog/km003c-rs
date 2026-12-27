@@ -7,7 +7,7 @@ use std::io::{Seek, Write};
 use std::time::Duration;
 
 use km003c_lib::bytes::Bytes;
-use km003c_lib::capture::{CaptureMetadata, CaptureWriter};
+use km003c_lib::capture::{CaptureError, CaptureMetadata, CaptureWriter, CapturedMarker};
 use km003c_lib::runtime::{Instant, SystemTime, UnloadGuard};
 use km003c_lib::uom::si::electric_charge::milliampere_hour;
 use km003c_lib::uom::si::energy::milliwatt_hour;
@@ -31,6 +31,8 @@ pub struct FilesUpdate {
     pub offline_rows: Option<Vec<OfflineRow>>,
     /// A capture that ended and was kept, by its name, to show on the chart.
     pub recorded: Option<Recorded>,
+    /// Marks of the recording running, for the live chart.
+    pub marks: Vec<LiveMark>,
     /// A recording downloaded from the meter to show on the chart, with its
     /// name and the meter it came from.
     pub open_stored: Option<(String, OfflineLogView, TableMetadata)>,
@@ -53,6 +55,24 @@ impl FilesUpdate {
     }
 }
 
+/// What the live chart learns of a running recording's marks.
+#[derive(Debug, PartialEq, Eq)]
+pub enum LiveMark {
+    /// One was placed at the newest data; with `ask` the user did, who may
+    /// now say what it marks.
+    Added { id: u64, marker: Marker, ask: bool },
+    /// The recording ended, and its marks with it.
+    Ended,
+}
+
+/// A change to a mark of the running recording, by its number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MarkEdit {
+    /// What it marks.
+    Text(u64, String),
+    Remove(u64),
+}
+
 /// A capture that ended.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Recorded {
@@ -71,6 +91,9 @@ pub trait Host {
     fn create(&mut self) -> Result<(String, Self::Sink), String>;
     /// Keep the capture called `name`, which ended; what to say.
     fn keep(&mut self, name: &str, sink: Self::Sink, responses: u64) -> Result<String, String>;
+    /// Give the capture called `name`, just kept, these marks instead of
+    /// the ones it has.
+    fn mark_again(&mut self, name: &str, marks: &[CapturedMarker]) -> Result<(), String>;
     /// Connect again once the meter is back.
     fn reconnect(&mut self, session: &Session, rate: SampleRate);
 }
@@ -89,9 +112,43 @@ struct Recording<W: Write + Seek> {
     meter: (HardwareId, String),
     link: Link,
     last_response: Instant,
+    marks: Vec<RecordedMark>,
+    marks_made: u64,
+    /// The file's marks are not these any more: some were changed after
+    /// they were written.
+    marks_changed: bool,
     /// The browser keeps the recording in memory, so it asks before the
     /// page closes.
     _unload: UnloadGuard,
+}
+
+/// A mark of the running recording.
+struct RecordedMark {
+    id: u64,
+    captured: CapturedMarker,
+    /// It is in the file. One the user placed waits for its text first.
+    written: bool,
+}
+
+impl<W: Write + Seek> Recording<W> {
+    /// Mark the newest data; `ask` when the user did, who then says why.
+    fn mark(&mut self, marker: Marker, ask: bool) -> Result<LiveMark, CaptureError> {
+        let time_ms = self.writer.latest_ms();
+        if !ask {
+            self.writer.mark_at(time_ms, &marker)?;
+        }
+        let id = self.marks_made;
+        self.marks_made += 1;
+        self.marks.push(RecordedMark {
+            id,
+            captured: CapturedMarker {
+                time_ms,
+                marker: marker.clone(),
+            },
+            written: !ask,
+        });
+        Ok(LiveMark::Added { id, marker, ask })
+    }
 }
 
 /// What tells one meter from another: its chip's number and its serial.
@@ -168,6 +225,9 @@ impl<H: Host> Recordings<H> {
             meter: identity(device),
             link: Link::Up,
             last_response: Instant::now(),
+            marks: Vec::new(),
+            marks_made: 0,
+            marks_changed: false,
             _unload: UnloadGuard::new(),
         });
         FilesUpdate {
@@ -186,6 +246,7 @@ impl<H: Host> Recordings<H> {
         let Some(recording) = &mut self.current else {
             return FilesUpdate::default();
         };
+        let mut marks = Vec::new();
         let written = recording.writer.record(frame, rate).and_then(|()| {
             recording.responses += 1;
             recording.last_response = Instant::now();
@@ -194,14 +255,65 @@ impl<H: Host> Recordings<H> {
             if let Link::Back(away) = recording.link {
                 recording.link = Link::Up;
                 let text = format!("back after {:.1} s", away.as_secs_f64());
-                recording.writer.mark(&Marker::now(MarkerKind::Reconnected, text))?;
+                marks.push(recording.mark(Marker::now(MarkerKind::Reconnected, text), false)?);
             }
             Ok(())
         });
         match written {
-            Ok(()) => FilesUpdate::default(),
+            Ok(()) => FilesUpdate {
+                marks,
+                ..FilesUpdate::default()
+            },
             Err(error) => self.give_up(&error.to_string()),
         }
+    }
+
+    /// Mark this moment of the recording, for the user.
+    pub fn mark(&mut self) -> FilesUpdate {
+        let Some(recording) = &mut self.current else {
+            return FilesUpdate::default();
+        };
+        // Nothing to place it at before the first response.
+        if recording.responses == 0 {
+            return FilesUpdate::status("Nothing is recorded yet to mark");
+        }
+        match recording.mark(Marker::now(MarkerKind::Note, ""), true) {
+            Ok(mark) => FilesUpdate {
+                marks: vec![mark],
+                ..FilesUpdate::default()
+            },
+            Err(error) => self.give_up(&error.to_string()),
+        }
+    }
+
+    /// Change a mark of the recording. Its text goes to the file as soon as
+    /// it is there, so that a crash keeps it; what changes after that is put
+    /// right when the recording ends.
+    pub fn edit_mark(&mut self, edit: MarkEdit) -> FilesUpdate {
+        let Some(recording) = &mut self.current else {
+            return FilesUpdate::default();
+        };
+        let (MarkEdit::Text(id, _) | MarkEdit::Remove(id)) = edit;
+        let Some(index) = recording.marks.iter().position(|mark| mark.id == id) else {
+            return FilesUpdate::default();
+        };
+        match edit {
+            MarkEdit::Remove(_) => {
+                recording.marks_changed |= recording.marks.remove(index).written;
+            }
+            MarkEdit::Text(_, text) => {
+                let mark = &mut recording.marks[index];
+                recording.marks_changed |= mark.written && mark.captured.marker.text != text;
+                mark.captured.marker.text = text;
+                if !mark.written {
+                    mark.written = true;
+                    if let Err(error) = recording.writer.mark_at(mark.captured.time_ms, &mark.captured.marker) {
+                        return self.give_up(&error.to_string());
+                    }
+                }
+            }
+        }
+        FilesUpdate::default()
     }
 
     /// End a recording that cannot go on, and say why.
@@ -215,6 +327,8 @@ impl<H: Host> Recordings<H> {
             writer,
             name,
             responses,
+            marks,
+            marks_changed,
             ..
         }) = self.current.take()
         else {
@@ -223,7 +337,17 @@ impl<H: Host> Recordings<H> {
         let kept = writer
             .finish()
             .map_err(|error| error.to_string())
-            .and_then(|sink| self.host.keep(&name, sink, responses));
+            .and_then(|sink| self.host.keep(&name, sink, responses))
+            .map(|kept| {
+                if !marks_changed && marks.iter().all(|mark| mark.written) {
+                    return kept;
+                }
+                let marks: Vec<_> = marks.into_iter().map(|mark| mark.captured).collect();
+                match self.host.mark_again(&name, &marks) {
+                    Ok(()) => kept,
+                    Err(error) => format!("{kept}, but not the last changes to its marks: {error}"),
+                }
+            });
         let recorded = kept.is_ok().then_some(Recorded {
             name: name.clone(),
             stopped,
@@ -233,6 +357,7 @@ impl<H: Host> Recordings<H> {
             recording: Some(false),
             progress: Some(String::new()),
             recorded,
+            marks: vec![LiveMark::Ended],
             ..FilesUpdate::status(match reason {
                 Some(reason) => format!("Recording stopped: {reason}. {kept}"),
                 None => kept,
@@ -334,18 +459,21 @@ impl<H: Host> Recordings<H> {
             return FilesUpdate::default();
         }
         recording.link = Link::Away(recording.last_response);
+        let mut marks = Vec::new();
         // Nothing to place a marker at before the first response.
-        if recording.responses > 0
-            && let Err(error) = recording
-                .writer
-                .mark(&Marker::now(MarkerKind::Disconnected, "connection lost"))
-        {
-            return self.give_up(&error.to_string());
+        if recording.responses > 0 {
+            match recording.mark(Marker::now(MarkerKind::Disconnected, "connection lost"), false) {
+                Ok(mark) => marks.push(mark),
+                Err(error) => return self.give_up(&error.to_string()),
+            }
         }
-        FilesUpdate::status(format!(
-            "The meter went away; the recording waits {} minutes for it",
-            self.patience.as_secs() / 60
-        ))
+        FilesUpdate {
+            marks,
+            ..FilesUpdate::status(format!(
+                "The meter went away; the recording waits {} minutes for it",
+                self.patience.as_secs() / 60
+            ))
+        }
     }
 
     /// A meter connected: the recording that waited for it goes on.
@@ -467,6 +595,12 @@ mod tests {
             self.kept.borrow_mut().push(sink.into_inner());
             Ok(format!("kept {responses} responses"))
         }
+        fn mark_again(&mut self, _: &str, marks: &[CapturedMarker]) -> Result<(), String> {
+            let mut kept = self.kept.borrow_mut();
+            let last = kept.last_mut().unwrap();
+            *last = km003c_lib::capture::replace_markers(last, marks).unwrap();
+            Ok(())
+        }
         fn reconnect(&mut self, _: &Session, _: SampleRate) {}
     }
 
@@ -587,6 +721,74 @@ mod tests {
         assert_eq!(capture.clock_restarts.len(), 1, "only the second time");
         let times: Vec<_> = capture.measurements().iter().map(|sample| sample.elapsed_us).collect();
         assert!(times.is_sorted());
+    }
+
+    /// The number of the mark an update placed for the user.
+    fn asked(update: &FilesUpdate) -> u64 {
+        match update.marks[..] {
+            [LiveMark::Added { id, ask: true, .. }] => id,
+            ref marks => panic!("{marks:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn marks_land_where_they_were_placed_with_what_they_say_in_the_end() {
+        let (device, frames) = meter(30).await;
+        let host = MemoryHost::default();
+        let kept = host.kept.clone();
+        let mut recordings = Recordings::new(host);
+        assert!(recordings.mark().marks.is_empty(), "nothing records");
+        recordings.start(false, Some(&device));
+        assert!(recordings.mark().status.unwrap().contains("Nothing is recorded yet"));
+        let record = |recordings: &mut Recordings<MemoryHost>, frames: &[(Bytes, SampleRate)]| {
+            for (frame, rate) in frames {
+                recordings.record(frame, *rate);
+            }
+        };
+        record(&mut recordings, &frames[..10]);
+        let first = asked(&recordings.mark());
+        // The recording goes on while the user types.
+        record(&mut recordings, &frames[10..20]);
+        recordings.disconnected();
+        recordings.connected(&device);
+        recordings.edit_mark(MarkEdit::Text(first, "phone plugged in".into()));
+        record(&mut recordings, &frames[20..]);
+        let mistaken = asked(&recordings.mark());
+        recordings.edit_mark(MarkEdit::Text(mistaken, "oops".into()));
+        // One is still without its text when it stops.
+        asked(&recordings.mark());
+        assert_eq!(recordings.stop().marks, [LiveMark::Ended]);
+        let marks = |index: usize| {
+            let capture = Capture::read(&kept.borrow()[index]).unwrap();
+            assert!(!capture.truncated);
+            capture
+                .markers
+                .into_iter()
+                .map(|marker| (marker.time_ms, marker.marker.text))
+                .collect::<Vec<_>>()
+        };
+        let told = marks(0);
+        assert_eq!(told[0].1, "phone plugged in");
+        assert!(told[0].0 < told[1].0, "where it was placed, not where it was told");
+        let texts: Vec<_> = told[1..].iter().map(|(_, text)| text.as_str()).collect();
+        assert_eq!(texts[0], "connection lost");
+        assert!(texts[1].starts_with("back after"));
+        assert_eq!(texts[2..], ["oops", ""]);
+
+        // Changed and removed after the file had them.
+        recordings.start(false, Some(&device));
+        record(&mut recordings, &frames);
+        let [named, removed] = [0, 1].map(|_| {
+            let id = asked(&recordings.mark());
+            recordings.edit_mark(MarkEdit::Text(id, "first thought".into()));
+            id
+        });
+        recordings.edit_mark(MarkEdit::Text(named, "second thought".into()));
+        recordings.edit_mark(MarkEdit::Remove(removed));
+        recordings.edit_mark(MarkEdit::Remove(99));
+        recordings.stop();
+        let texts: Vec<_> = marks(1).into_iter().map(|(_, text)| text).collect();
+        assert_eq!(texts, ["second thought"]);
     }
 
     #[tokio::test]

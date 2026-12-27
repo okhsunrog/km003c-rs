@@ -60,6 +60,11 @@ export component MeterHeader inherits HorizontalLayout {
         color: MaterialPalette.error;
         vertical-alignment: center;
     }
+    if FilesTab.recording: IconButton {
+        icon: AppIcons.flag;
+        tooltip: "Mark this moment";
+        clicked => { FilesTab.mark(); }
+    }
     if Meter.connected: IconButton {
         icon: Meter.streaming ? AppIcons.pause : AppIcons.play;
         tooltip: Meter.streaming ? "Pause the measurements; a recording continues in the same file" : "Resume the measurements";

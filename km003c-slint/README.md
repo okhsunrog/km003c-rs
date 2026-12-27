@@ -92,6 +92,17 @@ samples are shown, so a moment can be saved after it happened, without a
 recording running. The desktop asks where to save; Android saves to the
 recordings folder and the browser downloads the file.
 
+**Mark** places a note on an opened recording: press it, then the moment on
+the chart, or a PD message's label to mark exactly the message. Marks are
+dashed lines with a flag at the bottom, and rows of the packet list; a click on
+a flag changes its text or removes it. They go straight into the recording's
+file, whose measurements stay as they are, and along when it is shared or
+saved, as a part too. Where the recording has no file to put them in, opened
+from a link or unfinished, they stay in the window until **Save as…**. While
+recording, the flag beside the running time marks the moment it is pressed;
+the text can follow. The recorder's own marks, where the meter went away and
+came back, cannot be changed.
+
 **Share…**, on a selected range or an opened recording, uploads it to
 [`km003c-share`](../km003c-share) at `pd.okhsunrog.dev` after showing what
 goes out and the service's terms, and gives a link that opens the web app on

@@ -49,6 +49,8 @@ export global FilesTab {
     in property <string> offline-status: "Not loaded";
     callback start-recording();
     callback stop-recording();
+    // Mark this moment of the recording.
+    callback mark();
     callback captures-refresh();
     callback capture-open(int);
     callback offline-load();

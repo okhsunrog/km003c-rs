@@ -92,6 +92,8 @@ packets drawn over it as labels in the order they crossed the wire:
   `.km003c` file or as a CSV or Parquet table of its measurements or its PD
   messages. The same saves a range selected on the chart, even after the
   moment has passed, and **Share…** makes a link that opens in the web app.
+- Mark a moment with a note, while recording or later on the chart; marks are
+  kept in the recording.
 - Download, plot and save the logs stored on the meter.
 - Read and change the meter's settings: language, brightness, screen timeouts,
   theme and orientation.
@@ -293,7 +295,8 @@ it stopped. The app records and opens the same files.
 `inspect` lists the markers after the contracts and among the PD messages
 (`** MARK ** phone plugged in`), and `export --markers -o markers.csv` writes
 them as a table: `elapsed_us`, `device_time_ms`, `unix_time_ms` (the host's
-time when it was added), `kind` and `text`. They are kept on a `/marker`
+time of the moment), `kind` and `text`. The app shows them on the chart, and
+adds, changes and removes them in a finished recording. They are kept on a `/marker`
 channel of their own; the format stays `km003c-capture/1` because readers
 skip channels they do not know, so versions before markers read such
 recordings, without them.

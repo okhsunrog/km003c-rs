@@ -61,14 +61,14 @@ message RawResponse {
   string reason = 2;  // empty when kept on request
 }
 
-// /marker: a note on the time axis, logged at the meter's latest time when
-// it was added. Kinds: note (from the user), disconnected and reconnected
+// /marker: a note on the time axis, logged at the meter's time of the moment
+// it marks. Kinds: note (from the user), disconnected and reconnected
 // (the meter went away and came back while recording). Added after
 // km003c-rs 0.4; older readers skip the channel.
 message Marker {
   string kind = 1;
   string text = 2;
-  uint64 unix_ms = 3;  // the host's time when it was added
+  uint64 unix_ms = 3;  // the host's time of that moment
 }
 "#;
 
@@ -136,6 +136,16 @@ pub(crate) struct Marker {
     pub text: String,
     #[prost(uint64, tag = "3")]
     pub unix_ms: u64,
+}
+
+impl From<&crate::marker::Marker> for Marker {
+    fn from(marker: &crate::marker::Marker) -> Self {
+        Self {
+            kind: marker.kind.name().to_owned(),
+            text: marker.text.clone(),
+            unix_ms: marker.unix_ms,
+        }
+    }
 }
 
 #[derive(Clone, PartialEq, prost::Message)]

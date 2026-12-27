@@ -23,8 +23,14 @@ use crate::pd::PdStatusRaw;
 /// time.
 const BLOCK_SAMPLES: usize = 10_000;
 const BLOCK_MS: u32 = 10_000;
-const MESSAGE_ENCODING: &str = "protobuf";
-const SCHEMA_ENCODING: &str = "km003c-proto3";
+pub(super) const MESSAGE_ENCODING: &str = "protobuf";
+pub(super) const SCHEMA_ENCODING: &str = "km003c-proto3";
+pub(super) const SCHEMA_NAME: &str = "km003c.capture.v1";
+
+/// The metadata of the channel that carries `message`.
+pub(super) fn channel_metadata(message: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([("message".to_string(), format!("{SCHEMA_NAME}.{message}"))])
+}
 
 #[derive(Debug, Clone, Copy)]
 struct Channel {
@@ -66,10 +72,9 @@ impl<W: Write + Seek> CaptureWriter<W> {
             .create(writer)?;
         // One schema holds every message type, so the text is stored once;
         // each channel names its message.
-        let schema = mcap.add_schema("km003c.capture.v1", SCHEMA_ENCODING, PROTO.as_bytes())?;
+        let schema = mcap.add_schema(SCHEMA_NAME, SCHEMA_ENCODING, PROTO.as_bytes())?;
         let mut channel = |name: &str, topic: &str| -> Result<Channel, CaptureError> {
-            let metadata = BTreeMap::from([("message".to_string(), format!("km003c.capture.v1.{name}"))]);
-            let id = mcap.add_channel(schema, topic, MESSAGE_ENCODING, &metadata)?;
+            let id = mcap.add_channel(schema, topic, MESSAGE_ENCODING, &channel_metadata(name))?;
             Ok(Channel { id, sequence: 0 })
         };
         let pd = channel("PdPacket", TOPIC_PD)?;
@@ -130,13 +135,25 @@ impl<W: Write + Seek> CaptureWriter<W> {
     /// with the open block, so that a recording cut short keeps it. Returns
     /// the time it was logged at.
     pub fn mark(&mut self, marker: &Marker) -> Result<u64, CaptureError> {
+        let time_ms = self.latest_ms;
+        self.mark_at(time_ms, marker)?;
+        Ok(time_ms)
+    }
+
+    /// The meter's latest time, as [`Self::mark`] would place a marker.
+    pub const fn latest_ms(&self) -> u64 {
+        self.latest_ms
+    }
+
+    /// Add a marker at an earlier [`Self::latest_ms`], as when what happened
+    /// is named after the moment.
+    pub fn mark_at(&mut self, time_ms: u64, marker: &Marker) -> Result<(), CaptureError> {
         // The blocks first, so that a marker never comes before the data
         // it follows in the file.
         self.flush_blocks()?;
-        let time_ms = self.latest_ms;
         self.write_marker(time_ms, marker)?;
         self.mcap.flush()?;
-        Ok(time_ms)
+        Ok(())
     }
 
     /// The meter is back after being away for `away`, as when it was
@@ -152,12 +169,7 @@ impl<W: Write + Seek> CaptureWriter<W> {
     }
 
     fn write_marker(&mut self, time_ms: u64, marker: &Marker) -> Result<(), CaptureError> {
-        let message = schema::Marker {
-            kind: marker.kind.name().to_string(),
-            text: marker.text.clone(),
-            unix_ms: marker.unix_ms,
-        };
-        self.write(Kind::Marker, time_ms, &message)
+        self.write(Kind::Marker, time_ms, &schema::Marker::from(marker))
     }
 
     /// Write the contents of `capture` (not its metadata), as when saving a

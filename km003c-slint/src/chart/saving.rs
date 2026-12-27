@@ -105,7 +105,12 @@ pub(super) fn confirm(app: &App, s: &State) {
     };
     let file = doc.borrow().file_to_save(what, format, range, &stem);
     match file {
-        Ok(file) => save(app, file),
+        Ok(file) => {
+            if what == SaveAs::Recording && range.is_none() {
+                doc.borrow_mut().marks_saved();
+            }
+            save(app, file);
+        }
         Err(error) => ui.set_status(error.into()),
     }
 }
@@ -137,15 +142,13 @@ impl Document {
         }
         let (table, suffix, rows_are) = match what {
             SaveAs::Recording => {
-                let write: WriteFile = match (range, &self.file) {
-                    // As it was recorded or opened, byte for byte.
-                    (None, Some(bytes)) => {
-                        let bytes = bytes.clone();
-                        Box::new(move |out| {
-                            out.write_all(&bytes).map_err(|error| error.to_string())?;
-                            Ok("the recording".to_string())
-                        })
-                    }
+                let write: WriteFile = match (range, self.whole()) {
+                    // As it was recorded or opened, byte for byte but for
+                    // marks added since.
+                    (None, Some(whole)) => Box::new(move |out| {
+                        out.write_all(&whole.into_bytes()?).map_err(|error| error.to_string())?;
+                        Ok("the recording".to_string())
+                    }),
                     (None, None) => return Err("Select a range of the meter's data to save it".into()),
                     (Some(range), _) => {
                         let part = self.part(range)?;
