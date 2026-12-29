@@ -16,7 +16,7 @@ mod problems;
 mod stats;
 
 #[cfg(feature = "usbpd")]
-pub use battery::{BatterySummary, battery};
+pub use battery::{BatteryCharging, BatterySummary, battery};
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 pub use contracts::{Contract, ContractEnd, Extent, Readings, Requested, contracts};
 #[cfg(all(feature = "usbpd", feature = "capture"))]

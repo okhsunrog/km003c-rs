@@ -216,8 +216,8 @@ port the same screen shows. It need not be rooted, and reading takes it less
 than a hundredth of what charges it. The only phone adb sees is taken, or the
 only one on Wi-Fi; `--battery adb:pixel_11` names one of several. When the
 phone goes away the recording goes on, and its battery too once it is back.
-`inspect` then says how far the battery came and how much of the charger's
-energy reached it.
+`inspect` then says how far the battery came and how soon, how warm it got,
+and how much of the charger's energy reached it.
 
 Without `--duration` a stream runs until Ctrl+C, SIGTERM or SIGHUP (SIGHUP
 only where the process can see that it is not ignored, as under `nohup`: on

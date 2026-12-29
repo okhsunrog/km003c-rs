@@ -343,15 +343,29 @@ fn print_battery(device: &str, battery: &BatterySummary) {
         told.push(format!("{:.1} to {:.1} °C{skin}", degrees(low), degrees(high)));
     }
     println!("Battery:      {}", told.join(", "));
-    if let Some(energy) = battery.energy_uwh {
-        let of = match (battery.from_charger_uwh, battery.efficiency()) {
-            (Some(taken), Some(efficiency)) => {
-                format!(" of {:.3} Wh from the charger, {:.0}%", taken / 1e6, efficiency * 100.0)
-            }
-            _ => String::new(),
-        };
+    let charging = battery.charging.as_ref();
+    if let Some(energy) = charging.map_or(battery.energy_uwh, |charging| charging.energy_uwh) {
+        let of = charging
+            .and_then(|charging| Some((charging.from_charger_uwh?, charging.efficiency()?)))
+            .map(|(taken, efficiency)| {
+                format!(
+                    " of {:.3} Wh from the charger while it charged, {:.0}%",
+                    taken / 1e6,
+                    efficiency * 100.0
+                )
+            })
+            .unwrap_or_default();
         let way = if energy < 0.0 { "out of it" } else { "into it" };
         println!("              {:.3} Wh {way}{of}", energy.abs() / 1e6);
+    }
+    let reached: Vec<_> = charging
+        .into_iter()
+        .flat_map(|charging| &charging.reached)
+        .filter(|(level, _)| [50, 80, 100].contains(level))
+        .map(|&(level, after)| format!("{level}% after {}", duration(after)))
+        .collect();
+    if !reached.is_empty() {
+        println!("              {}", reached.join(", "));
     }
 }
 
@@ -619,7 +633,7 @@ fn print_windows(slices: &[Slice], every: std::time::Duration, timeline: &Timeli
                 spread.max as f64 / 1e6
             )
         };
-        let battery = slice.battery.map_or_else(String::new, |battery| {
+        let battery = slice.battery.as_ref().map_or_else(String::new, |battery| {
             let or_none = |value: Option<String>| value.unwrap_or_else(|| "-".to_owned());
             let last = battery.last;
             format!(
@@ -889,14 +903,14 @@ fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &
             }),
             "measurements": findings.stats.as_ref().map(stats_json),
             "contracts": findings.contracts.iter().map(|contract| contract_json(contract, timeline, clock)).collect::<Vec<_>>(),
-            "battery": findings.battery.as_ref().map(|summary| battery_json(summary, capture.battery_source.as_ref())),
+            "battery": findings.battery.as_ref().map(|summary| battery_json(summary, timeline, capture.battery_source.as_ref())),
             "problems": findings.problems.iter().map(|problem| problem_json(problem, timeline, clock)).collect::<Vec<_>>(),
             "windows": findings.windows.iter().map(|slice| json!({
                 "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
                 "start_device_time_ms": timeline.device_ms(slice.start_ms),
                 "start_unix_time_ms": clock.unix_ms(timeline, slice.start_ms),
                 "measurements": slice.stats.as_ref().map(stats_json),
-                "battery": slice.battery.as_ref().map(|summary| battery_json(summary, None)),
+                "battery": slice.battery.as_ref().map(|summary| battery_json(summary, timeline, None)),
             })).collect::<Vec<_>>(),
         },
         "marks": timeline

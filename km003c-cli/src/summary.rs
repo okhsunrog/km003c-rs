@@ -35,7 +35,8 @@ pub fn contract_json(contract: &Contract, timeline: &Timeline, clock: &Clock) ->
     })
 }
 
-pub fn battery_json(summary: &BatterySummary, source: Option<&BatterySource>) -> Value {
+pub fn battery_json(summary: &BatterySummary, timeline: &Timeline, source: Option<&BatterySource>) -> Value {
+    let elapsed_us = |time_ms| (timeline.seconds(time_ms) * 1e6).round() as i64;
     let degrees = |[low, high]: [i32; 2]| json!({"min": f64::from(low) / 1e3, "max": f64::from(high) / 1e3});
     let mut battery = json!({
         "readings": summary.readings,
@@ -45,8 +46,17 @@ pub fn battery_json(summary: &BatterySummary, source: Option<&BatterySource>) ->
         "mean_power_uw": summary.mean_power_uw(),
         "charge_uah": summary.charge_uah,
         "energy_uwh": summary.energy_uwh,
-        "from_charger_uwh": summary.from_charger_uwh,
-        "efficiency": summary.efficiency(),
+        "charging": summary.charging.as_ref().map(|charging| json!({
+            "start_elapsed_us": elapsed_us(charging.from_ms),
+            "duration_ms": charging.to_ms - charging.from_ms,
+            "energy_uwh": charging.energy_uwh,
+            "from_charger_uwh": charging.from_charger_uwh,
+            "efficiency": charging.efficiency(),
+            "reached": charging.reached.iter().map(|&(level, after_ms)| json!({
+                "level_percent": level,
+                "after_ms": after_ms,
+            })).collect::<Vec<_>>(),
+        })),
     });
     if let Some(source) = source {
         battery["source"] = json!({
