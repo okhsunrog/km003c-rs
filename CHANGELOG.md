@@ -33,13 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last seconds.
 - **CLI.** One `km003c` command, in the release archives too:
   - `record` writes recordings, rides out a meter that goes away and comes
-    back, and takes markers while it runs; `watch` shows the same stream as
+    back, and takes marks while it runs; `watch` shows the same stream as
     text or JSON Lines.
   - `inspect` sums a recording up: statistics over all of it, an interval or
     windows, the PD contracts in turn, requests refused and resets, and the
     PD messages, as text or JSON.
     `export` makes a CSV or Parquet table of its measurements, its PD
-    messages or its markers.
+    messages or its marks.
   - `settings` shows and changes the meter's settings, `firmware` lists,
     downloads and installs firmware, and `cable` reads a cable's e-marker.
 - **Firmware 2.x.** Replies are decoded by the meter's firmware version.
@@ -73,7 +73,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Breaking:** the CLI's six programs are one: `adc_simple` is `km003c
   measure`, `adc_queue_simple` and `test_usbpd` are `km003c watch` and
   `record`, `offline-log` is `km003c logs`, `pd_trace` is `km003c
-  debug trace` and `memory_scan` is `km003c debug memory`.
+  debug trace` and `memory_scan` is `km003c debug memory`. The meter's logs
+  download as CSV or Parquet tables only, no longer as JSON.
 - **Breaking:** Parquet and CSV tables of measurements have 22 columns:
   `device_time_ms`, the meter's own clock, replaces `sequence` and `marker`,
   and `discarded_repeats` and `cumulative_discarded_repeats` replace the

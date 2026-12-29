@@ -145,7 +145,7 @@ pub fn write_samples<W: Write + Send>(
     }
     let mut entries = parquet_metadata(&recording_metadata(metadata), source, "host_trapezoidal");
     entries.push((
-        "km003c.started_unix_ms".to_string(),
+        "km003c.started_unix_time_ms".to_string(),
         metadata.started_unix_ms.to_string(),
     ));
     let out = write_measurements(out, format, entries, samples, start)?;
@@ -170,7 +170,7 @@ fn table_metadata(name: &str, metadata: &CaptureMetadata) -> Vec<(String, String
         ("km003c.model".to_string(), metadata.model.clone()),
         ("km003c.firmware".to_string(), metadata.firmware.clone()),
         (
-            "km003c.started_unix_ms".to_string(),
+            "km003c.started_unix_time_ms".to_string(),
             metadata.started_unix_ms.to_string(),
         ),
     ];

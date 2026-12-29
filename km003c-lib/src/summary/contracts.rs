@@ -308,7 +308,7 @@ pub enum ContractEnd {
 
 impl ContractEnd {
     /// `request`, `disconnect`, `connect`, `hard_reset`, `soft_reset`,
-    /// `capture_end` or `interval_end`.
+    /// `recording_end` or `interval_end`.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Request => "request",
@@ -316,7 +316,7 @@ impl ContractEnd {
             Self::Connect => "connect",
             Self::HardReset => "hard_reset",
             Self::SoftReset => "soft_reset",
-            Self::Capture => "capture_end",
+            Self::Capture => "recording_end",
             Self::Interval => "interval_end",
         }
     }

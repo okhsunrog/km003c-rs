@@ -81,7 +81,7 @@ pub enum Command {
     /// Show what is in a recording: a summary, and its PD messages if asked.
     Inspect(InfoArgs),
     /// Make a CSV or Parquet table of a recording: its measurements, PD
-    /// messages or markers.
+    /// messages or marks.
     Export(ExportArgs),
     /// List and download the logs the meter stored itself.
     Logs {
@@ -177,12 +177,14 @@ mod tests {
             vec!["firmware", "check", "image.mencrypt"],
             vec![
                 "firmware",
-                "update",
+                "install",
                 "image.mencrypt",
                 "--yes",
                 "--backup",
                 "backup.bin",
             ],
+            vec!["firmware", "install", "2.0.7", "--yes"],
+            vec!["firmware", "install", "--yes"],
             vec!["firmware", "list"],
             vec!["firmware", "download", "1.9.7", "-o", "old.mencrypt"],
             vec!["watch"],
@@ -214,7 +216,7 @@ mod tests {
             ],
             vec!["logs", "list", "--json"],
             vec!["logs", "download", "--latest", "-o", "log.csv"],
-            vec!["logs", "download", "--index", "0", "--format", "json"],
+            vec!["logs", "download", "--index", "0", "--format", "parquet"],
             vec!["debug", "trace", "--polls", "2", "--interval-ms", "10"],
         ] {
             let cli = Cli::try_parse_from(std::iter::once("km003c").chain(arguments)).unwrap();
@@ -270,12 +272,13 @@ mod tests {
             vec!["debug", "memory", "read", "0xnope"],
             vec!["debug", "memory", "read", "0x420", "--size", "0"],
             vec!["--reset", "--no-reset", "info"],
-            vec!["firmware", "update", "image.mencrypt"],
+            vec!["firmware", "install", "image.mencrypt"],
+            vec!["firmware", "update", "image.mencrypt", "--yes"],
             vec!["watch", "--rate", "1000", "--no-adc"],
             vec!["watch", "--every", "0"],
             vec!["record", "a.km003c", "--quiet", "--json"],
             vec!["inspect", "a.km003c", "--pd", "--json"],
-            vec!["export", "a.km003c", "-o", "a.csv", "--pd", "--markers"],
+            vec!["export", "a.km003c", "-o", "a.csv", "--pd", "--marks"],
             vec!["export", "a.km003c", "-o", "a.csv", "--pd", "--every", "1s"],
             vec!["measure", "extra"],
         ] {
@@ -285,7 +288,7 @@ mod tests {
             vec!["--interface", "hid", "logs", "list"],
             vec!["--interface", "hid", "cable"],
             vec!["--reset", "firmware", "check", "image.mencrypt"],
-            vec!["logs", "download", "--latest", "-f", "csv", "-o", "log.json"],
+            vec!["logs", "download", "--latest", "-f", "csv", "-o", "log.parquet"],
             vec!["--interface", "hid", "watch"],
             vec!["watch", "--no-adc", "--no-pd"],
             vec!["record", "run.txt"],

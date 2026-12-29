@@ -96,9 +96,9 @@ pub struct ExportArgs {
     /// The PD messages, a row each, instead of the measurements.
     #[arg(long)]
     pub pd: bool,
-    /// The markers, a row each, instead of the measurements.
+    /// The marks, a row each, instead of the measurements.
     #[arg(long, conflicts_with = "pd")]
-    pub markers: bool,
+    pub marks: bool,
     #[command(flatten)]
     pub interval: IntervalArgs,
     /// One row per window of this length (500ms, 1s, 5m) instead of one
@@ -106,12 +106,12 @@ pub struct ExportArgs {
     /// power and the CC and D± lines are their means over time in the
     /// window, the cumulative columns their values at its end, the gap
     /// columns sums over it; windows without samples are left out.
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with_all = ["pd", "markers"])]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with_all = ["pd", "marks"])]
     pub every: Option<std::time::Duration>,
     /// Add a `unix_time_ms` column to the measurements: the host's
     /// wall-clock time of each, in Unix milliseconds, from the recording's
     /// start time.
-    #[arg(long, conflicts_with_all = ["pd", "markers"])]
+    #[arg(long, conflicts_with_all = ["pd", "marks"])]
     pub unix_time: bool,
 }
 
@@ -268,7 +268,7 @@ pub fn inspect(args: &InfoArgs) -> Result {
         .collect();
     if !markers.is_empty() {
         println!();
-        println!("Markers:");
+        println!("Marks:");
         for marker in markers {
             println!(
                 "  {}  {}",
@@ -680,9 +680,9 @@ pub fn export(args: &ExportArgs) -> Result {
             return Err("cannot tell the format from --output; use .csv or .parquet, or --format".into());
         }
     };
-    let (table, rows_are) = match (args.pd, args.markers) {
+    let (table, rows_are) = match (args.pd, args.marks) {
         (true, _) => (Table::Pd, "PD messages"),
-        (_, true) => (Table::Markers, "markers"),
+        (_, true) => (Table::Markers, "marks"),
         _ => (Table::Measurements, "measurements"),
     };
     writable(&args.output, &args.file, args.force)?;
@@ -794,13 +794,13 @@ fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &
         *rates.entry(block.rate.hz()).or_insert(0usize) += block.samples.len();
     }
     let document = json!({
-        "format": "km003c-pd/1",
+        "format": "km003c-inspect/1",
         "metadata": {
             "model": metadata.model,
             "firmware": metadata.firmware,
             "hardware": metadata.hardware,
             "software": metadata.software,
-            "started_unix_ms": metadata.started_unix_ms,
+            "started_unix_time_ms": metadata.started_unix_ms,
             "title": metadata.title,
             "note": metadata.note,
             "serial": metadata.serial,
@@ -817,7 +817,7 @@ fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &
             "interval": (window.from_ms.is_some() || window.to_ms.is_some()).then(|| {
                 let place = |time_ms: Option<i64>| time_ms.map(|time_ms| json!({
                     "elapsed_us": (timeline.seconds(time_ms.max(0) as u64) * 1e6).round() as i64,
-                    "unix_ms": clock.unix_ms(timeline, time_ms.max(0) as u64),
+                    "unix_time_ms": clock.unix_ms(timeline, time_ms.max(0) as u64),
                 }));
                 json!({"from": place(window.from_ms), "to": place(window.to_ms)})
             }),
@@ -827,11 +827,11 @@ fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &
             "windows": findings.windows.iter().map(|slice| json!({
                 "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
                 "start_device_time_ms": timeline.device_ms(slice.start_ms),
-                "start_unix_ms": clock.unix_ms(timeline, slice.start_ms),
+                "start_unix_time_ms": clock.unix_ms(timeline, slice.start_ms),
                 "measurements": slice.stats.as_ref().map(stats_json),
             })).collect::<Vec<_>>(),
         },
-        "markers": timeline
+        "marks": timeline
             .markers()
             .iter()
             .filter(|marker| window.contains(marker.time_ms))
@@ -917,9 +917,9 @@ pub(crate) mod tests {
         // At the last sample, 1.9 s in.
         assert_eq!(marker.time_ms, 11_900);
         assert_eq!(marker.value, note);
-        let csv = scratch.0.join("markers.csv");
+        let csv = scratch.0.join("marks.csv");
         export(&ExportArgs {
-            markers: true,
+            marks: true,
             ..export_args(&path, &csv)
         })
         .unwrap();
@@ -937,7 +937,7 @@ pub(crate) mod tests {
             force: false,
             format: None,
             pd: false,
-            markers: false,
+            marks: false,
             interval: IntervalArgs {
                 time: TimeBase::Elapsed,
                 from: None,

@@ -9,7 +9,7 @@ use km003c_lib::table::write_stored;
 use km003c_lib::{TableError, TableFormat};
 
 use super::*;
-use crate::recordings::unix_seconds;
+use crate::recordings::name_now;
 
 /// Where a file is written: a file, or memory in the browser.
 pub trait Sink: Write + Seek + Send {}
@@ -97,7 +97,7 @@ pub(super) fn confirm(app: &App, s: &State) {
         .copied()
         .unwrap_or(TableFormat::Csv);
     let stem = match ui.get_name().as_str() {
-        "" => format!("km003c-{}", unix_seconds()),
+        "" => name_now(),
         name => name
             .trim_end_matches(".km003c")
             .replace(['/', '\\', ':'], "-")

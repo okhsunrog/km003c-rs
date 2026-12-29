@@ -11,7 +11,7 @@ use km003c_lib::{SampleRate, Session};
 
 use crate::OfflineRow;
 use crate::native::{RECONNECT_DELAY, USB_RESET};
-use crate::recordings::{Host, unix_seconds};
+use crate::recordings::{Host, name_now};
 
 /// Where the app keeps its files.
 #[derive(Debug, Clone)]
@@ -30,7 +30,7 @@ impl Host for FileHost {
     type Sink = BufWriter<File>;
 
     fn create(&mut self) -> Result<(String, Self::Sink), String> {
-        create_capture_file(&self.folder, "km003c-live")
+        create_capture_file(&self.folder, &name_now())
             .map(|(path, file)| (display_name(&path), BufWriter::new(file)))
             .map_err(|error| format!("{}: {error}", self.folder.display()))
     }
@@ -95,17 +95,15 @@ pub fn unused_path(dir: &Path, name: &str) -> PathBuf {
         .expect("a number is free")
 }
 
-/// A new capture file in `dir`, named after `stem` and the time. A second
-/// file within the same second gets a numbered name rather than replacing
-/// the first.
+/// A new capture file called `stem` in `dir`. A second one of the same name,
+/// as within the same second, gets a number rather than replacing the first.
 pub fn create_capture_file(dir: &Path, stem: &str) -> Result<(PathBuf, File), String> {
     std::fs::create_dir_all(dir).map_err(|error| error.to_string())?;
-    let seconds = unix_seconds();
     for n in 1..1000 {
         let name = if n == 1 {
-            format!("{stem}-{seconds}.{CAPTURE_EXTENSION}")
+            format!("{stem}.{CAPTURE_EXTENSION}")
         } else {
-            format!("{stem}-{seconds}-{n}.{CAPTURE_EXTENSION}")
+            format!("{stem}-{n}.{CAPTURE_EXTENSION}")
         };
         let path = dir.join(name);
         match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
@@ -114,7 +112,7 @@ pub fn create_capture_file(dir: &Path, stem: &str) -> Result<(PathBuf, File), St
             Err(error) => return Err(error.to_string()),
         }
     }
-    Err(format!("too many recordings named {stem}-{seconds}"))
+    Err(format!("too many recordings named {stem}"))
 }
 
 /// A capture in the recordings folder.
@@ -194,7 +192,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let record = |name: &str, minutes_ago: u64| {
             let mut metadata = CaptureMetadata::new("KM003C", "2.0.7", "2.1");
-            metadata.started_unix_ms = (unix_seconds() - minutes_ago * 60) * 1000;
+            let started = SystemTime::now() - Duration::from_secs(minutes_ago * 60);
+            metadata.started_unix_ms = started.duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
             let file = File::create_new(dir.join(name)).unwrap();
             let mut writer = km003c_lib::capture::CaptureWriter::new(file, &metadata, false).unwrap();
             writer.write_capture(&Capture::read(FIXTURE).unwrap()).unwrap();

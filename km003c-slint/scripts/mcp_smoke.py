@@ -425,7 +425,7 @@ def record_replay(binary, output, backend="headless-software"):
 
                 # Its marks open with it, change, and more are added, all kept
                 # in the recording's own file.
-                kept = next(home.rglob("KM003C/km003c-live-*.km003c"))
+                kept = next(home.rglob("KM003C/km003c-*.km003c"))
                 assert b"phone plugged in" in kept.read_bytes()
 
                 def wait_kept(condition):
@@ -458,7 +458,7 @@ def record_replay(binary, output, backend="headless-software"):
                     client.click(root, "Save")
                     deadline = time.monotonic() + 15
                     while True:
-                        files = sorted(saved.glob("km003c-live-*" + suffix))
+                        files = sorted(saved.glob("km003c-*" + suffix))
                         if files:
                             return files[0]
                         if time.monotonic() >= deadline:

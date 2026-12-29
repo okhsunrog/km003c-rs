@@ -1,15 +1,14 @@
 use std::fs::File;
-use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use clap::{Args, Subcommand, ValueEnum};
+use clap::{Args, Subcommand};
 use km003c_lib::table::{TableFormat, TableMetadata, write_atomically, write_stored};
-use km003c_lib::uom::si::power::watt;
 use km003c_lib::uom::si::time::{millisecond, second};
 use km003c_lib::{KM003C, LogMetadata, OfflineLog, OfflineLogView};
 use serde_json::json;
 
 use crate::Result;
+use crate::capture::ExportFormat;
 
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -19,7 +18,7 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Download a log as a CSV or Parquet table, or as JSON.
+    /// Download a log as a CSV or Parquet table.
     Download(DownloadArgs),
 }
 
@@ -29,7 +28,7 @@ pub struct DownloadArgs {
     pub selection: Selection,
     /// Output format; inferred from --output, otherwise CSV.
     #[arg(short, long, value_enum)]
-    pub format: Option<OutputFormat>,
+    pub format: Option<ExportFormat>,
     /// Output path; defaults to `<device-filename>.<format>`.
     #[arg(short, long)]
     pub output: Option<PathBuf>,
@@ -46,53 +45,27 @@ pub struct Selection {
     pub latest: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
-pub enum OutputFormat {
-    Csv,
-    Parquet,
-    Json,
-}
-
-impl OutputFormat {
-    const fn extension(self) -> &'static str {
-        match self {
-            Self::Csv => "csv",
-            Self::Parquet => "parquet",
-            Self::Json => "json",
-        }
-    }
-}
-
 impl DownloadArgs {
-    pub fn output_format(&self) -> Result<OutputFormat> {
-        let extension_format = self
-            .output
-            .as_deref()
-            .and_then(Path::extension)
-            .and_then(|extension| extension.to_str())
-            .and_then(|extension| {
-                OutputFormat::value_variants()
-                    .iter()
-                    .copied()
-                    .find(|format| extension.eq_ignore_ascii_case(format.extension()))
-            });
-        if let (Some(explicit), Some(extension)) = (self.format, extension_format)
-            && explicit != extension
-        {
-            return Err("--format does not match the output filename extension".into());
+    pub fn output_format(&self) -> Result<TableFormat> {
+        let explicit = self.format.map(TableFormat::from);
+        let Some(output) = &self.output else {
+            return Ok(explicit.unwrap_or(TableFormat::Csv));
+        };
+        match (explicit, TableFormat::from_path(output)) {
+            (Some(explicit), Some(extension)) if explicit != extension => {
+                Err("--format does not match the output filename extension".into())
+            }
+            (Some(format), _) | (None, Some(format)) => Ok(format),
+            // An extension that names no format is not quietly written as CSV.
+            (None, None) => match output.extension() {
+                Some(extension) => Err(format!(
+                    "cannot tell the format from .{}; use .csv or .parquet, or --format",
+                    extension.to_string_lossy()
+                )
+                .into()),
+                None => Ok(TableFormat::Csv),
+            },
         }
-        // An extension that names no format is not quietly written as CSV.
-        if self.format.is_none()
-            && extension_format.is_none()
-            && let Some(extension) = self.output.as_deref().and_then(Path::extension)
-        {
-            return Err(format!(
-                "cannot tell the format from .{}; use .csv, .parquet or .json, or --format",
-                extension.to_string_lossy()
-            )
-            .into());
-        }
-        Ok(self.format.or(extension_format).unwrap_or(OutputFormat::Csv))
     }
 }
 
@@ -125,25 +98,12 @@ pub async fn run(device: &mut KM003C, command: Command) -> Result {
     Ok(())
 }
 
-fn write_log(path: &Path, format: OutputFormat, metadata: &TableMetadata, log: OfflineLog) -> Result {
-    match format {
-        OutputFormat::Json => {
-            let mut writer = BufWriter::new(File::options().write(true).create_new(true).open(path)?);
-            write_json(&mut writer, &log)?;
-            writer.flush()?;
-        }
-        OutputFormat::Csv | OutputFormat::Parquet => {
-            let format = match format {
-                OutputFormat::Csv => TableFormat::Csv,
-                _ => TableFormat::Parquet,
-            };
-            let view = OfflineLogView::new(log);
-            write_atomically(path, |partial| {
-                write_stored(File::create(partial)?, format, metadata, &view, 0..view.samples.len())?;
-                Ok(())
-            })?;
-        }
-    }
+fn write_log(path: &Path, format: TableFormat, metadata: &TableMetadata, log: OfflineLog) -> Result {
+    let view = OfflineLogView::new(log);
+    write_atomically(path, |partial| {
+        write_stored(File::create(partial)?, format, metadata, &view, 0..view.samples.len())?;
+        Ok(())
+    })?;
     Ok(())
 }
 
@@ -250,38 +210,8 @@ fn print_metadata_list(metadata: &[LogMetadata], as_json: bool) -> Result {
     Ok(())
 }
 
-pub(crate) fn default_output_path(metadata: &LogMetadata, format: OutputFormat) -> PathBuf {
+pub(crate) fn default_output_path(metadata: &LogMetadata, format: TableFormat) -> PathBuf {
     PathBuf::from(format!("{}.{}", metadata.export_stem(), format.extension()))
-}
-
-fn write_json(mut writer: impl Write, log: &OfflineLog) -> Result {
-    let interval_seconds = log.metadata.interval.get::<second>();
-    let samples = log
-        .samples
-        .iter()
-        .enumerate()
-        .map(|(index, sample)| {
-            let raw = sample.raw();
-            json!({
-                "index": index,
-                "elapsed_seconds": index as f64 * interval_seconds,
-                "voltage_uv": raw.voltage_uv,
-                "current_ua": raw.current_ua,
-                "power_w": sample.power.get::<watt>(),
-                "charge_uah": raw.charge_uah,
-                "energy_uwh": raw.energy_uwh,
-            })
-        })
-        .collect::<Vec<_>>();
-    serde_json::to_writer_pretty(
-        &mut writer,
-        &json!({
-            "metadata": metadata_json(&log.metadata),
-            "samples": samples,
-        }),
-    )?;
-    writeln!(writer)?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -375,10 +305,9 @@ mod tests {
     #[test]
     fn format_is_inferred_from_the_output_path_and_explicit_conflicts_fail() {
         for (filename, expected) in [
-            ("log.csv", OutputFormat::Csv),
-            ("log.PARQUET", OutputFormat::Parquet),
-            ("log.json", OutputFormat::Json),
-            ("log", OutputFormat::Csv),
+            ("log.csv", TableFormat::Csv),
+            ("log.PARQUET", TableFormat::Parquet),
+            ("log", TableFormat::Csv),
         ] {
             let mut args = DownloadArgs {
                 selection: Selection {
@@ -389,8 +318,8 @@ mod tests {
                 output: Some(filename.into()),
             };
             assert_eq!(args.output_format().unwrap(), expected);
-            if expected != OutputFormat::Csv {
-                args.format = Some(OutputFormat::Csv);
+            if expected != TableFormat::Csv {
+                args.format = Some(ExportFormat::Csv);
                 assert!(args.output_format().is_err());
             }
         }
@@ -399,30 +328,19 @@ mod tests {
     #[test]
     fn default_path_names_the_log_and_drops_device_directories() {
         assert_eq!(
-            default_output_path(&metadata(b"A01.d"), OutputFormat::Csv),
+            default_output_path(&metadata(b"A01.d"), TableFormat::Csv),
             PathBuf::from("km003c-A01.csv")
         );
         assert_eq!(
-            default_output_path(&metadata(b"../A01.d"), OutputFormat::Json),
-            PathBuf::from("km003c-A01.json")
+            default_output_path(&metadata(b"../A01.d"), TableFormat::Parquet),
+            PathBuf::from("km003c-A01.parquet")
         );
-    }
-
-    #[test]
-    fn json_preserves_signed_raw_sample_values() {
-        let mut output = Vec::new();
-        write_json(&mut output, &captured_log()).unwrap();
-        let value: serde_json::Value = serde_json::from_slice(&output).unwrap();
-        assert_eq!(value["samples"][0]["voltage_uv"], 4_999_553);
-        assert_eq!(value["samples"][0]["current_ua"], -1_904_607);
-        assert_eq!(value["samples"][0]["charge_uah"], -5_290);
-        assert_eq!(value["samples"][0]["energy_uwh"], -26_439);
     }
 
     #[test]
     fn csv_and_parquet_use_the_shared_measurement_schema_and_preserve_values() {
         let device = TableMetadata::new("KM003C", "test", "123");
-        for format in [OutputFormat::Csv, OutputFormat::Parquet] {
+        for format in [TableFormat::Csv, TableFormat::Parquet] {
             let path =
                 std::env::temp_dir().join(format!("km003c-export-{}.{}", std::process::id(), format.extension()));
             write_log(&path, format, &device, captured_log()).unwrap();

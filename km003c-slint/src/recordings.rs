@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use km003c_lib::bytes::Bytes;
 use km003c_lib::capture::{CaptureError, CaptureMetadata, CaptureWriter, CapturedMarker};
-use km003c_lib::runtime::{Instant, SystemTime, UnloadGuard};
+use km003c_lib::runtime::{Instant, UnloadGuard};
 use km003c_lib::uom::si::electric_charge::milliampere_hour;
 use km003c_lib::uom::si::energy::milliwatt_hour;
 use km003c_lib::uom::si::time::second;
@@ -557,11 +557,10 @@ fn offline_row(metadata: &LogMetadata) -> OfflineRow {
     }
 }
 
-/// The host's time, for file names unique to the second.
-pub fn unix_seconds() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
+/// A name for a recording made now, after the local date and time:
+/// `km003c-2026-12-27-150834`.
+pub fn name_now() -> String {
+    chrono::Local::now().format("km003c-%Y-%m-%d-%H%M%S").to_string()
 }
 
 #[cfg(test)]

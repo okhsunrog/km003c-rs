@@ -120,7 +120,7 @@ file at launch skips device discovery.
 ## Without a meter
 
 `km003c-slint --replay run.km003c` plays a recording as if its meter were
-connected, with its own timing: the chart, the PD markers and the
+connected, with its own timing: the chart, the PD labels and the
 packet list follow it, and recording saves it again. `--speed 4` plays it
 four times as fast and `--once` stops at its end instead of starting over.
 The web app does the same with `?demo`, playing the recording of a phone
@@ -135,7 +135,7 @@ chart, and **Save as…** keeps it as something else: a table of its
 measurements or of its PD messages, as CSV or Parquet. The same dialog saves
 a file opened, a log from the meter, or a range selected on the chart; `km003c export` writes the same tables. When the meter is unplugged
 the recording waits up to five minutes for it and goes on in the same file,
-with markers where it left and came back. Closing the app ends a recording as
+with marks where it left and came back. Closing the app ends a recording as
 stopping it does. After a crash the file holds all but its last ten seconds
 or so. The sample rate is locked while a recording runs. Files go to
 `~/Documents/KM003C` on the desktop and to `Android/data/dev.okhsunrog.km003c/files/recordings` on a phone, where

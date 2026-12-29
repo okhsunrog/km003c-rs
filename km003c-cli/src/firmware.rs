@@ -17,22 +17,13 @@ pub enum Command {
     Inspect(PackageArgs),
     /// Check package and attached device, without rebooting or writing flash.
     Check(PackageArgs),
-    /// Erase and install a package; older versions are also accepted.
-    Update {
-        #[command(flatten)]
-        package: PackageArgs,
-        /// Save the installed application here first. Optional: official
-        /// releases can be downloaded again.
-        #[arg(long)]
-        backup: Option<PathBuf>,
-        /// Confirm erasing and flashing the selected meter.
-        #[arg(long, required = true)]
-        yes: bool,
-    },
-    /// Download and install a release; defaults to the latest available build.
+    /// Install a release or a package file, newer, older or the same again.
     Install {
-        /// Catalog version or build ID. Omit to install the latest release.
-        version: Option<String>,
+        /// A version or build ID of the catalog, or a .mencrypt file; a file
+        /// named otherwise needs a path, as ./name. Without it, the latest
+        /// release.
+        #[arg(value_name = "VERSION|FILE")]
+        firmware: Option<String>,
         /// Save the installed application here first. Optional: official
         /// releases can be downloaded again.
         #[arg(long)]
@@ -58,6 +49,16 @@ pub struct PackageArgs {
     pub file: PathBuf,
 }
 
+/// Whether `firmware install` was given a file rather than a version: by its
+/// name alone, so that a mistyped file is not looked up in the catalog, nor
+/// a version taken for a file that happens to be there.
+fn names_file(firmware: &str) -> bool {
+    firmware.contains(['/', '\\'])
+        || Path::new(firmware)
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("mencrypt"))
+}
+
 fn read_image(path: &Path) -> Result<FirmwareImage> {
     Ok(FirmwareImage::read(std::fs::File::open(path)?)?)
 }
@@ -71,13 +72,13 @@ pub async fn run(connection: ConnectionOptions, command: Command) -> Result {
             return Ok(());
         }
         Command::Check(package) => (read_image(&package.file)?, None),
-        Command::Update {
-            package,
+        Command::Install {
+            firmware: Some(file),
             backup,
             yes: _,
-        } => (read_image(&package.file)?, Some(backup)),
+        } if names_file(&file) => (read_image(Path::new(&file))?, Some(backup)),
         Command::Install {
-            version,
+            firmware: version,
             backup,
             yes: _,
         } => {
@@ -257,4 +258,25 @@ fn save_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let mut output = OpenOptions::new().write(true).create_new(true).open(path)?;
     output.write_all(bytes)?;
     output.sync_all()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_version_and_a_file_are_told_apart_by_name() {
+        for file in [
+            "KM003C_V2.0.7.mencrypt",
+            "old.MENCRYPT",
+            "./package",
+            "/tmp/2.0.7",
+            "C:\\fw\\package",
+        ] {
+            assert!(names_file(file), "{file}");
+        }
+        for version in ["2.0.7", "1.9.9", "20261104", "2.0.7-beta"] {
+            assert!(!names_file(version), "{version}");
+        }
+    }
 }

@@ -163,6 +163,18 @@ pub fn local_date_time(unix_ms: i64) -> String {
     )
 }
 
+/// A Unix time in milliseconds as the local date and time in a file name,
+/// `2026-12-09-202530`: files sort by it.
+pub fn file_stamp(unix_ms: u64) -> String {
+    i64::try_from(unix_ms)
+        .ok()
+        .and_then(DateTime::from_timestamp_millis)
+        .map_or_else(
+            || unix_ms.to_string(),
+            |time| time.with_timezone(&Local).format("%Y-%m-%d-%H%M%S").to_string(),
+        )
+}
+
 /// A time given on the command line, placed on a timeline by
 /// [`Self::resolve`].
 #[derive(Debug, Clone, Copy, PartialEq)]

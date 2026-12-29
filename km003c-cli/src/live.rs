@@ -31,7 +31,7 @@ use crate::marks::Marks;
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
 use crate::prompt::{self, Above};
 use crate::stop::Stop;
-use crate::time::{Clock, TimeBase, parse_duration};
+use crate::time::{Clock, TimeBase, file_stamp, parse_duration};
 
 /// A line on stderr, above the one marks are typed on.
 macro_rules! note {
@@ -131,8 +131,9 @@ pub struct WatchArgs {
 
 #[derive(Debug, Args)]
 pub struct RecordArgs {
-    /// The .km003c file to record to, `km003c-<unix time>.km003c` by
-    /// default; `km003c export` makes tables of it. Nothing is overwritten.
+    /// The .km003c file to record to, by default named after the date and
+    /// time, such as `km003c-2026-12-27-150834.km003c`; `km003c export` makes
+    /// tables of it. Nothing is overwritten.
     pub file: Option<PathBuf>,
     #[command(flatten)]
     pub stream: StreamArgs,
@@ -175,11 +176,11 @@ impl RecordArgs {
         Ok(())
     }
 
-    fn capture_path(&self, started_unix_s: u64) -> Result<PathBuf> {
+    fn capture_path(&self, started_unix_ms: u64) -> Result<PathBuf> {
         let path = self
             .file
             .clone()
-            .unwrap_or_else(|| PathBuf::from(format!("km003c-{started_unix_s}.{CAPTURE_EXTENSION}")));
+            .unwrap_or_else(|| PathBuf::from(format!("km003c-{}.{CAPTURE_EXTENSION}", file_stamp(started_unix_ms))));
         if path.extension().is_none_or(|extension| extension != CAPTURE_EXTENSION) {
             return Err(format!(
                 "a recording is a .{CAPTURE_EXTENSION} file, not {}; `km003c export` makes a table of it",
@@ -244,7 +245,7 @@ pub async fn record(
     if let Some(note) = &args.note {
         metadata = metadata.with_note(note);
     }
-    let path = args.capture_path(metadata.started_unix_ms / 1000)?;
+    let path = args.capture_path(metadata.started_unix_ms)?;
     let mode = if args.quiet {
         Mode::Quiet
     } else if args.show.json {
@@ -872,7 +873,7 @@ impl Printer {
         }
         let header = json!({
             "format": "km003c-stream/1",
-            "started_unix_ms": metadata.started_unix_ms,
+            "started_unix_time_ms": metadata.started_unix_ms,
             "meter": {
                 "model": metadata.model,
                 "firmware": metadata.firmware,
@@ -889,7 +890,7 @@ impl Printer {
     }
 
     /// Show the marker just added: in the text with the rest, as a
-    /// `marker` record in JSON, and on stderr when the stream shows nothing
+    /// `mark` record in JSON, and on stderr when the stream shows nothing
     /// else there.
     fn marker(&mut self, timeline: &Timeline) -> io::Result<()> {
         let Some(timed) = timeline.markers().back() else {
@@ -910,7 +911,7 @@ impl Printer {
                     "kind": marker.kind.name(),
                     "text": marker.text,
                 });
-                record_line(&mut self.out, "marker", &line.to_string())?;
+                record_line(&mut self.out, "mark", &line.to_string())?;
                 note!("Marked at {stamp}: {}", marker_text(marker));
             }
             Mode::Quiet => note!("Marked at {stamp}: {}", marker_text(marker)),
@@ -1288,7 +1289,14 @@ mod tests {
         };
         assert_eq!(args.capture_path(0).unwrap(), PathBuf::from("/nonexistent/run.km003c"));
         let unnamed = RecordArgs { file: None, ..args };
-        assert_eq!(unnamed.capture_path(12).unwrap(), PathBuf::from("km003c-12.km003c"));
+        let named = unnamed.capture_path(crate::time::tests::STARTED_UNIX_MS).unwrap();
+        let named = named.to_str().unwrap();
+        // The local time, whatever the zone here.
+        assert_eq!(named.len(), "km003c-2026-12-09-202530.km003c".len(), "{named}");
+        assert!(
+            named.starts_with("km003c-2026-12-") && named.ends_with("30.km003c"),
+            "{named}"
+        );
         let table = RecordArgs {
             file: Some(PathBuf::from("run.csv")),
             ..unnamed

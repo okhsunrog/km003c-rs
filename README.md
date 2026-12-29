@@ -22,7 +22,7 @@ charges. This project talks to it over USB without the vendor's software:
   Chromium browsers: live measurements and PD packets on one chart,
   recordings you can share by link, the meter's settings and its firmware.
 - **The CLI** (`km003c`): measurements, PD messages, recordings and tables of
-  them, the meter's own logs, cable e-markers and firmware updates from a
+  them, the meter's own logs, cable e-markers and the meter's firmware from a
   terminal.
 - **The library** (`km003c-lib`): everything the two above do, as typed async
   Rust, with physical values as [`uom`](https://docs.rs/uom) quantities.
@@ -132,7 +132,7 @@ km003c watch --no-adc                         # PD only; --no-pd for measurement
 km003c watch --json | jq 'select(.type == "pd")'
 km003c record --duration 60 --title "charger ↔ phone"
 km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
-km003c record run.km003c < marks.fifo         # each line written to the FIFO is a marker
+km003c record run.km003c < marks.fifo         # each line written to the FIFO is a mark
 km003c record --reconnect-timeout 30m run.km003c  # wait longer for a meter that went away
 km003c measure                                # one measurement
 km003c inspect run.km003c                     # summary: V/I/P, mAh, Wh, each PD contract
@@ -149,7 +149,7 @@ km003c cable                                  # the seated cable's e-marker, or 
 km003c settings show                          # the meter's settings
 km003c settings set --brightness 60 --dim-after 30
 km003c firmware list
-km003c firmware update KM003C_V2.0.7.mencrypt --yes
+km003c firmware install 2.0.7 --yes           # or a .mencrypt file, or the latest
 km003c debug trace --polls 10                 # read the firmware's PD trace a few times
 ```
 
@@ -178,16 +178,17 @@ five seconds, or nothing with `--quiet`.
 `--json` prints JSON Lines for scripts: a `header`, then `sample` records
 with the columns of the table of measurements, `pd` records with the
 fields of the PD table (`sender`, `message_type`, `reply_to`,
-`reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status` records without
-AdcQueue, `trace` records, and a `summary` at the end. Every record has
+`reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status`
+records without AdcQueue, `mark` and `trace` records, and a `summary` at the
+end. Every record has
 `unix_time_ms` besides `elapsed_us` and `device_time_ms`.
 
 `record` rides out USB trouble. At the start it tries again every second
 for up to `--connect-timeout` (30 s) while the meter cannot be reached, as
 while it is being plugged in. When the meter goes away or stops answering
-during a recording, the file stays open with a marker where it went,
+during a recording, the file stays open with a mark where it went,
 and `record` keeps trying for up to `--reconnect-timeout` (5 min). Once the
-meter is back the recording goes on into the same file, with a marker
+meter is back the recording goes on into the same file, with a mark
 where it came back; the time away is a gap in the measurements
 (`missing_samples`, `gap_duration_us`), as any gap is, and if the meter
 lost power and its clock started over, the recording's times still go on
@@ -195,12 +196,12 @@ from where its old clock would be. Only a meter that does not come back in
 time ends `record` with an error and exit status 1, the file complete
 and readable.
 
-While `record` runs, markers note what happened when: SIGUSR1 adds one
+While `record` runs, marks note what happened when: SIGUSR1 adds one
 (`kill -USR1 PID`), and each line of stdin adds one with that text. In a
 terminal the last line is for typing it, with the stream running above; Enter
 marks the moment. A script writes lines to a pipe, or to a FIFO it keeps open
 (`mkfifo marks; km003c record run.km003c < marks & exec 3>marks; echo "phone
-plugged in" >&3`). A marker is placed at the meter's latest time, within a
+plugged in" >&3`). A mark is placed at the meter's latest time, within a
 poll of the moment, keeps the host's time too, and shows in the stream at
 once.
 
@@ -290,16 +291,16 @@ All streams use the meter's millisecond clock, so PD messages and samples
 line up without host timestamps. `--trace` adds the firmware's PD trace,
 `--raw` keeps every response whole, and `--identify` stores the meter's
 serial number and UUID, which are left out by default. A recording cut short
-reads up to its last ten-second block, and with every marker added before
+reads up to its last ten-second block, and with every mark added before
 it stopped. The app records and opens the same files.
 
-`inspect` lists the markers after the contracts and among the PD messages
-(`** MARK ** phone plugged in`), and `export --markers -o markers.csv` writes
+`inspect` lists the marks after the contracts and among the PD messages
+(`** MARK ** phone plugged in`), and `export --marks -o marks.csv` writes
 them as a table: `elapsed_us`, `device_time_ms`, `unix_time_ms` (the host's
 time of the moment), `kind` and `text`. The app shows them on the chart, and
 adds, changes and removes them in a finished recording. They are kept on a `/marker`
 channel of their own; the format stays `km003c-capture/1` because readers
-skip channels they do not know, so versions before markers read such
+skip channels they do not know, so versions before marks read such
 recordings, without them.
 
 ### Tables
@@ -332,8 +333,8 @@ counterparts; samples the meter sends twice are dropped and counted in
 rate, gap quality, CC and D+/D−; those columns are null rather than zero.
 
 `logs download` picks a log by `--index` or `--latest` (the highest numbered
-`A<number>.d`; the meter keeps no dates), and writes CSV, Parquet or JSON by
-the output's extension; an extension it does not know is refused rather than
+`A<number>.d`; the meter keeps no dates), and writes CSV or Parquet by the
+output's extension; an extension it does not know is refused rather than
 written as CSV.
 
 No command writes over an existing file, except `export --force`, which
@@ -344,11 +345,12 @@ command needs `--serial` rather than picking one.
 
 ```bash
 km003c firmware list                          # catalog with release notes
-km003c firmware install 2.0.7 --yes           # download and install, also from DFU
+km003c firmware install --yes                 # download and install the latest
+km003c firmware install 2.0.7 --yes           # or this one, also from DFU
 km003c firmware download 2.0.7 -o KM003C_V2.0.7.mencrypt
 km003c firmware inspect KM003C_V2.0.7.mencrypt
 km003c --serial 007965 firmware check KM003C_V2.0.7.mencrypt
-km003c --serial 007965 firmware update KM003C_V2.0.7.mencrypt --yes [--backup PATH]
+km003c --serial 007965 firmware install KM003C_V2.0.7.mencrypt --yes [--backup PATH]
 ```
 
 `list`, `download` and `inspect` do not touch USB. Packages come from the
@@ -356,7 +358,7 @@ official catalog first and from the public
 [km003c-resources archive](https://okhsunrog.github.io/km003c-resources/)
 when that fails; a fallback package must match the version, date, size and
 firmware CRC, and archive packages also their SHA-256. `check` reads the
-meter without rebooting or writing. `update` switches the meter to DFU,
+meter without rebooting or writing. `install` switches the meter to DFU,
 writes, reboots and reads the whole application back; `--backup` first saves
 the installed application, read twice and checked. Older and same versions
 install like newer ones.

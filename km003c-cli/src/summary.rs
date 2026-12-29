@@ -27,7 +27,7 @@ pub fn contract_json(contract: &Contract, timeline: &Timeline, clock: &Clock) ->
     json!({
         "start_elapsed_us": (timeline.seconds(contract.start_ms) * 1e6).round() as i64,
         "start_device_time_ms": timeline.device_ms(contract.start_ms),
-        "start_unix_ms": clock.unix_ms(timeline, contract.start_ms),
+        "start_unix_time_ms": clock.unix_ms(timeline, contract.start_ms),
         "duration_ms": contract.end_ms - contract.start_ms,
         "requested": contract.requested.as_ref().map(requested_json),
         "ended_by": contract.ended_by.name(),
@@ -40,7 +40,7 @@ pub fn problem_json(problem: &Problem, timeline: &Timeline, clock: &Clock) -> Va
         json!({
             "elapsed_us": (timeline.seconds(time_ms) * 1e6).round() as i64,
             "device_time_ms": timeline.device_ms(time_ms),
-            "unix_ms": clock.unix_ms(timeline, time_ms),
+            "unix_time_ms": clock.unix_ms(timeline, time_ms),
         })
     };
     json!({

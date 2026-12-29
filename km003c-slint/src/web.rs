@@ -3,7 +3,7 @@ use std::io::Cursor;
 use std::time::Duration;
 
 use crate::live::{self, Pump};
-use crate::recordings::{Host, unix_seconds};
+use crate::recordings::{Host, name_now};
 use crate::{App, CAPACITY, Chart, FilesTab, Meter, OfflineRow, chart};
 use km003c_lib::capture::CAPTURE_EXTENSION;
 use km003c_lib::runtime::UnloadGuard;
@@ -263,7 +263,7 @@ impl Host for BrowserHost {
     type Sink = Cursor<Vec<u8>>;
 
     fn create(&mut self) -> Result<(String, Self::Sink), String> {
-        let name = format!("km003c-live-{}.{CAPTURE_EXTENSION}", unix_seconds());
+        let name = format!("{}.{CAPTURE_EXTENSION}", name_now());
         Ok((name, Cursor::default()))
     }
 
