@@ -134,6 +134,7 @@ km003c record --duration 60 --title "charger ↔ phone"
 km003c record --quiet run.km003c &            # until SIGTERM (kill %1), Ctrl+C or SIGHUP
 km003c record run.km003c < marks.fifo         # each line written to the FIFO is a mark
 km003c record --reconnect-timeout 30m run.km003c  # wait longer for a meter that went away
+km003c record --battery adb run.km003c         # with the battery of the phone being charged
 km003c measure                                # one measurement
 km003c inspect run.km003c                     # summary: V/I/P, mAh, Wh, each PD contract
 km003c inspect run.km003c --pd                # or --json
@@ -142,6 +143,7 @@ km003c inspect run.km003c --time local --type Request --collapse
 km003c inspect run.km003c --time local --from 19:22:30 --to 19:25 --every 10s
 km003c export run.km003c -o power.csv         # its measurements, or .parquet
 km003c export run.km003c -o pd.csv --pd       # its PD messages
+km003c export run.km003c -o bat.csv --battery # the phone's battery, if it was recorded
 km003c logs list                              # what the meter stored itself
 km003c logs download --latest --output log.parquet
 km003c info                                   # model, firmware, serial, authentication
@@ -179,8 +181,8 @@ five seconds, or nothing with `--quiet`.
 with the columns of the table of measurements, `pd` records with the
 fields of the PD table (`sender`, `message_type`, `reply_to`,
 `reply_delay_ms`, `reply_or`, VBUS and IBUS at the message, …), `status`
-records without AdcQueue, `mark` and `trace` records, and a `summary` at the
-end. Every record has
+records without AdcQueue, `mark`, `battery` and `trace` records, and a
+`summary` at the end. Every record has
 `unix_time_ms` besides `elapsed_us` and `device_time_ms`.
 
 `record` rides out USB trouble. At the start it tries again every second
@@ -204,6 +206,18 @@ marks the moment. A script writes lines to a pipe, or to a FIFO it keeps open
 plugged in" >&3`). A mark is placed at the meter's latest time, within a
 poll of the moment, keeps the host's time too, and shows in the stream at
 once.
+
+`--battery adb` records the battery of an Android phone along with what the
+meter measures: its level, voltage, current and temperature, and that of its
+surface, every five seconds. The phone's port is on the charger, so it is
+read over Wi-Fi: turn on *Wireless debugging* in its developer options and
+pair it once with `adb pair IP:PORT CODE`, then `adb connect IP:PORT` with the
+port the same screen shows. It need not be rooted, and reading takes it less
+than a hundredth of what charges it. The only phone adb sees is taken, or the
+only one on Wi-Fi; `--battery adb:pixel_11` names one of several. When the
+phone goes away the recording goes on, and its battery too once it is back.
+`inspect` then says how far the battery came and how much of the charger's
+energy reached it.
 
 Without `--duration` a stream runs until Ctrl+C, SIGTERM or SIGHUP (SIGHUP
 only where the process can see that it is not ignored, as under `nohup`: on
@@ -313,6 +327,11 @@ unit in the name (`*_uv`, `*_ua`, `*_uw`). Signed net accumulation is in
 `charge_uah` and `energy_uwh`, positive throughput in
 `charge_throughput_uah` and `energy_throughput_uwh`. `export --unix-time`
 adds a 23rd column, `unix_time_ms`, the host's time of each sample.
+
+`export --battery` writes the readings of the phone's battery instead, one row
+each: their time as above, level, voltage, current into the battery, power, the
+phone's own count of the charge, temperatures, status, and VBUS and IBUS at
+that moment.
 
 `export --pd` writes the PD messages instead, one row each: their time on
 the same `elapsed_us` axis and the meter's `device_time_ms`, kind, SOP,

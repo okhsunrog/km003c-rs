@@ -11,6 +11,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use clap::Args;
+use km003c_lib::battery::adb::{self, BatteryEvent, Phone};
 use km003c_lib::capture::{CAPTURE_EXTENSION, CaptureMetadata, CaptureWriter};
 use km003c_lib::error::KMError;
 use km003c_lib::pd_log::format_hex;
@@ -19,10 +20,11 @@ use km003c_lib::stream::{LiveStream, StreamPlan};
 use km003c_lib::uom::si::electric_current::milliampere;
 use km003c_lib::uom::si::electric_potential::millivolt;
 use km003c_lib::{
-    DeviceConfig, KM003C, Marker, MarkerKind, MeasurementRow, PdLogEntry, PdLogKind, PdRecord, Pushed, SampleRate,
-    Timeline, TimelineCapacity,
+    BatteryReading, BatterySource, DeviceConfig, KM003C, Marker, MarkerKind, MeasurementRow, PdLogEntry, PdLogKind,
+    PdRecord, Pushed, SampleRate, Timeline, TimelineCapacity,
 };
 use serde_json::json;
+use tokio::sync::mpsc;
 
 use crate::Result;
 use crate::adc::RateArg;
@@ -167,6 +169,29 @@ pub struct RecordArgs {
     /// ends with an error, the file complete up to there.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "5m")]
     pub reconnect_timeout: Duration,
+    /// Record the battery of the phone being charged too: its level, voltage,
+    /// current and temperature, every five seconds. `adb` takes the only
+    /// phone adb is connected to, or the only one on Wi-Fi; `adb:PHONE` the
+    /// one with this adb serial or model, as adb:pixel_11.
+    #[arg(long, value_name = "adb[:PHONE]", value_parser = parse_battery)]
+    pub battery: Option<BatteryArg>,
+}
+
+/// Where `--battery` reads from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BatteryArg {
+    /// The phone, unless there is only one.
+    pub phone: Option<String>,
+}
+
+fn parse_battery(text: &str) -> std::result::Result<BatteryArg, String> {
+    match text.split_once(':') {
+        None if text == "adb" => Ok(BatteryArg { phone: None }),
+        Some(("adb", phone)) if !phone.is_empty() => Ok(BatteryArg {
+            phone: Some(phone.to_owned()),
+        }),
+        _ => Err("give adb, or adb:PHONE with its adb serial or model".to_owned()),
+    }
 }
 
 impl RecordArgs {
@@ -177,6 +202,14 @@ impl RecordArgs {
             self.capture_path(0)?;
         }
         Ok(())
+    }
+
+    /// The phone whose battery to record, found before touching the meter.
+    pub async fn find_phone(&self) -> Result<Option<Phone>> {
+        match &self.battery {
+            Some(battery) => Ok(Some(adb::find(battery.phone.as_deref()).await?)),
+            None => Ok(None),
+        }
     }
 
     fn capture_path(&self, started_unix_ms: u64) -> Result<PathBuf> {
@@ -232,6 +265,7 @@ pub async fn record(
     args: RecordArgs,
     stop: Stop,
     mut marks: Marks,
+    phone: Option<Phone>,
     config: DeviceConfig,
 ) -> Result {
     args.stream.check()?;
@@ -258,10 +292,12 @@ pub async fn record(
     };
     let every = args.show.every.or_else(|| (mode == Mode::Json).then_some(1));
     let mut printer = Printer::new(mode, every, &args.show, plan, metadata.started_unix_ms);
+    let mut battery = phone.map(|phone| adb::follow(phone, BATTERY_INTERVAL));
     let capture = Recording {
         path: &path,
         raw: args.raw,
         marks: &mut marks,
+        battery: battery.as_mut(),
     };
     // However it ends, the terminal is given back.
     let closing = prompt::Closing;
@@ -301,7 +337,13 @@ struct Recording<'a> {
     raw: bool,
     /// Where markers come from.
     marks: &'a mut Marks,
+    /// What the phone being charged tells.
+    battery: Option<&'a mut mpsc::Receiver<BatteryEvent>>,
 }
+
+/// How often the battery is read: its level changes every half a minute at
+/// most, its current in steps some seconds apart.
+const BATTERY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// How `record` rides out losing the meter: it connects again with
 /// `config` for up to `timeout`.
@@ -393,6 +435,9 @@ struct Session<'a> {
     metadata: &'a CaptureMetadata,
     recording: Option<(&'a Path, bool)>,
     marks: Option<&'a mut Marks>,
+    battery: Option<&'a mut mpsc::Receiver<BatteryEvent>>,
+    battery_source: Option<BatterySource>,
+    last_battery: Option<BatteryReading>,
     writer: Option<CaptureWriter<BufWriter<File>>>,
     timeline: Timeline,
     limit: Option<Duration>,
@@ -424,9 +469,14 @@ async fn run(
     progress: bool,
     reconnect: Option<Reconnect>,
 ) -> Result<Ended> {
-    let (recording, marks) = match recording {
-        Some(Recording { path, raw, marks }) => (Some((path, raw)), Some(marks)),
-        None => (None, None),
+    let (recording, marks, battery) = match recording {
+        Some(Recording {
+            path,
+            raw,
+            marks,
+            battery,
+        }) => (Some((path, raw)), Some(marks), battery),
+        None => (None, None, None),
     };
     let mut session = Session {
         plan,
@@ -436,6 +486,9 @@ async fn run(
         metadata,
         recording,
         marks,
+        battery,
+        battery_source: None,
+        last_battery: None,
         writer: None,
         timeline: Timeline::live(TimelineCapacity {
             samples: 1 << 14,
@@ -534,6 +587,12 @@ impl Session<'_> {
                     }
                     continue;
                 }
+                event = next_battery(&mut self.battery), if recorded => {
+                    if self.battery_event(event)? {
+                        return Ok(Outcome::Ended(Ended::OutputClosed));
+                    }
+                    continue;
+                }
                 () = stream.wait() => {}
             }
             let frame = match stream.poll().await {
@@ -576,13 +635,55 @@ impl Session<'_> {
             if self.progress && self.started.elapsed().saturating_sub(self.last_report) >= Duration::from_secs(5) {
                 self.last_report = self.started.elapsed();
                 note!(
-                    "[{:>7.1} s] {} samples, {} PD messages",
+                    "[{:>7.1} s] {} samples, {} PD messages{}",
                     self.last_report.as_secs_f64(),
                     self.printer.totals.samples,
-                    self.printer.totals.pd_messages
+                    self.printer.totals.pd_messages,
+                    self.last_battery.as_ref().map(battery_text).unwrap_or_default()
                 );
             }
         }
+    }
+
+    /// Store and show what the phone tells of its battery; `true` when the
+    /// output went away.
+    fn battery_event(&mut self, event: BatteryEvent) -> Result<bool> {
+        let Some(writer) = self.writer.as_mut() else {
+            return Ok(false);
+        };
+        match event {
+            BatteryEvent::Connected(source) => {
+                note!(
+                    "Reading the battery of the {} over {}{}.",
+                    source.device,
+                    source.method,
+                    source
+                        .full_charge_uah
+                        .map(|charge| format!(", {} mAh when full", charge / 1000))
+                        .unwrap_or_default()
+                );
+                if self.battery_source.as_ref() != Some(&source) {
+                    writer.battery_source(&source)?;
+                    self.battery_source = Some(source);
+                }
+            }
+            BatteryEvent::Reading(reading) => {
+                writer.battery(&reading)?;
+                self.timeline.push_battery(reading);
+                self.last_battery = Some(reading);
+                if let Err(error) = self.printer.battery(&self.timeline) {
+                    if error.kind() == io::ErrorKind::BrokenPipe {
+                        return Ok(true);
+                    }
+                    return Err(error.into());
+                }
+            }
+            BatteryEvent::Lost(error) => {
+                self.last_battery = None;
+                note!("Lost the phone: {error}. Looking for it; the recording goes on without its battery.");
+            }
+        }
+        Ok(false)
     }
 
     /// Store and show a marker; `true` when the output went away.
@@ -714,6 +815,34 @@ async fn next_mark(marks: &mut Option<&mut Marks>) -> Marker {
         Some(marks) => marks.next().await,
         None => std::future::pending().await,
     }
+}
+
+/// What the phone tells next, or never without one.
+async fn next_battery(battery: &mut Option<&mut mpsc::Receiver<BatteryEvent>>) -> BatteryEvent {
+    let event = match battery {
+        Some(battery) => battery.recv().await,
+        None => None,
+    };
+    match event {
+        Some(event) => event,
+        None => std::future::pending().await,
+    }
+}
+
+/// `; battery 21%, 5.12 W in, 29.8 °C`
+fn battery_text(reading: &BatteryReading) -> String {
+    let mut told = Vec::new();
+    if let Some(level) = reading.level_percent {
+        told.push(format!("{level}%"));
+    }
+    if let Some(power) = reading.power_uw() {
+        let way = if power < 0 { "out" } else { "in" };
+        told.push(format!("{:.2} W {way}", power.unsigned_abs() as f64 / 1e6));
+    }
+    if let Some(degrees) = reading.temperature_mc {
+        told.push(format!("{:.1} °C", f64::from(degrees) / 1e3));
+    }
+    format!("; battery {}", told.join(", "))
 }
 
 /// Tell what streams, on stderr.
@@ -919,6 +1048,30 @@ impl Printer {
             }
             Mode::Quiet => note!("Marked at {stamp}: {}", marker_text(marker)),
         }
+        self.out.flush()
+    }
+
+    /// A `battery` record in JSON; the text tells of it now and then.
+    fn battery(&mut self, timeline: &Timeline) -> io::Result<()> {
+        let Some(timed) = timeline.battery().back().filter(|_| self.mode == Mode::Json) else {
+            return Ok(());
+        };
+        let reading = &timed.value;
+        let degrees = |millis: Option<i32>| millis.map(|millis| f64::from(millis) / 1e3);
+        let line = json!({
+            "elapsed_us": (timeline.seconds(timed.time_ms) * 1e6).round() as i64,
+            "device_time_ms": timeline.device_ms(timed.time_ms),
+            "unix_time_ms": reading.unix_ms,
+            "level_percent": reading.level_percent,
+            "voltage_uv": reading.voltage_uv,
+            "current_ua": reading.current_ua,
+            "power_uw": reading.power_uw(),
+            "charge_uah": reading.charge_uah,
+            "temperature_c": degrees(reading.temperature_mc),
+            "skin_temperature_c": degrees(reading.skin_temperature_mc),
+            "status": reading.status.name(),
+        });
+        record_line(&mut self.out, "battery", &line.to_string())?;
         self.out.flush()
     }
 
@@ -1289,6 +1442,7 @@ mod tests {
             raw: false,
             connect_timeout: Duration::from_secs(30),
             reconnect_timeout: Duration::from_secs(300),
+            battery: None,
         };
         assert_eq!(args.capture_path(0).unwrap(), PathBuf::from("/nonexistent/run.km003c"));
         let unnamed = RecordArgs { file: None, ..args };

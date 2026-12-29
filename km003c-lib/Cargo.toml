@@ -65,13 +65,15 @@ tables = ["dep:parquet", "dep:tempfile"]
 export = ["tables", "capture", "usbpd"]
 # `.km003c` captures: MCAP files of raw responses, AdcQueue columns in pco.
 capture = ["dep:mcap", "dep:pco", "dep:prost"]
+# The battery of a phone being charged, read through adb.
+adb = ["tokio/process"]
 # Front-end preferences saved as JSON.
 preferences = ["serde", "dep:serde_json"]
 # Official-first release catalog, validated archive fallback and platform HTTP.
 firmware-catalog = ["dep:reqwest", "dep:webpki-root-certs", "dep:hmac", "dep:sha1", "dep:sha2", "dep:base64", "dep:httpdate", "dep:percent-encoding", "dep:roxmltree", "dep:serde", "dep:serde_json"]
 
 [package.metadata.docs.rs]
-features = ["usbpd", "serde", "tables", "export", "preferences", "firmware-catalog", "capture"]
+features = ["usbpd", "serde", "tables", "export", "preferences", "firmware-catalog", "capture", "adb"]
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # zstd is C; the browser build uses Snappy, pure Rust, rather than needing a

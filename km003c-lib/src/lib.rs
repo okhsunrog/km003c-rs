@@ -1,6 +1,7 @@
 pub mod adc;
 pub mod adcqueue;
 pub mod auth;
+pub mod battery;
 #[cfg(feature = "capture")]
 pub mod capture;
 pub mod constants;
@@ -56,6 +57,7 @@ pub use python::*;
 // Re-export commonly used types
 pub use adcqueue::{AdcQueueData, AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
 pub use auth::{AuthCredential, DeviceInfo, HardwareId, StreamingAuthResult};
+pub use battery::{BatteryReading, BatterySource, BatteryStatus};
 pub use bytes;
 pub use device::{ConnectionMode, DeviceConfig, DeviceSelector, DeviceState, KM003C, TransferType};
 pub use device_time::DeviceTime;

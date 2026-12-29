@@ -86,6 +86,10 @@ async fn run(args: Cli) -> Result {
         Command::Record(_) => Some(marks::Marks::install()),
         _ => None,
     };
+    let phone = match &command {
+        Command::Record(args) => args.find_phone().await?,
+        _ => None,
+    };
     let mut device = match (&command, stop.clone()) {
         // A recording waits a while for a meter being plugged in.
         (Command::Record(args), Some(mut stop)) => {
@@ -103,7 +107,15 @@ async fn run(args: Cli) -> Result {
         (Command::Watch(args), Some(stop)) => live::watch(&mut device, args, stop).await,
         (Command::Record(args), Some(stop)) => {
             let config = connection.config();
-            live::record(&mut device, args, stop, marks.expect("installed for record"), config).await
+            live::record(
+                &mut device,
+                args,
+                stop,
+                marks.expect("installed for record"),
+                phone,
+                config,
+            )
+            .await
         }
         (Command::Measure, _) => adc::read(&mut device).await,
         (Command::Info, _) => {

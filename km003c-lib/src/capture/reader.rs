@@ -9,9 +9,9 @@ use prost::Message as _;
 
 use super::schema;
 use super::{
-    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedMarker, CapturedPayload, CapturedRawResponse,
-    PROFILE, ReadLimits, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_MARKER, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE,
-    TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, CapturedAdcBlock, CapturedBattery, CapturedMarker, CapturedPayload,
+    CapturedRawResponse, PROFILE, ReadLimits, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_BATTERY, TOPIC_BATTERY_SOURCE,
+    TOPIC_MARKER, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueSampleRaw, SampleRate};
 use crate::device_time::DeviceTime;
@@ -80,6 +80,7 @@ impl Capture {
 
         // One added late may stand after later ones in the file.
         capture.markers.sort_by_key(|marker| marker.time_ms);
+        capture.battery.sort_by_key(|battery| battery.time_ms);
         // Markers and trace reads carry only the capture's time, which keeps
         // increasing across a restart.
         for (restart, start_ms) in capture.clock_restarts.iter_mut().zip(&epochs.starts_ms) {
@@ -161,6 +162,17 @@ impl Capture {
                         unix_ms: message.unix_ms,
                     },
                 });
+            }
+            Some(TOPIC_BATTERY) => {
+                let message = schema::BatteryReading::decode(data).map_err(decode_error("battery reading"))?;
+                self.battery.push(CapturedBattery {
+                    time_ms,
+                    reading: message.into(),
+                });
+            }
+            Some(TOPIC_BATTERY_SOURCE) => {
+                let message = schema::BatterySource::decode(data).map_err(decode_error("battery source"))?;
+                self.battery_source = Some(message.into());
             }
             // A channel from a newer writer.
             _ => {}

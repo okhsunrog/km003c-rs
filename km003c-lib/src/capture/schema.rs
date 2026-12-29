@@ -70,6 +70,28 @@ message Marker {
   string text = 2;
   uint64 unix_ms = 3;  // the host's time of that moment
 }
+
+// /battery: the battery of the device being charged, as it tells, logged at
+// the meter's latest time when it came. A device tells what it can.
+message BatteryReading {
+  optional uint32 level_percent = 1;
+  optional int64 voltage_uv = 2;
+  optional sint64 current_ua = 3;            // into the battery
+  optional sint64 charge_uah = 4;            // the device's count
+  optional sint32 temperature_mc = 5;        // thousandths of a degree Celsius
+  optional sint32 skin_temperature_mc = 6;   // of the device's surface
+  string status = 7;  // charging, discharging, not_charging, full, unknown
+  uint64 unix_ms = 8;                        // the host's time
+}
+
+// /battery_source: whose battery it is, once before its readings.
+message BatterySource {
+  string device = 1;
+  string method = 2;  // adb
+  optional uint64 full_charge_uah = 3;
+  optional uint64 design_charge_uah = 4;
+  optional uint32 cycles = 5;
+}
 "#;
 
 #[derive(Clone, PartialEq, prost::Message)]
@@ -144,6 +166,94 @@ impl From<&crate::marker::Marker> for Marker {
             kind: marker.kind.name().to_owned(),
             text: marker.text.clone(),
             unix_ms: marker.unix_ms,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(crate) struct BatteryReading {
+    #[prost(uint32, optional, tag = "1")]
+    pub level_percent: Option<u32>,
+    #[prost(int64, optional, tag = "2")]
+    pub voltage_uv: Option<i64>,
+    #[prost(sint64, optional, tag = "3")]
+    pub current_ua: Option<i64>,
+    #[prost(sint64, optional, tag = "4")]
+    pub charge_uah: Option<i64>,
+    #[prost(sint32, optional, tag = "5")]
+    pub temperature_mc: Option<i32>,
+    #[prost(sint32, optional, tag = "6")]
+    pub skin_temperature_mc: Option<i32>,
+    #[prost(string, tag = "7")]
+    pub status: String,
+    #[prost(uint64, tag = "8")]
+    pub unix_ms: u64,
+}
+
+impl From<&crate::battery::BatteryReading> for BatteryReading {
+    fn from(reading: &crate::battery::BatteryReading) -> Self {
+        Self {
+            level_percent: reading.level_percent.map(u32::from),
+            voltage_uv: reading.voltage_uv,
+            current_ua: reading.current_ua,
+            charge_uah: reading.charge_uah,
+            temperature_mc: reading.temperature_mc,
+            skin_temperature_mc: reading.skin_temperature_mc,
+            status: reading.status.name().to_owned(),
+            unix_ms: reading.unix_ms,
+        }
+    }
+}
+
+impl From<BatteryReading> for crate::battery::BatteryReading {
+    fn from(message: BatteryReading) -> Self {
+        Self {
+            level_percent: message.level_percent.and_then(|level| u8::try_from(level).ok()),
+            voltage_uv: message.voltage_uv,
+            current_ua: message.current_ua,
+            charge_uah: message.charge_uah,
+            temperature_mc: message.temperature_mc,
+            skin_temperature_mc: message.skin_temperature_mc,
+            status: crate::battery::BatteryStatus::from_name(&message.status),
+            unix_ms: message.unix_ms,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, prost::Message)]
+pub(crate) struct BatterySource {
+    #[prost(string, tag = "1")]
+    pub device: String,
+    #[prost(string, tag = "2")]
+    pub method: String,
+    #[prost(uint64, optional, tag = "3")]
+    pub full_charge_uah: Option<u64>,
+    #[prost(uint64, optional, tag = "4")]
+    pub design_charge_uah: Option<u64>,
+    #[prost(uint32, optional, tag = "5")]
+    pub cycles: Option<u32>,
+}
+
+impl From<&crate::battery::BatterySource> for BatterySource {
+    fn from(source: &crate::battery::BatterySource) -> Self {
+        Self {
+            device: source.device.clone(),
+            method: source.method.clone(),
+            full_charge_uah: source.full_charge_uah,
+            design_charge_uah: source.design_charge_uah,
+            cycles: source.cycles,
+        }
+    }
+}
+
+impl From<BatterySource> for crate::battery::BatterySource {
+    fn from(message: BatterySource) -> Self {
+        Self {
+            device: message.device,
+            method: message.method,
+            full_charge_uah: message.full_charge_uah,
+            design_charge_uah: message.design_charge_uah,
+            cycles: message.cycles,
         }
     }
 }

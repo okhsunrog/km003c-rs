@@ -1,9 +1,9 @@
 //! The sums of `km003c inspect` as JSON; `km003c_lib::summary` works them
 //! out.
 
-use km003c_lib::Timeline;
 use km003c_lib::pd_log::{Inferred, format_pdo};
-use km003c_lib::summary::{Contract, Extent, Problem, Readings, Requested, Spread, Stats};
+use km003c_lib::summary::{BatterySummary, Contract, Extent, Problem, Readings, Requested, Spread, Stats};
+use km003c_lib::{BatterySource, Timeline};
 use serde_json::{Value, json};
 
 use crate::time::Clock;
@@ -33,6 +33,31 @@ pub fn contract_json(contract: &Contract, timeline: &Timeline, clock: &Clock) ->
         "ended_by": contract.ended_by.name(),
         "measurements": contract.stats.as_ref().map(stats_json),
     })
+}
+
+pub fn battery_json(summary: &BatterySummary, source: Option<&BatterySource>) -> Value {
+    let degrees = |[low, high]: [i32; 2]| json!({"min": f64::from(low) / 1e3, "max": f64::from(high) / 1e3});
+    let mut battery = json!({
+        "readings": summary.readings,
+        "level_percent": [summary.first.level_percent, summary.last.level_percent],
+        "temperature_c": summary.temperature_mc.map(degrees),
+        "skin_temperature_c": summary.skin_temperature_mc.map(degrees),
+        "mean_power_uw": summary.mean_power_uw(),
+        "charge_uah": summary.charge_uah,
+        "energy_uwh": summary.energy_uwh,
+        "from_charger_uwh": summary.from_charger_uwh,
+        "efficiency": summary.efficiency(),
+    });
+    if let Some(source) = source {
+        battery["source"] = json!({
+            "device": source.device,
+            "method": source.method,
+            "full_charge_uah": source.full_charge_uah,
+            "design_charge_uah": source.design_charge_uah,
+            "cycles": source.cycles,
+        });
+    }
+    battery
 }
 
 pub fn problem_json(problem: &Problem, timeline: &Timeline, clock: &Clock) -> Value {

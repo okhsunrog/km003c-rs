@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `record` writes recordings, rides out a meter that goes away and comes
     back, and takes marks while it runs; `watch` shows the same stream as
     text or JSON Lines.
+  - `record --battery adb` adds the battery of the Android phone being
+    charged, over Wi-Fi, and `inspect` then tells how much of the charger's
+    energy reached it.
   - `inspect` sums a recording up: statistics over all of it, an interval or
     windows, the PD contracts in turn, requests refused and resets, and the
     PD messages, as text or JSON.

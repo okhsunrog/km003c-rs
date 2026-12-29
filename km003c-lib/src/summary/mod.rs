@@ -7,12 +7,16 @@
 //! [`OfflineLogView::stats`](crate::OfflineLogView::stats) sum
 //! up a range of their samples.
 
+#[cfg(feature = "usbpd")]
+mod battery;
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 mod contracts;
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 mod problems;
 mod stats;
 
+#[cfg(feature = "usbpd")]
+pub use battery::{BatterySummary, battery};
 #[cfg(all(feature = "usbpd", feature = "capture"))]
 pub use contracts::{Contract, ContractEnd, Extent, Readings, Requested, contracts};
 #[cfg(all(feature = "usbpd", feature = "capture"))]

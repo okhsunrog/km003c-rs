@@ -25,6 +25,8 @@ pub enum Table {
     Pd,
     /// Every marker.
     Markers,
+    /// Every reading of the battery being charged.
+    Battery,
 }
 
 /// Which table to write, and how.
@@ -92,10 +94,29 @@ const MARKER_COLUMNS: [Column; 5] = {
     [
         column("elapsed_us", I64),
         column("device_time_ms", U32),
-        // The host's time when it was added, not from the recording's start.
         column("unix_time_ms", U64),
         column("kind", Str),
         column("text", Str),
+    ]
+};
+
+/// With the meter's measurement nearest each reading, as the PD table has.
+const BATTERY_COLUMNS: [Column; 13] = {
+    use ColumnKind::{F64, I64, Str, U32, U64};
+    [
+        column("elapsed_us", I64),
+        column("device_time_ms", U32),
+        column("unix_time_ms", U64),
+        column("level_percent", U32),
+        column("voltage_uv", I64),
+        column("current_ua", I64),
+        column("power_uw", I64),
+        column("charge_uah", I64),
+        column("temperature_c", F64),
+        column("skin_temperature_c", F64),
+        column("status", Str),
+        column("vbus_uv", I64),
+        column("ibus_ua", I64),
     ]
 };
 
@@ -125,6 +146,7 @@ pub fn write_table<W: Write + Send>(
         }
         Table::Pd => write_pd(out, timeline, metadata, options),
         Table::Markers => write_markers(out, timeline, metadata, options),
+        Table::Battery => write_battery(out, timeline, metadata, options),
     }
 }
 
@@ -281,6 +303,54 @@ fn write_markers<W: Write + Send>(
     }
     let metadata = table_metadata("markers/1", metadata);
     let mut table = TableWriter::new(out, options.format, MARKER_COLUMNS.to_vec(), metadata)?;
+    table.write(&rows)?;
+    Ok((table.finish()?, rows.len()))
+}
+
+fn write_battery<W: Write + Send>(
+    out: W,
+    timeline: &Timeline,
+    metadata: &CaptureMetadata,
+    options: &TableOptions,
+) -> Result<(W, usize), TableError> {
+    let degrees = |millis: Option<i32>| millis.map(|millis| Cell::F64(f64::from(millis) / 1000.0));
+    let rows: Vec<[Option<Cell<'_>>; BATTERY_COLUMNS.len()]> = timeline
+        .battery()
+        .iter()
+        .filter(|timed| {
+            options
+                .range
+                .as_ref()
+                .is_none_or(|range| range.contains(&timed.time_ms))
+        })
+        .map(|timed| {
+            let reading = &timed.value;
+            let meter = timeline
+                .sample_near(timed.time_ms)
+                .filter(|sample| sample.time_ms.abs_diff(timed.time_ms) <= 1000)
+                .map(|sample| sample.value);
+            [
+                Some(Cell::I64((timeline.seconds(timed.time_ms) * 1e6).round() as i64)),
+                timeline.device_ms(timed.time_ms).map(|ms| Cell::U32(ms as u32)),
+                Some(Cell::U64(reading.unix_ms)),
+                reading.level_percent.map(|level| Cell::U32(u32::from(level))),
+                reading.voltage_uv.map(Cell::I64),
+                reading.current_ua.map(Cell::I64),
+                reading.power_uw().map(Cell::I64),
+                reading.charge_uah.map(Cell::I64),
+                degrees(reading.temperature_mc),
+                degrees(reading.skin_temperature_mc),
+                Some(Cell::Str(reading.status.name())),
+                meter.map(|sample| Cell::I64(sample.vbus_uv)),
+                meter.map(|sample| Cell::I64(sample.ibus_ua)),
+            ]
+        })
+        .collect();
+    if rows.is_empty() {
+        return Err(TableError::NoRows);
+    }
+    let metadata = table_metadata("battery/1", metadata);
+    let mut table = TableWriter::new(out, options.format, BATTERY_COLUMNS.to_vec(), metadata)?;
     table.write(&rows)?;
     Ok((table.finish()?, rows.len()))
 }

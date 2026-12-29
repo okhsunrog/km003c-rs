@@ -9,7 +9,9 @@ use km003c_lib::capture::Capture;
 use km003c_lib::export::{Table, TableOptions, write_samples, write_table};
 use km003c_lib::pd_log::format_hex;
 use km003c_lib::pd_tracks::{EntryFilter, PdLinks};
-use km003c_lib::summary::{Contract, ContractEnd, Problem, Spread, Stats, contracts, problems};
+use km003c_lib::summary::{
+    BatterySummary, Contract, ContractEnd, Problem, Spread, Stats, battery, contracts, problems,
+};
 use km003c_lib::table::{Start, TableError, TableFormat, write_atomically};
 use km003c_lib::{DeviceTime, Marker, MeasurementSample, PdLogEntry, PdRecord, Timed, Timeline};
 use serde_json::{Value, json};
@@ -17,7 +19,7 @@ use serde_json::{Value, json};
 use crate::Result;
 use crate::live::{marker_text, pd_line};
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
-use crate::summary::{contract_json, problem_json, stats_json};
+use crate::summary::{battery_json, contract_json, problem_json, stats_json};
 use crate::time::{Clock, TimeBase, TimeSpec, local_date_time, parse_duration, wall_clock};
 
 /// Which part of a recording, the same for every command that reads one.
@@ -99,6 +101,10 @@ pub struct ExportArgs {
     /// The marks, a row each, instead of the measurements.
     #[arg(long, conflicts_with = "pd")]
     pub marks: bool,
+    /// The readings of the battery being charged, a row each, instead of
+    /// the measurements.
+    #[arg(long, conflicts_with_all = ["pd", "marks"])]
+    pub battery: bool,
     #[command(flatten)]
     pub interval: IntervalArgs,
     /// One row per window of this length (500ms, 1s, 5m) instead of one
@@ -106,12 +112,12 @@ pub struct ExportArgs {
     /// power and the CC and D± lines are their means over time in the
     /// window, the cumulative columns their values at its end, the gap
     /// columns sums over it; windows without samples are left out.
-    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with_all = ["pd", "marks"])]
+    #[arg(long, value_name = "DURATION", value_parser = parse_duration, conflicts_with_all = ["pd", "marks", "battery"])]
     pub every: Option<std::time::Duration>,
     /// Add a `unix_time_ms` column to the measurements: the host's
     /// wall-clock time of each, in Unix milliseconds, from the recording's
     /// start time.
-    #[arg(long, conflicts_with_all = ["pd", "marks"])]
+    #[arg(long, conflicts_with_all = ["pd", "marks", "battery"])]
     pub unix_time: bool,
 }
 
@@ -140,6 +146,7 @@ struct Findings {
     stats: Option<Stats>,
     contracts: Vec<Contract>,
     problems: Vec<Problem>,
+    battery: Option<BatterySummary>,
     /// Those of `--every`, in turn.
     windows: Vec<Slice>,
 }
@@ -157,6 +164,7 @@ pub fn inspect(args: &InfoArgs) -> Result {
             .filter_map(|contract| contract.within(window.from_ms, window.to_ms, &timeline))
             .collect(),
         problems: problems(&capture, &timeline, &window.range(Table::Pd).unwrap_or(0..=u64::MAX))?,
+        battery: battery(&timeline, &window.range(Table::Battery).unwrap_or(0..=u64::MAX)),
         windows: args
             .every
             .map(|every| windows(&timeline, samples, &window, every))
@@ -252,6 +260,10 @@ pub fn inspect(args: &InfoArgs) -> Result {
         None if !timeline.samples().is_empty() => println!("Measurements: none in the interval"),
         None => {}
     }
+    if let Some(battery) = &findings.battery {
+        let device = capture.battery_source.as_ref().map_or("", |source| &source.device);
+        print_battery(device, battery);
+    }
     if capture.truncated {
         println!("The file ends early: it was read up to its last complete block.");
     }
@@ -310,6 +322,37 @@ fn print_stats(stats: &Stats) {
         stats.energy_uwh / 1e6,
         throughput(stats.energy_throughput_uwh / 1e6, "Wh")
     );
+}
+
+/// The battery being charged: how far it came, how warm it got, and what
+/// reached it.
+fn print_battery(device: &str, battery: &BatterySummary) {
+    let mut told = Vec::new();
+    if !device.is_empty() {
+        told.push(device.to_owned());
+    }
+    if let (Some(first), Some(last)) = (battery.first.level_percent, battery.last.level_percent) {
+        told.push(format!("{first} to {last}%"));
+    }
+    let degrees = |millis: i32| f64::from(millis) / 1000.0;
+    if let Some([low, high]) = battery.temperature_mc {
+        let skin = battery
+            .skin_temperature_mc
+            .map(|[_, high]| format!(" (its surface up to {:.1} °C)", degrees(high)))
+            .unwrap_or_default();
+        told.push(format!("{:.1} to {:.1} °C{skin}", degrees(low), degrees(high)));
+    }
+    println!("Battery:      {}", told.join(", "));
+    if let Some(energy) = battery.energy_uwh {
+        let of = match (battery.from_charger_uwh, battery.efficiency()) {
+            (Some(taken), Some(efficiency)) => {
+                format!(" of {:.3} Wh from the charger, {:.0}%", taken / 1e6, efficiency * 100.0)
+            }
+            _ => String::new(),
+        };
+        let way = if energy < 0.0 { "out of it" } else { "into it" };
+        println!("              {:.3} Wh {way}{of}", energy.abs() / 1e6);
+    }
 }
 
 /// The contracts in turn, two lines each: when, for how long and what was
@@ -442,6 +485,7 @@ struct Slice {
     /// Its samples, by index.
     samples: std::ops::Range<usize>,
     stats: Option<Stats>,
+    battery: Option<BatterySummary>,
 }
 
 /// The samples at `range` in windows of `every`, from the interval's start
@@ -476,6 +520,7 @@ fn windows(
             start_ms,
             samples: begin..index,
             stats: timeline.stats(begin..index),
+            battery: battery(timeline, &(start_ms..=stop_ms - 1)),
         });
         start_ms = stop_ms;
     }
@@ -543,8 +588,15 @@ fn print_windows(slices: &[Slice], every: std::time::Duration, timeline: &Timeli
         duration(u64::try_from(every.as_millis()).unwrap_or(u64::MAX))
     );
     let width = clock.width();
+    // What the battery came to in each, where there is one.
+    let any_battery = slices.iter().any(|slice| slice.battery.is_some());
+    let battery_headings = if any_battery {
+        format!("  {:>7}  {:>8}  {:>8}", "bat [%]", "bat [°C]", "bat [W]")
+    } else {
+        String::new()
+    };
     println!(
-        "  {:>width$}  {:>7}  {:>26}  {:>26}  {:>26}  {:>10}  {:>10}",
+        "  {:>width$}  {:>7}  {:>26}  {:>26}  {:>26}  {:>10}  {:>10}{battery_headings}",
         clock.heading(),
         "samples",
         "VBUS [V] mean / min / max",
@@ -567,8 +619,21 @@ fn print_windows(slices: &[Slice], every: std::time::Duration, timeline: &Timeli
                 spread.max as f64 / 1e6
             )
         };
+        let battery = slice.battery.map_or_else(String::new, |battery| {
+            let or_none = |value: Option<String>| value.unwrap_or_else(|| "-".to_owned());
+            let last = battery.last;
+            format!(
+                "  {:>7}  {:>8}  {:>8}",
+                or_none(last.level_percent.map(|level| level.to_string())),
+                or_none(
+                    last.temperature_mc
+                        .map(|degrees| format!("{:.1}", f64::from(degrees) / 1e3))
+                ),
+                or_none(battery.mean_power_uw().map(|power| format!("{:.3}", power / 1e6))),
+            )
+        });
         println!(
-            "  {stamp:>width$}  {:>7}  {}  {}  {}  {:>10.3}  {:>10.4}",
+            "  {stamp:>width$}  {:>7}  {}  {}  {}  {:>10.3}  {:>10.4}{battery}",
             stats.samples,
             spread(stats.vbus_uv),
             spread(stats.ibus_ua),
@@ -680,9 +745,10 @@ pub fn export(args: &ExportArgs) -> Result {
             return Err("cannot tell the format from --output; use .csv or .parquet, or --format".into());
         }
     };
-    let (table, rows_are) = match (args.pd, args.marks) {
-        (true, _) => (Table::Pd, "PD messages"),
-        (_, true) => (Table::Markers, "marks"),
+    let (table, rows_are) = match (args.pd, args.marks, args.battery) {
+        (true, ..) => (Table::Pd, "PD messages"),
+        (_, true, _) => (Table::Markers, "marks"),
+        (.., true) => (Table::Battery, "battery readings"),
         _ => (Table::Measurements, "measurements"),
     };
     writable(&args.output, &args.file, args.force)?;
@@ -823,12 +889,14 @@ fn inspect_json(capture: &Capture, timeline: &Timeline, clock: &Clock, window: &
             }),
             "measurements": findings.stats.as_ref().map(stats_json),
             "contracts": findings.contracts.iter().map(|contract| contract_json(contract, timeline, clock)).collect::<Vec<_>>(),
+            "battery": findings.battery.as_ref().map(|summary| battery_json(summary, capture.battery_source.as_ref())),
             "problems": findings.problems.iter().map(|problem| problem_json(problem, timeline, clock)).collect::<Vec<_>>(),
             "windows": findings.windows.iter().map(|slice| json!({
                 "start_elapsed_us": (timeline.seconds(slice.start_ms) * 1e6).round() as i64,
                 "start_device_time_ms": timeline.device_ms(slice.start_ms),
                 "start_unix_time_ms": clock.unix_ms(timeline, slice.start_ms),
                 "measurements": slice.stats.as_ref().map(stats_json),
+                "battery": slice.battery.as_ref().map(|summary| battery_json(summary, None)),
             })).collect::<Vec<_>>(),
         },
         "marks": timeline
@@ -938,6 +1006,7 @@ pub(crate) mod tests {
             format: None,
             pd: false,
             marks: false,
+            battery: false,
             interval: IntervalArgs {
                 time: TimeBase::Elapsed,
                 from: None,

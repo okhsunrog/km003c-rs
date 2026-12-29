@@ -9,10 +9,11 @@ use zerocopy::FromBytes;
 
 use super::schema::{self, PROTO};
 use super::{
-    Capture, CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_MARKER,
-    TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
+    Capture, CaptureError, CaptureMetadata, ClockExtender, PROFILE, TOPIC_ADC, TOPIC_ADC_SNAPSHOT, TOPIC_BATTERY,
+    TOPIC_BATTERY_SOURCE, TOPIC_MARKER, TOPIC_PD, TOPIC_PD_STATUS, TOPIC_PD_TRACE, TOPIC_RAW,
 };
 use crate::adcqueue::{AdcQueueRawData, AdcQueueSampleRaw, SampleRate};
+use crate::battery::{BatteryReading, BatterySource};
 use crate::constants::PD_STATUS_SIZE;
 use crate::device_time::DeviceTime;
 use crate::marker::Marker;
@@ -50,6 +51,11 @@ pub struct CaptureWriter<W: Write + Seek> {
     adc_snapshot: Channel,
     raw: Channel,
     marker: Channel,
+    /// Few captures have these: they get their channels when they are
+    /// first written.
+    schema: u16,
+    battery: Option<Channel>,
+    battery_source: Option<Channel>,
     clock: ClockExtender,
     /// The latest meter time of a status block or sample, extended.
     latest_ms: u64,
@@ -97,6 +103,9 @@ impl<W: Write + Seek> CaptureWriter<W> {
             adc_snapshot,
             raw,
             marker,
+            schema,
+            battery: None,
+            battery_source: None,
             clock: ClockExtender::default(),
             latest_ms: 0,
             keep_raw,
@@ -168,6 +177,35 @@ impl<W: Write + Seek> CaptureWriter<W> {
         Ok(())
     }
 
+    /// Store whose battery the readings to come are of.
+    pub fn battery_source(&mut self, source: &BatterySource) -> Result<(), CaptureError> {
+        self.write(
+            Kind::BatterySource,
+            self.latest_ms,
+            &schema::BatterySource::from(source),
+        )
+    }
+
+    /// Store a reading of the battery being charged at the meter's latest
+    /// time, and return that.
+    pub fn battery(&mut self, reading: &BatteryReading) -> Result<u64, CaptureError> {
+        let time_ms = self.latest_ms;
+        self.write_battery(time_ms, reading)?;
+        Ok(time_ms)
+    }
+
+    fn write_battery(&mut self, time_ms: u64, reading: &BatteryReading) -> Result<(), CaptureError> {
+        self.write(Kind::Battery, time_ms, &schema::BatteryReading::from(reading))
+    }
+
+    /// The channel for a kind of message only some captures have.
+    fn late_channel(&mut self, name: &str, topic: &str) -> Result<Channel, CaptureError> {
+        let id = self
+            .mcap
+            .add_channel(self.schema, topic, MESSAGE_ENCODING, &channel_metadata(name))?;
+        Ok(Channel { id, sequence: 0 })
+    }
+
     fn write_marker(&mut self, time_ms: u64, marker: &Marker) -> Result<(), CaptureError> {
         self.write(Kind::Marker, time_ms, &schema::Marker::from(marker))
     }
@@ -199,6 +237,12 @@ impl<W: Write + Seek> CaptureWriter<W> {
                 reason: raw.reason.clone().unwrap_or_default(),
             };
             self.write(Kind::Raw, raw.time_ms, &message)?;
+        }
+        if let Some(source) = &capture.battery_source {
+            self.battery_source(source)?;
+        }
+        for battery in &capture.battery {
+            self.write_battery(battery.time_ms, &battery.reading)?;
         }
         for marker in &capture.markers {
             self.write_marker(marker.time_ms, &marker.marker)?;
@@ -335,6 +379,15 @@ impl<W: Write + Seek> CaptureWriter<W> {
     }
 
     fn write(&mut self, kind: Kind, time_ms: u64, message: &impl prost::Message) -> Result<(), CaptureError> {
+        match kind {
+            Kind::Battery if self.battery.is_none() => {
+                self.battery = Some(self.late_channel("BatteryReading", TOPIC_BATTERY)?);
+            }
+            Kind::BatterySource if self.battery_source.is_none() => {
+                self.battery_source = Some(self.late_channel("BatterySource", TOPIC_BATTERY_SOURCE)?);
+            }
+            _ => {}
+        }
         let channel = match kind {
             Kind::Pd => &mut self.pd,
             Kind::PdStatus => &mut self.pd_status,
@@ -343,6 +396,8 @@ impl<W: Write + Seek> CaptureWriter<W> {
             Kind::AdcSnapshot => &mut self.adc_snapshot,
             Kind::Raw => &mut self.raw,
             Kind::Marker => &mut self.marker,
+            Kind::Battery => self.battery.as_mut().expect("added above"),
+            Kind::BatterySource => self.battery_source.as_mut().expect("added above"),
         };
         let header = MessageHeader {
             channel_id: channel.id,
@@ -373,6 +428,8 @@ enum Kind {
     AdcSnapshot,
     Raw,
     Marker,
+    Battery,
+    BatterySource,
 }
 
 /// Whether a block holding `len` values starting at `first` must end before

@@ -13,6 +13,8 @@
 //! | `/adc_snapshot` | `AdcSnapshot` | Adc payloads, when requested |
 //! | `/raw` | `RawResponse` | whole responses, on request or when one does not parse |
 //! | `/marker` | `Marker` | notes on the time axis: the user's, and where the meter went away and came back; [`replace_markers`] changes them later |
+//! | `/battery` | `BatteryReading` | the battery of the device being charged, as it tells |
+//! | `/battery_source` | `BatterySource` | whose battery it is |
 //!
 //! Messages are Protobuf; the schema is in the file as `.proto` text, and
 //! each channel's `message` metadata names its message type. A
@@ -28,8 +30,8 @@
 //! [`Capture::truncated`] tells.
 //!
 //! The format stays `km003c-capture/1` as channels are added: a reader
-//! skips the channels it does not know, so `/marker`, added after
-//! km003c-rs 0.4, is lost to older readers but does not stop them.
+//! skips the channels it does not know, so what is on a newer one is lost to
+//! older readers but does not stop them.
 
 mod markers;
 mod reader;
@@ -41,6 +43,7 @@ use std::collections::BTreeMap;
 use bytes::Bytes;
 
 use crate::adcqueue::{AdcQueueRawData, AdcQueueSample, AdcQueueSampleRaw, SampleRate};
+use crate::battery::{BatteryReading, BatterySource};
 use crate::constants::PD_STATUS_SIZE;
 use crate::device::DeviceState;
 use crate::device_time::DeviceTime;
@@ -70,6 +73,8 @@ const TOPIC_PD_TRACE: &str = "/pd_trace";
 const TOPIC_ADC_SNAPSHOT: &str = "/adc_snapshot";
 const TOPIC_RAW: &str = "/raw";
 const TOPIC_MARKER: &str = "/marker";
+const TOPIC_BATTERY: &str = "/battery";
+const TOPIC_BATTERY_SOURCE: &str = "/battery_source";
 
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
@@ -271,6 +276,15 @@ pub struct CapturedMarker {
     pub marker: Marker,
 }
 
+/// A reading of the battery being charged, with the capture time it came at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CapturedBattery {
+    /// The meter's latest time when it came, extended as
+    /// [`CapturedPayload::time_ms`] is.
+    pub time_ms: u64,
+    pub reading: BatteryReading,
+}
+
 /// A capture read back from a file.
 #[derive(Debug, Clone, Default, PartialEq)]
 #[non_exhaustive]
@@ -286,6 +300,9 @@ pub struct Capture {
     pub raw_responses: Vec<CapturedRawResponse>,
     /// Markers, in time order.
     pub markers: Vec<CapturedMarker>,
+    /// What the device being charged told of its battery, in time order.
+    pub battery: Vec<CapturedBattery>,
+    pub battery_source: Option<BatterySource>,
     /// Where the meter's clock started over while recording, in order.
     pub clock_restarts: Vec<ClockRestart>,
     /// The file ended early, as when the program writing it stopped: it was
@@ -496,6 +513,13 @@ impl Capture {
                 .filter(|raw| inside(raw.time_ms))
                 .cloned()
                 .collect(),
+            battery: self
+                .battery
+                .iter()
+                .filter(|battery| inside(battery.time_ms))
+                .copied()
+                .collect(),
+            battery_source: self.battery_source.clone(),
             markers: self
                 .markers
                 .iter()

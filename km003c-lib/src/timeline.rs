@@ -16,6 +16,7 @@ use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 
 use crate::adcqueue::{AdcQueueSample, SampleRate};
+use crate::battery::BatteryReading;
 use crate::device_time::DeviceTime;
 use crate::marker::Marker;
 use crate::measurement::{MeasurementAccumulator, MeasurementSample};
@@ -86,6 +87,7 @@ pub struct Timeline {
     pd_entries: VecDeque<Timed<PdLogEntry>>,
     trace_entries: VecDeque<Timed<PdTraceEntry>>,
     markers: VecDeque<Timed<Marker>>,
+    battery: VecDeque<Timed<BatteryReading>>,
     accumulator: MeasurementAccumulator,
     monitor: PdMonitor,
     sample_clock: AxisClock,
@@ -203,6 +205,15 @@ impl Timeline {
             }
             start = next;
         }
+        // The axis is the capture's time, which these have already.
+        timeline.battery = capture
+            .battery
+            .iter()
+            .map(|battery| Timed {
+                time_ms: battery.time_ms,
+                value: battery.reading,
+            })
+            .collect();
         timeline.infer_requests(&events);
         Ok(timeline)
     }
@@ -392,6 +403,24 @@ impl Timeline {
     /// The markers, in the order they were added.
     pub fn markers(&self) -> &VecDeque<Timed<Marker>> {
         &self.markers
+    }
+
+    /// Add a reading of the battery being charged, at the latest time held.
+    pub fn push_battery(&mut self, reading: BatteryReading) {
+        let Some(time_ms) = self.latest_ms else { return };
+        self.battery.push_back(Timed {
+            time_ms,
+            value: reading,
+        });
+        if let Some(capacity) = self.capacity {
+            trim(&mut self.battery, capacity.statuses);
+        }
+        self.version += 1;
+    }
+
+    /// What the device being charged told of its battery, in time order.
+    pub fn battery(&self) -> &VecDeque<Timed<BatteryReading>> {
+        &self.battery
     }
 
     /// Add a PD status block; `now` drives the sink detection.

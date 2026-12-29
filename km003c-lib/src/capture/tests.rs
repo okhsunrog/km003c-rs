@@ -652,3 +652,58 @@ fn the_timeline_of_a_capture_is_in_its_own_time() {
         capture.markers.iter().map(|marker| marker.time_ms).collect::<Vec<_>>()
     );
 }
+
+#[test]
+fn a_battery_is_kept_with_what_it_told() {
+    use crate::battery::{BatteryReading, BatterySource, BatteryStatus};
+    let source = BatterySource {
+        device: "Pixel 11 Pro XL".into(),
+        method: "adb".into(),
+        full_charge_uah: Some(5_265_000),
+        design_charge_uah: None,
+        cycles: Some(2),
+    };
+    let full = BatteryReading {
+        level_percent: Some(21),
+        voltage_uv: Some(3_742_187),
+        current_ua: Some(-110_937),
+        charge_uah: Some(1_082_500),
+        temperature_mc: Some(29_800),
+        skin_temperature_mc: Some(33_654),
+        status: BatteryStatus::Discharging,
+        unix_ms: 1_798_550_534_181,
+    };
+    // A device that tells little, and a freezing one.
+    let little = BatteryReading {
+        level_percent: Some(0),
+        temperature_mc: Some(-5_000),
+        ..BatteryReading::default()
+    };
+    let mut writer = CaptureWriter::new(Cursor::new(Vec::new()), &metadata(), false).unwrap();
+    let at = |ms| frame(1, &[(Attribute::PdPacket, 0, pd_payload(ms))]);
+    writer.record(&at(1_000), SampleRate::Sps50).unwrap();
+    writer.battery_source(&source).unwrap();
+    assert_eq!(writer.battery(&full).unwrap(), 1_000);
+    writer.record(&at(2_000), SampleRate::Sps50).unwrap();
+    writer.battery(&little).unwrap();
+    let bytes = writer.finish().unwrap().into_inner();
+    let capture = Capture::read(&bytes).unwrap();
+    let told: Vec<_> = capture.battery.iter().map(|b| (b.time_ms, b.reading)).collect();
+    assert_eq!(told, [(1_000, full), (2_000, little)]);
+    assert_eq!(capture.battery_source.as_ref(), Some(&source));
+
+    // Marks added later leave it alone, and a part takes its own.
+    let marked = Capture::read(&replace_markers(&bytes, &[marked(1_500, "mark")]).unwrap()).unwrap();
+    assert_eq!(marked.battery, capture.battery);
+    let part = capture.slice(&(1_500..=2_500));
+    let mut copy = CaptureWriter::new(Cursor::new(Vec::new()), &part.metadata, false).unwrap();
+    copy.write_capture(&part).unwrap();
+    let copy = Capture::read(&copy.finish().unwrap().into_inner()).unwrap();
+    assert_eq!(copy.battery, capture.battery[1..]);
+    assert_eq!(copy.battery_source, Some(source));
+
+    // Captures without one have no channel for it.
+    let plain = write(&[at(1_000)], false);
+    let channel = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains("km003c.capture.v1.BatteryReading");
+    assert!(channel(&bytes) && !channel(&plain));
+}
