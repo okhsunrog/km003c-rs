@@ -1,7 +1,8 @@
 """Exercise the running Slint app through MCP without a display or a meter.
 
 Run with `uv run --no-project python .../mcp_smoke.py --binary ...`.
-Only the standard library is needed. HOME/XDG paths belong to the test.
+Only the standard library is needed. Settings and recordings go to a folder of
+the test's own.
 """
 
 import argparse
@@ -191,11 +192,7 @@ def exercise(binary, output, backend="headless-software"):
         for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
             env.pop(key, None)
         env.update({
-            "HOME": str(home),
-            "XDG_CONFIG_HOME": str(home / "config"),
-            "XDG_DATA_HOME": str(home / "data"),
-            "XDG_CACHE_HOME": str(home / "cache"),
-            "XDG_STATE_HOME": str(home / "state"),
+            "KM003C_HOME": str(home),
             "SLINT_BACKEND": backend,
             "SLINT_MCP_HOST": "127.0.0.1",
             "SLINT_SCALE_FACTOR": "1",
@@ -290,7 +287,7 @@ def exercise(binary, output, backend="headless-software"):
                 client.wait_for(root, "Connect the KM003C before recording")
                 # And goes away by itself.
                 client.wait_gone(root, "Connect the KM003C before recording")
-                client.find(root, "Waveforms require the windowed GPU renderer.", "Text")
+                client.find(root, "The lines need a graphics adapter, and there is none here.", "Text")
                 client.click(root, "Settings", "Tab")
                 client.find(root, "Connect the KM003C to see what it is and how it is set up.", "Text")
                 client.click(root, "Light")
@@ -311,7 +308,7 @@ def exercise(binary, output, backend="headless-software"):
                 client.find(root, "Recordings appear here, to open and save as something else.", "Text")
                 client.screenshot(window, output / "files-dark.png")
 
-                preference_file = home / "config/km003c/preferences.json"
+                preference_file = home / "preferences.json"
                 deadline = time.monotonic() + 5
                 while True:
                     if preference_file.exists():
@@ -342,15 +339,12 @@ def start(binary, arguments, home, log, backend, **variables):
     """Start the app with `arguments` under `home`; the MCP client and the
     root element and window, once it shows one."""
     env = os.environ.copy()
-    for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
-        env.pop(key, None)
+    if backend:
+        env["SLINT_BACKEND"] = backend
+        for key in ("DISPLAY", "WAYLAND_DISPLAY", "DBUS_SESSION_BUS_ADDRESS"):
+            env.pop(key, None)
     env.update({
-        "HOME": str(home),
-        "XDG_CONFIG_HOME": str(home / "config"),
-        "XDG_DATA_HOME": str(home / "data"),
-        "XDG_CACHE_HOME": str(home / "cache"),
-        "XDG_STATE_HOME": str(home / "state"),
-        "SLINT_BACKEND": backend,
+        "KM003C_HOME": str(home),
         "SLINT_MCP_HOST": "127.0.0.1",
         "SLINT_SCALE_FACTOR": "1",
         "KM003C_AUTO_CONNECT": "0",
@@ -382,6 +376,9 @@ def start(binary, arguments, home, log, backend, **variables):
 
 
 def stop(process):
+    if os.name == "nt":
+        # Without a graphics card the app runs in a process of its own there.
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(process.pid)], capture_output=True)
     process.terminate()
     try:
         process.wait(timeout=5)
@@ -481,7 +478,7 @@ def record_replay(binary, output, backend="headless-software"):
                 # The capture's 1000 SPS is not the user's choice of rate.
                 deadline = time.monotonic() + 5
                 while True:
-                    path = home / "config/km003c/preferences.json"
+                    path = home / "preferences.json"
                     preferences = json.loads(path.read_text()) if path.exists() else {}
                     if preferences.get("table_format") == "Parquet":
                         break
@@ -494,14 +491,39 @@ def record_replay(binary, output, backend="headless-software"):
                 stop(process)
 
 
+def open_window(binary, output):
+    """Open a recording in a real window, with the chart drawn on the GPU."""
+    output.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="km003c-slint-window-") as directory:
+        fixture = Path(__file__).resolve().parents[1] / "tests/fixtures/negotiation.km003c"
+        with (output / "window.log").open("w") as log:
+            process, client, window, root = start(binary, [str(fixture)], Path(directory), log, None)
+            try:
+                client.wait_for(root, "Reject", "Button")
+                time.sleep(2)
+                client.screenshot(window, output / "window.png")
+                client.wait_gone(root, "The lines need a graphics adapter, and there is none here.", timeout=1)
+                assert process.poll() is None, "the app ended"
+            finally:
+                stop(process)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--backend", choices=("headless", "headless-software", "headless-skia"), default="headless-software")
+    parser.add_argument("--windowed", action="store_true", help="only open a recording in a real window")
     args = parser.parse_args()
-    binary = args.binary.resolve(strict=True)
-    if args.output_dir:
+    binary = args.binary
+    if os.name == "nt" and not binary.exists():
+        binary = binary.with_suffix(".exe")
+    binary = binary.resolve(strict=True)
+    if args.windowed:
+        output = (args.output_dir or Path("mcp-results")).resolve()
+        open_window(binary, output)
+        print("Window test passed:", output)
+    elif args.output_dir:
         exercise(binary, args.output_dir.resolve(), args.backend)
         print("Replay recording passed:", *record_replay(binary, args.output_dir.resolve(), args.backend))
     else:

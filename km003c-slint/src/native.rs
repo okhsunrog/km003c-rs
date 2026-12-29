@@ -26,9 +26,15 @@ pub fn main() {
 }
 
 /// The preferences in the user's config directory, and recordings in
-/// Documents/KM003C.
+/// Documents/KM003C; both in `KM003C_HOME` when it is set, as tests do.
 #[cfg(not(target_os = "android"))]
 fn desktop_dirs() -> Dirs {
+    if let Some(home) = std::env::var_os("KM003C_HOME").map(std::path::PathBuf::from) {
+        return Dirs {
+            preferences: home.join("preferences.json"),
+            recordings: home.join("KM003C"),
+        };
+    }
     let config = dirs::config_dir().unwrap_or_else(std::env::temp_dir).join("km003c");
     let documents = dirs::document_dir()
         .or_else(dirs::home_dir)
@@ -44,6 +50,75 @@ fn desktop_dirs() -> Dirs {
     unreachable!("Android starts in android_main")
 }
 
+/// Choose what draws the window, and tell whether it can draw the chart's
+/// lines: a graphics card; or without one, as in a virtual machine or over a
+/// remote desktop, the driver that does the same on the processor (WARP on
+/// Windows, lavapipe on Linux); or without that, plain software, which cannot.
+fn select_renderer(runtime: &tokio::runtime::Runtime) -> bool {
+    let error = match slint::BackendSelector::new()
+        .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(
+            CAPACITY,
+            chart::SERIES.len(),
+        )))
+        .select()
+    {
+        Ok(()) => return true,
+        Err(error) => error,
+    };
+    warn!("No graphics card to draw with: {error}");
+    #[cfg(not(target_os = "android"))]
+    if std::env::var_os(ON_PROCESSOR).is_none() && runtime.block_on(any_adapter()) {
+        let error = start_again_on_the_processor();
+        warn!("Could not start again to draw on the processor: {error}");
+    }
+    #[cfg(target_os = "android")]
+    let _ = runtime;
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("skia-software".into())
+        .select()
+        .expect("software can always draw");
+    false
+}
+
+/// Has Slint take drivers that draw on the processor too; it reads this only
+/// from the environment.
+#[cfg(not(target_os = "android"))]
+const ON_PROCESSOR: &str = "SLINT_WGPU_CPU";
+
+/// Whether there is any driver to draw with, on whatever hardware.
+#[cfg(not(target_os = "android"))]
+async fn any_adapter() -> bool {
+    use slint::wgpu_31::wgpu;
+    let backends = wgpu::Backends::from_env().unwrap_or_default();
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    !instance.enumerate_adapters(backends).await.is_empty()
+}
+
+/// Run the app anew in place of this one, drawing on the processor. Returns
+/// only when that fails.
+#[cfg(not(target_os = "android"))]
+fn start_again_on_the_processor() -> std::io::Error {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(error) => return error,
+    };
+    let mut command = std::process::Command::new(program);
+    command.args(std::env::args_os().skip(1)).env(ON_PROCESSOR, "1");
+    #[cfg(unix)]
+    {
+        std::os::unix::process::CommandExt::exec(&mut command)
+    }
+    #[cfg(not(unix))]
+    match command.status() {
+        Ok(status) => std::process::exit(status.code().unwrap_or(1)),
+        Err(error) => error,
+    }
+}
+
 /// Run the app; `customize` adjusts the window before it is shown.
 fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
     let Dirs {
@@ -57,23 +132,15 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         .expect("failed to start the Tokio runtime");
 
     let headless = backend::is_headless(std::env::var("SLINT_BACKEND").ok().as_deref());
-    if !headless {
-        slint::BackendSelector::new()
-            .require_wgpu_31(WGPUConfiguration::Automatic(required_wgpu_settings(
-                CAPACITY,
-                chart::SERIES.len(),
-            )))
-            .select()
-            .expect("Unable to create Slint backend with WGPU renderer");
-    }
     // Slint's automatic selector supports the MCP headless backend. Its
     // rasterizer is software-only, so it cannot satisfy a WGPU request.
+    let gpu_charts = !headless && select_renderer(&runtime);
 
     let preferences = Preferences::load(&preferences_file);
     let initial_rate = preferences.sample_rate;
 
     let app = App::new().expect("failed to create the window");
-    app.set_gpu_charts_available(!headless);
+    app.set_gpu_charts_available(gpu_charts);
     customize(&app);
     crate::preferences::apply(&app, &preferences);
     crate::about::install(&app, &crate::share::server());
@@ -195,10 +262,10 @@ fn run(dirs: Dirs, customize: impl FnOnce(&App)) {
         }
     });
 
-    if headless {
-        info!("Headless MCP inspection uses software rendering; GPU charts require a windowed backend");
-    } else {
+    if gpu_charts {
         install_renderer(&app, chart);
+    } else {
+        info!("Drawing without a graphics adapter: the chart shows no lines");
     }
     app.run().expect("event loop failed");
 

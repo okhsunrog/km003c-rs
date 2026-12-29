@@ -117,6 +117,11 @@ on the command line opens a recording in the same chart, which then shows
 all of it; **Back to the meter** returns to the live data. Opening a
 file at launch skips device discovery.
 
+Without a graphics card, as in a virtual machine or over a remote desktop,
+the app draws on the processor: Windows brings what it takes, Linux needs
+Mesa's lavapipe. Without that too it runs, and the chart shows everything but
+the lines.
+
 ## Without a meter
 
 `km003c-slint --replay run.km003c` plays a recording as if its meter were
@@ -214,6 +219,7 @@ UI, callbacks, settings, and MCP screenshots; custom GPU chart textures require
 the windowed backend. The chart labels this limitation. Use a windowed
 MCP session to validate GPU chart rendering.
 
+`KM003C_HOME=DIR` keeps the settings and the recordings in `DIR`, and
 `KM003C_SAVE_DIR=DIR` saves files to `DIR` without asking where, for tests.
 `KM003C_AUTO_CONNECT=0` disables discovery and streaming at startup; Reconnect
 still connects explicitly. This keeps UI tests from resetting an attached
