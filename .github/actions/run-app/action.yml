@@ -1,0 +1,55 @@
+name: Run the app
+description: >
+  Build the CLI and the app, read a recording with the one, and drive the
+  other through Slint's MCP server: without a window through its pages and a
+  recording, then in a real window with the chart. Compiling alone missed
+  that the app did not start without a graphics card.
+inputs:
+  directory:
+    description: The checkout to build.
+    required: true
+  results:
+    description: The name of the artifact with screenshots and logs.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Build
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        SLINT_EMIT_DEBUG_INFO: "1"
+      run: |
+        cargo build -p km003c-slint --features mcp --locked
+        cargo build -p km003c-cli --locked
+    - name: The CLI reads a recording
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        recording=km003c-slint/tests/fixtures/negotiation.km003c
+        target/debug/km003c inspect "$recording"
+        target/debug/km003c export "$recording" -o "$RUNNER_TEMP/run.csv"
+        target/debug/km003c export "$recording" -o "$RUNNER_TEMP/run.parquet"
+    - name: The app without a window
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        PYTHONUTF8: "1"
+      run: >
+        uv run --no-project python km003c-slint/scripts/mcp_smoke.py
+        --binary target/debug/km003c-slint --output-dir "$RUNNER_TEMP/app"
+    - name: The app in a window
+      if: always()
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        PYTHONUTF8: "1"
+      run: >
+        uv run --no-project python km003c-slint/scripts/mcp_smoke.py --windowed
+        --binary target/debug/km003c-slint --output-dir "$RUNNER_TEMP/app"
+    - uses: actions/upload-artifact@v7
+      if: always()
+      with:
+        name: ${{ inputs.results }}
+        path: ${{ runner.temp }}/app
+        if-no-files-found: ignore

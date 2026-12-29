@@ -241,6 +241,14 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets --all-features --locked
         working-directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          python-version: "3.13"
+      # The machine has no graphics card, so this also tries drawing without.
+      - uses: ./.github/actions/run-app
+        with:
+          directory: ${{ env.DEV_DRIVE_WORKSPACE || github.workspace }}
+          results: app-windows
 
   python:
     name: Python bindings

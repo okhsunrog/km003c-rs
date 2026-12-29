@@ -36,3 +36,10 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo check --workspace --all-targets --all-features --locked
+      - uses: astral-sh/setup-uv@v9.0.0
+        with:
+          python-version: "3.13"
+      - uses: ./.github/actions/run-app
+        with:
+          directory: ${{ github.workspace }}
+          results: app-macos

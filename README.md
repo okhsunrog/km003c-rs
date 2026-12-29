@@ -518,7 +518,7 @@ need Python 3.10 or newer.
 | Target | Coverage |
 |---|---|
 | Linux | Tests, lint, docs, the headless app, and a real KM003C |
-| macOS, Windows | Workspace compile check |
+| macOS, Windows | Workspace compile check, the CLI on a recording, and the app driven with and without a window |
 | Browser | Both web builds linted; recording tests in headless Chrome |
 | Python 3.13 | Extension build and binding tests |
 | Android | The app on a Pixel 8 Pro with a real KM003C; not built in CI |
