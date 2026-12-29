@@ -72,6 +72,9 @@ pub enum Command {
     Watch(WatchArgs),
     /// Record measurements and PD messages to a .km003c file, showing them as
     /// `watch` does.
+    ///
+    /// While it records, type a note and press Enter to mark the moment; a
+    /// line written to stdin by a script and SIGUSR1 do too.
     Record(RecordArgs),
     /// Read the meter's measurements once.
     Measure,
@@ -196,7 +199,6 @@ mod tests {
                 "1m",
                 "--reconnect-timeout",
                 "90s",
-                "--stdin-marks",
             ],
             vec!["--interface", "hid", "measure"],
             vec!["inspect", "a.km003c", "--json"],

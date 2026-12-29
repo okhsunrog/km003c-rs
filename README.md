@@ -196,8 +196,8 @@ time ends `record` with an error and exit status 1, the file complete
 and readable.
 
 While `record` runs, markers note what happened when: SIGUSR1 adds one
-(`kill -USR1 PID`), and each line read from stdin adds one with that text
-when stdin is a pipe or a FIFO, or a terminal with `--stdin-marks`. A
+(`kill -USR1 PID`), and each line of stdin adds one with that text: type it
+and press Enter at the moment, or write it to a pipe or a FIFO. A
 script can keep a FIFO open (`mkfifo marks; km003c record run.km003c <
 marks & exec 3>marks; echo "phone plugged in" >&3`). A marker is placed at
 the meter's latest time, within a poll of the moment, keeps the host's

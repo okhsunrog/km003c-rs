@@ -81,12 +81,7 @@ async fn run(args: Cli) -> Result {
     // Before connecting, so a Ctrl+C while the meter initializes is not lost.
     let stop = command.streams().then(stop::Stop::install);
     let marks = match &command {
-        Command::Record(args) => {
-            use std::io::IsTerminal;
-            Some(marks::Marks::install(
-                args.stdin_marks || !std::io::stdin().is_terminal(),
-            ))
-        }
+        Command::Record(_) => Some(marks::Marks::install()),
         _ => None,
     };
     let mut device = match (&command, stop.clone()) {

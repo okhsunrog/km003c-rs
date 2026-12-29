@@ -163,11 +163,6 @@ pub struct RecordArgs {
     /// ends with an error, the file complete up to there.
     #[arg(long, value_name = "DURATION", value_parser = parse_duration, default_value = "5m")]
     pub reconnect_timeout: Duration,
-    /// Take each line typed on stdin as a marker, also when it is a
-    /// terminal. Lines from a pipe or a FIFO always are, and SIGUSR1 adds
-    /// a marker too.
-    #[arg(long)]
-    pub stdin_marks: bool,
 }
 
 impl RecordArgs {
@@ -733,6 +728,9 @@ fn describe(plan: StreamPlan, metadata: &CaptureMetadata, file: Option<&Path>) {
         metadata.firmware,
         what.join(", ")
     );
+    if file.is_some() && Marks::typed() {
+        note!("Type a note and press Enter to mark the moment.");
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1284,7 +1282,6 @@ mod tests {
             raw: false,
             connect_timeout: Duration::from_secs(30),
             reconnect_timeout: Duration::from_secs(300),
-            stdin_marks: false,
         };
         assert_eq!(args.capture_path(0).unwrap(), PathBuf::from("/nonexistent/run.km003c"));
         let unnamed = RecordArgs { file: None, ..args };
