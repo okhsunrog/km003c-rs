@@ -129,7 +129,7 @@ pub struct CaptureMetadata {
     pub model: String,
     pub firmware: String,
     pub hardware: String,
-    /// The program that wrote the file, such as `km003c-rs 0.4.0`.
+    /// The program that wrote the file, such as `km003c-rs 1.0.0`.
     pub software: String,
     /// Host time when the capture started, in Unix milliseconds: that of
     /// its first AdcQueue sample, or of its first status block without any.
@@ -145,13 +145,13 @@ pub struct CaptureMetadata {
 
 impl CaptureMetadata {
     /// Metadata for a capture of a meter starting now, written by this
-    /// program.
+    /// library; [`Self::with_software`] names the program.
     pub fn new(model: impl Into<String>, firmware: impl Into<String>, hardware: impl Into<String>) -> Self {
         Self {
             model: model.into(),
             firmware: firmware.into(),
             hardware: hardware.into(),
-            software: concat!("km003c-rs ", env!("CARGO_PKG_VERSION")).to_string(),
+            software: concat!("km003c-lib ", env!("CARGO_PKG_VERSION")).to_string(),
             started_unix_ms: crate::runtime::SystemTime::now()
                 .duration_since(crate::runtime::SystemTime::UNIX_EPOCH)
                 .map_or(0, |elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX)),
@@ -168,6 +168,12 @@ impl CaptureMetadata {
             uuid: identify.then(|| info.uuid.clone()),
             ..Self::new(&info.model, &info.fw_version, &info.hw_version)
         }
+    }
+
+    /// The program that writes the capture, with its version.
+    pub fn with_software(mut self, software: impl Into<String>) -> Self {
+        self.software = software.into();
+        self
     }
 
     pub fn with_title(mut self, title: impl Into<String>) -> Self {

@@ -33,6 +33,9 @@ use crate::prompt::{self, Above};
 use crate::stop::Stop;
 use crate::time::{Clock, TimeBase, file_stamp, parse_duration};
 
+/// What recordings say made them.
+const SOFTWARE: &str = concat!("km003c-rs ", env!("CARGO_PKG_VERSION"));
+
 /// A line on stderr, above the one marks are typed on.
 macro_rules! note {
     ($($arg:tt)*) => {
@@ -202,7 +205,7 @@ pub async fn watch(device: &mut KM003C, args: WatchArgs, stop: Stop) -> Result {
     }
     let plan = args.stream.plan();
     let state = device.state().ok_or("streaming needs the vendor interface")?;
-    let metadata = CaptureMetadata::from_device(state, false);
+    let metadata = CaptureMetadata::from_device(state, false).with_software(SOFTWARE);
     let mode = if args.show.json { Mode::Json } else { Mode::Text };
     let every = args.show.every.or_else(|| match mode {
         Mode::Json => Some(1),
@@ -238,7 +241,7 @@ pub async fn record(
     }
     let plan = args.stream.plan();
     let state = device.state().ok_or("recording needs the vendor interface")?;
-    let mut metadata = CaptureMetadata::from_device(state, args.identify);
+    let mut metadata = CaptureMetadata::from_device(state, args.identify).with_software(SOFTWARE);
     if let Some(title) = &args.title {
         metadata = metadata.with_title(title);
     }

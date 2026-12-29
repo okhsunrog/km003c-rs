@@ -208,7 +208,7 @@ impl<H: Host> Recordings<H> {
             return FilesUpdate::status("Wait for the meter's log to finish downloading");
         }
         let started = self.host.create().and_then(|(name, sink)| {
-            CaptureWriter::new(sink, &CaptureMetadata::from_device(device, identify), false)
+            CaptureWriter::new(sink, &metadata(device, identify), false)
                 .map(|writer| (name, writer))
                 .map_err(|error| error.to_string())
         });
@@ -555,6 +555,11 @@ fn offline_row(metadata: &LogMetadata) -> OfflineRow {
         )
         .into(),
     }
+}
+
+/// What a recording says of the meter and of the app that made it.
+pub fn metadata(device: &DeviceState, identify: bool) -> CaptureMetadata {
+    CaptureMetadata::from_device(device, identify).with_software(concat!("km003c-rs ", env!("CARGO_PKG_VERSION")))
 }
 
 /// A name for a recording made now, after the local date and time:

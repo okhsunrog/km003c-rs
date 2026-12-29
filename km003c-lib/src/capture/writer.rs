@@ -65,7 +65,7 @@ impl<W: Write + Seek> CaptureWriter<W> {
     pub fn new(writer: W, metadata: &CaptureMetadata, keep_raw: bool) -> Result<Self, CaptureError> {
         let mut mcap = mcap::WriteOptions::new()
             .profile(PROFILE)
-            .library(concat!("km003c-rs ", env!("CARGO_PKG_VERSION")))
+            .library(concat!("km003c-lib ", env!("CARGO_PKG_VERSION")))
             .compression(None)
             // Chunks end with each block instead of by size.
             .chunk_size(None)

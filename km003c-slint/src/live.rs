@@ -679,7 +679,7 @@ impl<H: Host> Pump<H> {
     /// Tell the chart who the meter's data comes from, for the parts saved
     /// from it.
     fn send_capture_metadata(&self, device: &DeviceState) {
-        let metadata = km003c_lib::capture::CaptureMetadata::from_device(device, self.identify);
+        let metadata = crate::recordings::metadata(device, self.identify);
         let _ = self.app.upgrade_in_event_loop(move |_| {
             with_chart(|chart| chart::set_live_metadata(chart, metadata));
         });

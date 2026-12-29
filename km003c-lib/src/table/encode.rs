@@ -201,7 +201,7 @@ impl<W: Write + Send> TableWriter<W> {
                     // Min and max per row group are enough to skip groups;
                     // per page they cost more than they save.
                     .set_statistics_enabled(EnabledStatistics::Chunk)
-                    .set_created_by(format!("km003c-rs {}", env!("CARGO_PKG_VERSION")))
+                    .set_created_by(format!("km003c-lib {}", env!("CARGO_PKG_VERSION")))
                     .set_key_value_metadata(Some(
                         metadata
                             .into_iter()
