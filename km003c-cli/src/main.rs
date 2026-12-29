@@ -9,6 +9,7 @@ mod marks;
 mod memory;
 mod pd;
 mod pd_filter;
+mod prompt;
 mod settings;
 mod stop;
 mod summary;
@@ -31,7 +32,7 @@ async fn main() -> ExitCode {
         error.exit();
     }
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(|| prompt::Above(std::io::stderr()))
         .with_max_level(if args.verbose {
             tracing::Level::TRACE
         } else {
@@ -62,6 +63,7 @@ fn quiet_on_closed_stdout() {
             .or_else(|| info.payload().downcast_ref::<&str>().copied())
             .unwrap_or_default();
         if message.starts_with("failed printing to std") && message.contains("Broken pipe") {
+            prompt::close();
             std::process::exit(141);
         }
         default(info);

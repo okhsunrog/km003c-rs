@@ -10,6 +10,8 @@ use std::io::{BufRead, IsTerminal};
 use km003c_lib::{Marker, MarkerKind};
 use tokio::sync::mpsc;
 
+use crate::prompt;
+
 pub struct Marks {
     receiver: mpsc::UnboundedReceiver<Marker>,
     /// Whether every source has ended.
@@ -34,12 +36,15 @@ impl Marks {
         let spawned = std::thread::Builder::new().name("stdin-marks".into()).spawn(move || {
             #[cfg(unix)]
             if std::io::stdin().is_terminal() {
-                return read_marks(std::io::BufReader::new(terminal::Typed), &sender);
+                if let Err(error) = read_typed(&sender) {
+                    prompt::note(format_args!("Cannot read marks from the terminal: {error}"));
+                }
+                return;
             }
             read_marks(std::io::stdin().lock(), &sender);
         });
         if let Err(error) = spawned {
-            eprintln!("Cannot read markers from stdin: {error}");
+            prompt::note(format_args!("Cannot read marks from stdin: {error}"));
         }
         Self {
             receiver,
@@ -50,7 +55,7 @@ impl Marks {
     /// Whether the user can type markers on a terminal.
     pub fn typed() -> bool {
         #[cfg(unix)]
-        let ours = terminal::ours();
+        let ours = crate::prompt::terminal::ours();
         #[cfg(not(unix))]
         let ours = true;
         std::io::stdin().is_terminal() && ours
@@ -68,48 +73,55 @@ impl Marks {
     }
 }
 
-/// Reading a terminal other jobs of the shell use too.
+/// Send a note for each line typed while the command has the terminal. The
+/// system stops a command that reads it from the background, as after
+/// `record … &` or Ctrl+Z and `bg`, and the recording with it, so this reads
+/// only what is there to read, and only in the foreground.
 #[cfg(unix)]
-mod terminal {
-    use std::io::{Error, Read, Result};
-    use std::time::Duration;
-
+fn read_typed(sender: &mpsc::UnboundedSender<Marker>) -> rustix::io::Result<()> {
+    use crate::prompt::terminal::ours;
     use rustix::event::{PollFd, PollFlags, Timespec, poll};
     use rustix::io::Errno;
     use rustix::stdio::stdin;
 
     /// How often it looks whether the terminal is this command's again.
-    const PAUSE: Duration = Duration::from_millis(500);
-
-    /// Whether the command runs in the foreground, so that what is typed is
-    /// for it.
-    pub fn ours() -> bool {
-        rustix::termios::tcgetpgrp(stdin()).is_ok_and(|group| group == rustix::process::getpgrp())
-    }
-
-    /// What is typed while the command has the terminal. The system stops a
-    /// command that reads it from the background, as after `record … &` or
-    /// Ctrl+Z and `bg`, and the recording with it, so this reads only what is
-    /// there to read, and only in the foreground.
-    pub struct Typed;
-
-    impl Read for Typed {
-        fn read(&mut self, buffer: &mut [u8]) -> Result<usize> {
-            let pause = Timespec::try_from(PAUSE).map_err(Error::other)?;
-            loop {
-                if !ours() {
-                    std::thread::sleep(PAUSE);
-                    continue;
+    const PAUSE: std::time::Duration = std::time::Duration::from_millis(500);
+    let pause = Timespec::try_from(PAUSE).expect("half a second fits");
+    let mut bytes = [0; 1024];
+    // A line typed before there was one of our own to type on.
+    let mut line = Vec::new();
+    loop {
+        if !ours() {
+            std::thread::sleep(PAUSE);
+            continue;
+        }
+        prompt::refresh();
+        match poll(&mut [PollFd::new(&stdin(), PollFlags::IN)], Some(&pause)) {
+            Ok(0) | Err(Errno::INTR) => continue,
+            Ok(_) if !ours() => continue,
+            Ok(_) => {}
+            Err(error) => return Err(error),
+        }
+        let typed = match rustix::io::read(stdin(), &mut bytes) {
+            // The end of input, as Ctrl+D or a terminal closed.
+            Ok(0) => return Ok(()),
+            Ok(count) => &bytes[..count],
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error),
+        };
+        match prompt::typed(typed) {
+            Some(notes) => {
+                for note in notes {
+                    if sender.send(Marker::now(MarkerKind::Note, note)).is_err() {
+                        return Ok(());
+                    }
                 }
-                match poll(&mut [PollFd::new(&stdin(), PollFlags::IN)], Some(&pause)) {
-                    Ok(0) | Err(Errno::INTR) => continue,
-                    Ok(_) if !ours() => continue,
-                    Ok(_) => {}
-                    Err(error) => return Err(error.into()),
-                }
-                match rustix::io::read(stdin(), &mut *buffer) {
-                    Err(Errno::INTR) => {}
-                    read => return Ok(read?),
+            }
+            None => {
+                line.extend_from_slice(typed);
+                if line.ends_with(b"\n") {
+                    read_marks(&*String::from_utf8_lossy(&line).into_owned().into_bytes(), sender);
+                    line.clear();
                 }
             }
         }

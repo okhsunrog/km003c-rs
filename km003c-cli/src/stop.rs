@@ -22,10 +22,16 @@ impl Stop {
         tokio::spawn(async move {
             while let Some(name) = signals.next().await {
                 if sender.send_replace(true) {
+                    crate::prompt::close();
                     eprintln!("\nStopped without telling the meter; it streams until the next connection.");
                     std::process::exit(130);
                 }
-                eprintln!("\nStopping on {name}… (another Ctrl+C or signal quits at once)");
+                // The terminal shows ^C where the cursor is, but not on the line
+                // marks are typed on.
+                let own = if crate::prompt::is_open() { "" } else { "\n" };
+                crate::prompt::note(format_args!(
+                    "{own}Stopping on {name}… (another Ctrl+C or signal quits at once)"
+                ));
             }
         });
         Self(receiver)

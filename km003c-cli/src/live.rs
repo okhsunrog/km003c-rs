@@ -29,15 +29,15 @@ use crate::adc::RateArg;
 use crate::capture::with_unix_time;
 use crate::marks::Marks;
 use crate::pd_filter::{Collapser, Shown, Signature, parse_type, type_matches};
+use crate::prompt::{self, Above};
 use crate::stop::Stop;
 use crate::time::{Clock, TimeBase, parse_duration};
 
-/// A line on stderr that cannot panic: `watch 2>&1 | head` closes it too,
-/// and the stream must still stop on the meter.
+/// A line on stderr, above the one marks are typed on.
 macro_rules! note {
-    ($($arg:tt)*) => {{
-        let _ = writeln!(io::stderr(), $($arg)*);
-    }};
+    ($($arg:tt)*) => {
+        prompt::note(format_args!($($arg)*))
+    };
 }
 
 /// What to stream; the same for `watch` and `record`.
@@ -259,6 +259,8 @@ pub async fn record(
         raw: args.raw,
         marks: &mut marks,
     };
+    // However it ends, the terminal is given back.
+    let closing = prompt::Closing;
     let ended = run(
         device,
         plan,
@@ -274,6 +276,7 @@ pub async fn record(
         }),
     )
     .await?;
+    drop(closing);
     let size = std::fs::metadata(&path).map_or(0, |metadata| metadata.len());
     note!("Saved {} ({:.1} KiB)", path.display(), size as f64 / 1024.0);
     printer.finish(&ended, Some(&path))
@@ -728,8 +731,8 @@ fn describe(plan: StreamPlan, metadata: &CaptureMetadata, file: Option<&Path>) {
         metadata.firmware,
         what.join(", ")
     );
-    if file.is_some() && Marks::typed() {
-        note!("Type a note and press Enter to mark the moment.");
+    if file.is_some() {
+        prompt::open();
     }
 }
 
@@ -784,7 +787,7 @@ impl Totals {
 }
 
 struct Printer {
-    out: BufWriter<io::Stdout>,
+    out: BufWriter<Above<io::Stdout>>,
     mode: Mode,
     every: Option<u64>,
     good_crc: bool,
@@ -813,7 +816,7 @@ enum Item {
 impl Printer {
     fn new(mode: Mode, every: Option<u64>, show: &ShowArgs, plan: StreamPlan, started_unix_ms: u64) -> Self {
         Self {
-            out: BufWriter::new(io::stdout()),
+            out: BufWriter::new(Above(io::stdout())),
             mode,
             every,
             good_crc: show.good_crc,
